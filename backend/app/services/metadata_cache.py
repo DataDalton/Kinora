@@ -15,6 +15,7 @@ from datetime import datetime, timedelta
 from typing import Any, Optional
 
 from app.db import get_pool
+from app.core.clock import utcNowNaive
 
 # Retention for stale rows. Rows older than this are removed opportunistically on
 # write, they have been refetched or unused for far too long to trust.
@@ -120,7 +121,7 @@ def tieredTtl(release_date_str: Optional[str], base_ttl: int) -> int:
     except ValueError, TypeError:
         return base_ttl
 
-    age = datetime.utcnow() - released
+    age = utcNowNaive() - released
     if age > timedelta(days=730):
         return max(base_ttl, TTL_OLD_CONTENT)
     if age > timedelta(days=90):

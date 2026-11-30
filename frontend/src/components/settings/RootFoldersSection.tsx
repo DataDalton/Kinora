@@ -43,13 +43,8 @@ import {
 	ArrowUp,
 	ArrowDown,
 } from "lucide-react";
-
-const mediaTypes: { id: MediaType; name: string; color: string }[] = [
-	{ id: "movies", name: "Movies", color: "bg-blue-500" },
-	{ id: "shows", name: "TV Shows", color: "bg-purple-500" },
-	{ id: "anime", name: "Anime", color: "bg-pink-500" },
-	{ id: "music", name: "Music", color: "bg-green-500" },
-];
+import { formatBytes } from "@/lib/format";
+import { useMediaTypes } from "@/lib/mediaTypes";
 
 const selectionModes: {
 	id: SelectionMode;
@@ -76,18 +71,6 @@ const selectionModes: {
 	},
 ];
 
-function formatBytes(bytes: number | null): string {
-	if (bytes === null || bytes === undefined) return "Unknown";
-	const units = ["B", "KB", "MB", "GB", "TB"];
-	let size = bytes;
-	let unitIndex = 0;
-	while (size >= 1024 && unitIndex < units.length - 1) {
-		size /= 1024;
-		unitIndex++;
-	}
-	return `${size.toFixed(1)} ${units[unitIndex]}`;
-}
-
 function getHealthStatusIcon(status: string) {
 	switch (status) {
 		case "healthy":
@@ -108,10 +91,40 @@ function getUsageColor(percent: number | null): string {
 	return "bg-green-500";
 }
 
+// The priority writes that move the folder at one list position to another. Every folder
+// takes its new list position as its priority, so folders that shared a priority or had gaps
+// between priorities still end up in the order shown. Folders already at their position are
+// left out.
+export function priorityUpdates(
+	folders: { id: number; priority: number }[],
+	fromIndex: number,
+	toIndex: number,
+): { id: number; priority: number }[] {
+	const reordered = [...folders];
+	[reordered[fromIndex], reordered[toIndex]] = [
+		reordered[toIndex],
+		reordered[fromIndex],
+	];
+	return reordered
+		.map((folder, position) => ({
+			id: folder.id,
+			current: folder.priority,
+			priority: position,
+		}))
+		.filter((entry) => entry.current !== entry.priority)
+		.map(({ id, priority }) => ({ id, priority }));
+}
+
 export default function RootFoldersSection() {
 	const queryClient = useQueryClient();
 	const [selectedMediaType, setSelectedMediaType] =
 		useState<MediaType>("movies");
+	// Root folder types are the library scopes the backend serves.
+	const { data: mediaCatalog } = useMediaTypes();
+	const mediaTypes = (mediaCatalog?.scopes ?? []).map((scope) => ({
+		id: scope.id as MediaType,
+		name: scope.label,
+	}));
 	const [showAddModal, setShowAddModal] = useState(false);
 	const [editingFolder, setEditingFolder] = useState<RootFolder | null>(null);
 	const [showBrowseModal, setShowBrowseModal] = useState(false);
@@ -334,15 +347,12 @@ export default function RootFoldersSection() {
 			direction === "up" ? currentIndex - 1 : currentIndex + 1;
 		if (swapIndex < 0 || swapIndex >= folders.length) return;
 
-		const currentFolder = folders[currentIndex];
-		const swapFolder = folders[swapIndex];
-
-		// Set priorities based on target positions (not existing values, which may be identical)
 		try {
-			await Promise.all([
-				updateRootFolder(currentFolder.id, { priority: swapIndex }),
-				updateRootFolder(swapFolder.id, { priority: currentIndex }),
-			]);
+			await Promise.all(
+				priorityUpdates(folders, currentIndex, swapIndex).map(
+					({ id, priority }) => updateRootFolder(id, { priority }),
+				),
+			);
 			queryClient.invalidateQueries({ queryKey: ["root-folders"] });
 		} catch {
 			toast.error("Couldn't update priority", {
@@ -671,12 +681,14 @@ export default function RootFoldersSection() {
 														<span>
 															{formatBytes(
 																folder.usedSpaceBytes,
+																"Unknown",
 															)}{" "}
 															used
 														</span>
 														<span>
 															{formatBytes(
 																folder.freeSpaceBytes,
+																"Unknown",
 															)}{" "}
 															free
 														</span>
@@ -692,6 +704,7 @@ export default function RootFoldersSection() {
 													<div className="text-xs text-muted-foreground mt-1">
 														{formatBytes(
 															folder.totalSpaceBytes,
+															"Unknown",
 														)}{" "}
 														total
 													</div>

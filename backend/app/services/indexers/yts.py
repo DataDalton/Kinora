@@ -1,7 +1,9 @@
+from urllib.parse import quote
 from typing import List, Optional
 from datetime import datetime
 
 from app.services.indexers.base import BaseIndexer, TorrentRelease
+from app.services.trackers import PUBLIC_TRACKERS
 from app.core.config import settings
 from app.core.http_client import indexer_get
 
@@ -171,19 +173,8 @@ class YTSIndexer(BaseIndexer):
         """
         Build magnet link from info hash
         """
-        trackers = [
-            "udp://open.demonii.com:1337/announce",
-            "udp://tracker.openbittorrent.com:80",
-            "udp://tracker.coppersurfer.tk:6969",
-            "udp://glotorrents.pw:6969/announce",
-            "udp://tracker.opentrackr.org:1337/announce",
-            "udp://torrent.gresille.org:80/announce",
-            "udp://p4p.arenabg.com:1337",
-            "udp://tracker.leechers-paradise.org:6969",
-        ]
-
-        tracker_params = "&".join([f"tr={tracker}" for tracker in trackers])
-        magnet = f"magnet:?xt=urn:btih:{info_hash}&dn={title}&{tracker_params}"
+        tracker_params = "&".join(f"tr={quote(tracker, safe='')}" for tracker in PUBLIC_TRACKERS)
+        magnet = f"magnet:?xt=urn:btih:{info_hash}&dn={quote(title)}&{tracker_params}"
 
         return magnet
 

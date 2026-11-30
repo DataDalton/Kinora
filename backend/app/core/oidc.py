@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 import secrets
 
 from app.core.http_client import http_get, http_post
+from app.core.clock import utcNow
 
 
 class OIDCProvider:
@@ -34,7 +35,7 @@ class OIDCProvider:
         Caches for 1 hour
         """
         if self._discovery_cache and self._cache_time:
-            if datetime.utcnow() - self._cache_time < timedelta(hours=1):
+            if utcNow() - self._cache_time < timedelta(hours=1):
                 return self._discovery_cache
 
         discovery_url = f"{self.provider_url}/.well-known/openid-configuration"
@@ -42,7 +43,7 @@ class OIDCProvider:
         response = await http_get(discovery_url, timeout=10)
         response.raise_for_status()
         self._discovery_cache = response.json()
-        self._cache_time = datetime.utcnow()
+        self._cache_time = utcNow()
         return self._discovery_cache
 
     async def get_jwks(self) -> Dict[str, Any]:
@@ -51,7 +52,7 @@ class OIDCProvider:
         Caches for 1 hour
         """
         if self._jwks_cache and self._cache_time:
-            if datetime.utcnow() - self._cache_time < timedelta(hours=1):
+            if utcNow() - self._cache_time < timedelta(hours=1):
                 return self._jwks_cache
 
         discovery = await self.get_discovery_document()
@@ -143,7 +144,7 @@ class OIDCProvider:
                 issuer=self.provider_url,
             )
 
-            if payload.get("exp", 0) < datetime.utcnow().timestamp():
+            if payload.get("exp", 0) < utcNow().timestamp():
                 return None
 
             return payload

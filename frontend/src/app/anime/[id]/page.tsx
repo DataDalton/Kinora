@@ -12,6 +12,7 @@ import InteractiveSearchModal from "@/components/InteractiveSearchModal";
 import ManualImportModal from "@/components/ManualImportModal";
 import MonitoringOptionsDropdown from "@/components/MonitoringOptionsDropdown";
 import DownloadHistoryPanel from "@/components/DownloadHistoryPanel";
+import MeshHintsPanel from "@/components/MeshHintsPanel";
 import FileQualityInfo from "@/components/FileQualityInfo";
 import TagsEditor from "@/components/TagsEditor";
 import CastCrewSection from "@/components/CastCrewSection";
@@ -35,6 +36,8 @@ import {
 	X,
 } from "lucide-react";
 import Link from "next/link";
+import { formatBytes } from "@/lib/format";
+import { MediaStatusBadge } from "@/components/StatusBadge";
 
 interface Anime {
 	id: number;
@@ -135,6 +138,8 @@ export default function AnimeDetailPage() {
 
 	const [showDeleteModal, setShowDeleteModal] = useState(false);
 	const [showInteractiveSearch, setShowInteractiveSearch] = useState(false);
+	// The release title a better-release hint opened the interactive search with.
+	const [hintQuery, setHintQuery] = useState<string | null>(null);
 	const [showManualImport, setShowManualImport] = useState(false);
 	const { canManage: canManageMedia } = usePermissions();
 	const [expandedEpisodes, setExpandedEpisodes] = useState(true);
@@ -178,7 +183,7 @@ export default function AnimeDetailPage() {
 			const response = await api.get(`/files/anime/${animeId}`);
 			return response.data as {
 				files: FileInfo[];
-				grab_mode?: string;
+				download_mode?: string;
 				quality_cutoff?: {
 					meets_cutoff: boolean;
 					current_quality: string | null;
@@ -292,45 +297,6 @@ export default function AnimeDetailPage() {
 	const formatDuration = (minutes: number | null) => {
 		if (!minutes) return "Unknown";
 		return `${minutes} min/ep`;
-	};
-
-	const formatFileSize = (bytes: number | null) => {
-		if (!bytes) return "Unknown";
-		const gb = bytes / (1024 * 1024 * 1024);
-		if (gb >= 1) {
-			return `${gb.toFixed(2)} GB`;
-		}
-		const mb = bytes / (1024 * 1024);
-		return `${mb.toFixed(0)} MB`;
-	};
-
-	const getStatusBadge = (status: string, hasFile: boolean) => {
-		if (hasFile) {
-			return (
-				<span className="px-3 py-1 text-sm rounded bg-green-500/20 text-green-400 border border-green-500/50 font-medium">
-					Downloaded
-				</span>
-			);
-		}
-		if (status === "downloading") {
-			return (
-				<span className="px-3 py-1 text-sm rounded bg-blue-500/20 text-blue-400 border border-blue-500/50 font-medium">
-					Downloading
-				</span>
-			);
-		}
-		if (status === "wanted") {
-			return (
-				<span className="px-3 py-1 text-sm rounded bg-yellow-500/20 text-yellow-400 border border-yellow-500/50 font-medium">
-					Wanted
-				</span>
-			);
-		}
-		return (
-			<span className="px-3 py-1 text-sm rounded bg-gray-500/20 text-gray-400 border border-gray-500/50 font-medium capitalize">
-				{status}
-			</span>
-		);
 	};
 
 	const getFormatBadge = (format: string | null) => {
@@ -619,10 +585,13 @@ export default function AnimeDetailPage() {
 											<span className="text-sm text-muted-foreground">
 												Status
 											</span>
-											{getStatusBadge(
-												anime.status,
-												anime.has_file,
-											)}
+											{
+												<MediaStatusBadge
+													status={anime.status}
+													hasFile={anime.has_file}
+													size="large"
+												/>
+											}
 										</div>
 										<div className="flex justify-between items-center">
 											<span className="text-sm text-muted-foreground">
@@ -882,7 +851,7 @@ export default function AnimeDetailPage() {
 									mediaType="anime"
 									mediaId={anime.id}
 									files={files?.files || []}
-									grabMode={files?.grab_mode}
+									downloadMode={files?.download_mode}
 									qualityCutoff={files?.quality_cutoff}
 								/>
 							)}
@@ -1046,6 +1015,16 @@ export default function AnimeDetailPage() {
 							{/* Tags */}
 							<TagsEditor mediaType="anime" mediaId={anime.id} />
 
+							{/* Better releases mesh members have */}
+							<MeshHintsPanel
+								mediaType="anime"
+								mediaId={anime.id}
+								onSearch={(query) => {
+									setHintQuery(query);
+									setShowInteractiveSearch(true);
+								}}
+							/>
+
 							{/* Download History */}
 							<DownloadHistoryPanel
 								mediaType="anime"
@@ -1066,13 +1045,17 @@ export default function AnimeDetailPage() {
 			/>
 
 			<InteractiveSearchModal
+				key={hintQuery ?? "item"}
 				isOpen={showInteractiveSearch}
-				onClose={() => setShowInteractiveSearch(false)}
+				onClose={() => {
+					setShowInteractiveSearch(false);
+					setHintQuery(null);
+				}}
 				mediaType="anime"
 				mediaId={anime.id}
 				mediaTitle={anime.title}
 				mediaPoster={anime.poster_path}
-				searchQuery={anime.title}
+				searchQuery={hintQuery ?? anime.title}
 			/>
 
 			<ManualImportModal

@@ -1,18 +1,20 @@
 import re
 import time
-from datetime import datetime
+from app.services import media_types, notifications
 from app.tasks.celery_app import celery_app, runAsync
+from app.tasks.jobs import recordTaskRun
 from app.db import get_pool
-from app.services import download_episodes
-from app.services.automation.search_engine import search_engine, _resolve_grab_folder
+from app.services import download_episodes, repacks, seeding_rules
+from app.services.automation.search_engine import search_engine, _resolve_download_folder
 from app.services.media_profile import MediaProfile, media_profile_service
 from app.services import music_quality
-from app.services.release_index import normalizeTitle
+from app.services.release_matching import normalize, titleMatches
+from app.services.media_status import ACTIVE_DOWNLOAD_SQL
 from app.services.download_clients.qbittorrent import get_qbittorrent_client
 from app.services.torrent_validator import validate_and_resume_torrent
 from app.core.webtransport import webtransport_manager
 from app.services.notifications import create_notification, SEVERITY_INFO
-from app.core.cache import cacheSet
+from app.core.clock import utcNowIso
 
 
 @celery_app.task(name="app.tasks.rss_monitor.monitor_rss_feeds")
@@ -25,18 +27,6 @@ def monitor_rss_feeds():
     return runAsync(async_monitor_rss_feeds())
 
 
-def _title_matches(release_title: str, media_title: str) -> bool:
-    """
-    Whether a media title appears in a release title, compared on normalized forms
-    so punctuation and separator differences (dots, dashes, brackets) never block a
-    match. Word-padded containment prevents partial-word hits.
-    """
-    normalized_media = normalizeTitle(media_title)
-    if not normalized_media:
-        return False
-    return f" {normalized_media} " in f" {normalizeTitle(release_title)} "
-
-
 def _parse_season_episode(release_title: str):
     """
     Parse season and episode numbers from a release title. Supports S01E01, 1x01,
@@ -46,7 +36,7 @@ def _parse_season_episode(release_title: str):
     title_lower = release_title.lower()
 
     for pattern in (
-        r"s(\d{1,2})e(\d{1,3})",
+        r"s(\d{1,2})e(\d{1,4})",
         r"(\d{1,2})x(\d{1,3})",
         r"season\s*(\d{1,2})\s*episode\s*(\d{1,3})",
     ):
@@ -67,18 +57,30 @@ async def _add_release_for_media(
     media_type: str,
     media_id: int,
     profile,
-    torrent_category: str,
     extra_tags,
+    download_mode: str = "auto",
 ):
     """
     Shared download path for a matched release: resolve the source, add it paused
     to qBittorrent with the paired root folder, record download history, and start
-    validation. Returns the torrent hash or None.
+    validation. download_mode is upgrade for a release that replaces a library file, so the
+    import applies the profile's replace policy. Returns the torrent hash or None.
     """
+    # A release that arrived from a mesh member polling a feed is found on the site the member
+    # named first, so it is judged by this instance's own listing like any feed release.
+    if _meshSite(release):
+        confirmed = await _confirmMeshArrival(release)
+        if confirmed is None:
+            print(f"RSS: skipping {release.title}. It could not be found on the site the mesh member named")
+            return None
+        release = confirmed
+
     # The profile's safety template gates RSS downloads exactly as it gates searches.
     from app.services import release_trust
 
-    allowed, reason = release_trust.isAllowed(release, getattr(profile, "safety_template", "open"))
+    allowed, reason = release_trust.isAllowed(
+        release, getattr(profile, "safety_template", release_trust.FALLBACK_TEMPLATE)
+    )
     if not allowed:
         print(f"RSS: skipping {release.title}. {reason}")
         return None
@@ -96,19 +98,31 @@ async def _add_release_for_media(
         print(f"RSS: skipping blocklisted torrent {release.title}")
         return None
 
+    # A torrent mesh members reported as malware is never added automatically once Kinora's
+    # own check of its file list confirmed the report. An unchecked report only warns, and
+    # validation still checks the torrent before it downloads.
+    from app.services.mesh import reports
+
+    if await reports.isMalwareConfirmed(conn, hash_blocklist.normalizeHash(infoHash)):
+        print(f"RSS: skipping {release.title}. Mesh members reported it as malware and Kinora's check confirmed it")
+        return None
+
     client = await get_qbittorrent_client()
     if not client:
         return None
 
     # Paired root folder: hardlink download path plus organize target.
-    folder = await _resolve_grab_folder(conn, media_type, media_id)
+    folder = await _resolve_download_folder(conn, media_type, media_id)
+    if not await seeding_rules.folderHasRoom(conn, folder, release.size):
+        print(f"RSS: skipping {release.title}. The download folder would drop below the minimum free space")
+        return None
     save_path = folder["download_path"] if folder else None
     root_folder_id = folder["id"] if folder else None
 
     torrent_hash = await client.add_torrent(
         torrent=release.magnet or release.torrent_url,
         save_path=save_path,
-        category=torrent_category,
+        category=media_types.categoryOf(media_type),
         tags=["kinora", "validating"] + list(extra_tags),
         paused=True,
     )
@@ -119,9 +133,9 @@ async def _add_release_for_media(
         INSERT INTO download_history (
             media_id, media_type, torrent_hash, torrent_title,
             indexer, quality, size, magnet_link, torrent_url, info_hash,
-            status, root_folder_id, download_client
+            status, root_folder_id, download_client, download_mode, was_upgrade
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
         ON CONFLICT (torrent_hash) DO UPDATE SET
             magnet_link = COALESCE(EXCLUDED.magnet_link, download_history.magnet_link),
             torrent_url = COALESCE(EXCLUDED.torrent_url, download_history.torrent_url),
@@ -142,6 +156,8 @@ async def _add_release_for_media(
         "downloading",
         root_folder_id,
         "qbittorrent",
+        download_mode,
+        download_mode == "upgrade",
     )
     await download_episodes.recordCoveredEpisodes(conn, torrent_hash, media_type, media_id, release.title)
 
@@ -155,6 +171,78 @@ async def _add_release_for_media(
     return torrent_hash
 
 
+def _meshSite(release) -> str | None:
+    """The site a mesh member named for a release known only from the mesh, None for any other release."""
+    raw = release.raw_data if isinstance(release.raw_data, dict) else {}
+    mesh = raw.get("mesh") if release.indexer == "Mesh" else None
+    return mesh.get("site") if isinstance(mesh, dict) else None
+
+
+async def _confirmMeshArrival(release):
+    """
+    Search the built-in site a member named for the release's title and return this
+    instance's own listing of the same torrent, indexed as its own, or None when the site
+    does not list it.
+    """
+    from app.services import hash_blocklist, release_index, release_trust
+    from app.services.mesh.records import SEARCH_SITES
+
+    site = _meshSite(release)
+    indexer = search_engine._indexer_by_name(site) if site in SEARCH_SITES else None
+    wanted = hash_blocklist.normalizeHash(release.info_hash)
+    if indexer is None or not wanted:
+        return None
+    try:
+        results = await indexer.search(release.title, release.category, 50)
+    except Exception as e:
+        print(f"RSS: could not search {site} for {release.title}: {e}")
+        return None
+    title = normalize(release.title)
+    byHash = [r for r in results if hash_blocklist.normalizeHash(r.info_hash) == wanted]
+    # Sites that resolve the magnet on demand list no hash, so a same-titled listing is resolved and compared.
+    if not byHash:
+        for candidate in [r for r in results if not r.info_hash and normalize(r.title) == title][:2]:
+            await search_engine.resolve_download_source(candidate)
+            found = hash_blocklist.infoHashFromSource(candidate.magnet) if candidate.magnet else None
+            if hash_blocklist.normalizeHash(found) == wanted:
+                candidate.info_hash = wanted
+                byHash = [candidate]
+                break
+    if not byHash:
+        return None
+    annotated = await release_trust.annotate(byHash[:1])
+    await release_index.upsertReleases(annotated)
+    return annotated[0]
+
+
+async def _rssSplitPlan():
+    """Which built-in feeds to poll this run, or None when the mesh split could not be read, so every feed is polled."""
+    try:
+        from app.services.mesh import work
+
+        pool = await get_pool()
+        async with pool.acquire() as conn:
+            return await work.rssPlan(conn)
+    except Exception as e:
+        print(f"RSS: could not read the mesh RSS split, polling every feed: {e}")
+        return None
+
+
+async def _noteRssRun(counts, skipped):
+    """Record the run for the mesh RSS split. Returns when the previous run happened."""
+    try:
+        from app.services.mesh import work
+
+        pool = await get_pool()
+        async with pool.acquire() as conn:
+            previous = await conn.fetchval("SELECT rss_ran_at FROM mesh_settings WHERE id = 1")
+            await work.noteRssRun(conn, counts, skipped)
+            return previous
+    except Exception as e:
+        print(f"RSS: could not record the run for the mesh RSS split: {e}")
+        return None
+
+
 async def async_monitor_rss_feeds():
     """
     Async implementation of new-upload monitoring.
@@ -164,19 +252,38 @@ async def async_monitor_rss_feeds():
     status = "success"
 
     try:
+        # Built-in feeds a mesh member polls this time are skipped, and the releases members
+        # found in them since the last run join this run's releases.
+        plan = await _rssSplitPlan()
+        skipped = dict(plan.skipped) if plan else {}
+        if plan and (plan.skipped or plan.fallback):
+            print(
+                f"RSS: {len(plan.skipped)} feed(s) left to mesh members, "
+                f"{len(plan.fallback)} polled here because their member fell behind"
+            )
+
         # Get recent releases from all indexer feeds (also persisted into the
         # local release index inside the engine).
-        releases = await search_engine.get_rss_updates()
+        feedCounts = {}
+        releases = await search_engine.get_rss_updates(skip_feeds=set(skipped), feed_counts=feedCounts)
+        previousRun = await _noteRssRun(feedCounts, skipped)
+        if skipped:
+            from app.services import release_index
+            from app.services.mesh import work
+
+            arrivals = await release_index.meshArrivals(work.skippedSites(plan), previousRun)
+            known = {release_index.dedupeKey(r) for r in releases}
+            releases = releases + [r for r in arrivals if release_index.dedupeKey(r) not in known]
 
         if not releases:
-            return {"status": "success", "releases_found": 0, "grabbed": 0}
+            return {"status": "success", "releases_found": 0, "downloaded": 0}
 
         # Trust categories for the safety template check before each download.
         from app.services import release_trust
 
         releases = await release_trust.annotate(releases)
 
-        grabbed_count = 0
+        downloaded_count = 0
         pool = await get_pool()
 
         async with pool.acquire() as conn:
@@ -185,6 +292,14 @@ async def async_monitor_rss_feeds():
                 SELECT m.* FROM movies m
                 INNER JOIN media_profiles mp ON m.media_profile_id = mp.id
                 WHERE m.monitored = TRUE AND m.has_file = FALSE
+                """)
+
+            # Owned movies whose profile replaces files with their REPACK or PROPER.
+            ownedMovies = await conn.fetch(f"""
+                SELECT m.* FROM movies m
+                INNER JOIN media_profiles mp ON m.media_profile_id = mp.id
+                WHERE m.monitored = TRUE AND m.has_file = TRUE AND mp.repack_policy = 'download'
+                  AND m.status NOT IN {ACTIVE_DOWNLOAD_SQL}
                 """)
 
             monitoredShows = await conn.fetch("""
@@ -208,6 +323,7 @@ async def async_monitor_rss_feeds():
             # Batch-load the referenced profiles once, then look them up per item.
             profileIds = list(
                 {m["media_profile_id"] for m in monitoredMovies}
+                | {m["media_profile_id"] for m in ownedMovies}
                 | {s["media_profile_id"] for s in monitoredShows}
                 | {a["media_profile_id"] for a in monitoredAnime}
                 | {al["media_profile_id"] for al in wantedAlbums}
@@ -229,8 +345,21 @@ async def async_monitor_rss_feeds():
                         continue
                     movieDict = dict(movieRow)
                     profile = profiles.get(movieDict["media_profile_id"])
-                    if await check_and_grab_movie(conn, release, movieDict, profile):
-                        grabbed_count += 1
+                    if await check_and_download_movie(conn, release, movieDict, profile):
+                        downloaded_count += 1
+                        downloadedIds["movie"].add(movieRow["id"])
+                        matched = True
+                        break
+                if matched:
+                    continue
+
+                for movieRow in ownedMovies:
+                    if movieRow["id"] in downloadedIds["movie"]:
+                        continue
+                    movieDict = dict(movieRow)
+                    profile = profiles.get(movieDict["media_profile_id"])
+                    if await check_and_download_movie_repack(conn, release, movieDict, profile):
+                        downloaded_count += 1
                         downloadedIds["movie"].add(movieRow["id"])
                         matched = True
                         break
@@ -240,8 +369,8 @@ async def async_monitor_rss_feeds():
                 for showRow in monitoredShows:
                     showDict = dict(showRow)
                     profile = profiles.get(showDict["media_profile_id"])
-                    if await check_and_grab_show(conn, release, showDict, profile):
-                        grabbed_count += 1
+                    if await check_and_download_show(conn, release, showDict, profile):
+                        downloaded_count += 1
                         matched = True
                         break
                 if matched:
@@ -251,7 +380,7 @@ async def async_monitor_rss_feeds():
                     animeDict = dict(animeRow)
                     profile = profiles.get(animeDict["media_profile_id"])
                     if await check_and_download_anime(conn, release, animeDict, profile):
-                        grabbed_count += 1
+                        downloaded_count += 1
                         matched = True
                         break
                 if matched:
@@ -263,20 +392,20 @@ async def async_monitor_rss_feeds():
                     albumDict = dict(albumRow)
                     profile = profiles.get(albumDict["media_profile_id"])
                     if await check_and_download_album(conn, release, albumDict, profile):
-                        grabbed_count += 1
+                        downloaded_count += 1
                         downloadedIds["album"].add(albumRow["id"])
                         break
 
         # Notify active users of RSS update
         active_users = webtransport_manager.get_active_users()
         for user_id in active_users:
-            await webtransport_manager.send_rss_update(user_id, grabbed_count)
+            await webtransport_manager.send_rss_update(user_id, downloaded_count)
 
         return {
             "status": "success",
             "releases_found": len(releases),
-            "grabbed": grabbed_count,
-            "timestamp": datetime.utcnow().isoformat() + "Z",
+            "downloaded": downloaded_count,
+            "timestamp": utcNowIso(),
         }
 
     except Exception as e:
@@ -285,16 +414,7 @@ async def async_monitor_rss_feeds():
         return {"status": "error", "message": str(e)}
 
     finally:
-        elapsedMs = int((time.time() - startTime) * 1000)
-        await cacheSet(
-            f"task:last_run:{taskName}",
-            {
-                "timestamp": datetime.utcnow().isoformat() + "Z",
-                "status": status,
-                "durationMs": elapsedMs,
-            },
-            expire=86400,
-        )
+        await recordTaskRun(taskName, status, startTime)
 
 
 def _profileUsesIndexer(profile, mediaType: str, release) -> bool:
@@ -303,21 +423,15 @@ def _profileUsesIndexer(profile, mediaType: str, release) -> bool:
     release came from. An empty list means the profile uses every indexer.
     """
     selected = profile.get_indexers_for_type(mediaType)
-    return not selected or release.indexer in selected
+    return not selected or release.indexer in selected or _meshSite(release) in selected
 
 
-async def check_and_grab_movie(conn, release, movie, profile):
-    """
-    Check if a release matches a wanted movie and download it.
-    profile is the resolved MediaProfile for the movie's media_profile_id.
-    """
-    if not profile:
-        return False
-
+def _movieMatches(release, movie, profile) -> bool:
+    """True when a release names the movie and comes from an indexer the profile uses."""
     if not _profileUsesIndexer(profile, "movie", release):
         return False
 
-    if not _title_matches(release.title, movie["title"]):
+    if not titleMatches(release.title, movie["title"]):
         return False
 
     # Check year if available
@@ -334,7 +448,74 @@ async def check_and_grab_movie(conn, release, movie, profile):
         titles=[t for t in (movie["title"], movie.get("original_title")) if t],
         year=movie["release_date"].year if movie["release_date"] else None,
     )
-    if not release_matching.releaseMatches(release.title, target):
+    return release_matching.releaseMatches(release.title, target)
+
+
+async def check_and_download_movie_repack(conn, release, movie, profile):
+    """
+    Download a REPACK or PROPER of an owned movie's file, from the same group at the same
+    resolution, when the movie's profile replaces files with their fixed versions.
+    """
+    if not profile or not repacks.replacesWithRepacks(profile) or not _movieMatches(release, movie, profile):
+        return False
+    current = await repacks.currentReleaseTitle(conn, "movie", movie["id"])
+    if not repacks.isRepackOf(current, release.title):
+        return False
+    if media_profile_service.score_release(release, profile, media_type="movie") < 0:
+        return False
+
+    try:
+        torrent_hash = await _add_release_for_media(
+            conn,
+            release,
+            "movie",
+            movie["id"],
+            profile,
+            extra_tags=[f"movie-{movie['id']}"],
+            download_mode="upgrade",
+        )
+        if not torrent_hash:
+            return False
+
+        await conn.execute("UPDATE movies SET status = 'downloading', updated_at = NOW() WHERE id = $1", movie["id"])
+
+        await create_notification(
+            type=notifications.NEW_DOWNLOAD,
+            title=f"Downloading a fixed version of {movie['title']}",
+            message=release.title,
+            severity=SEVERITY_INFO,
+            data={"media_type": "movie", "media_id": movie["id"], "poster": movie.get("poster_path")},
+        )
+        return True
+    except Exception as e:
+        print(f"Error downloading movie repack: {e}")
+    return False
+
+
+async def _episodeDownloadMode(conn, release, mediaType: str, seriesId: int, profile, season, episode):
+    """
+    How an episode release is downloaded: auto for an episode without a file, upgrade for a
+    REPACK or PROPER of the file it has when the profile replaces files with them, or None
+    when the episode already has a file the release does not fix.
+    """
+    row = await repacks.episodeFile(conn, mediaType, seriesId, season, episode)
+    if row is None or not row["has_file"]:
+        return "auto"
+    if not repacks.replacesWithRepacks(profile):
+        return None
+    current = await repacks.currentReleaseTitle(conn, mediaType, seriesId, row["id"])
+    return "upgrade" if repacks.isRepackOf(current, release.title) else None
+
+
+async def check_and_download_movie(conn, release, movie, profile):
+    """
+    Check if a release matches a wanted movie and download it.
+    profile is the resolved MediaProfile for the movie's media_profile_id.
+    """
+    if not profile:
+        return False
+
+    if not _movieMatches(release, movie, profile):
         return False
 
     # Score the release with movie-specific settings
@@ -350,7 +531,6 @@ async def check_and_grab_movie(conn, release, movie, profile):
             "movie",
             movie["id"],
             profile,
-            torrent_category="movies",
             extra_tags=[f"movie-{movie['id']}"],
         )
         if not torrent_hash:
@@ -359,7 +539,7 @@ async def check_and_grab_movie(conn, release, movie, profile):
         await conn.execute("UPDATE movies SET status = 'downloading', updated_at = NOW() WHERE id = $1", movie["id"])
 
         await create_notification(
-            type="new_download",
+            type=notifications.NEW_DOWNLOAD,
             title=f"Downloading {movie['title']}",
             message=release.title,
             severity=SEVERITY_INFO,
@@ -374,7 +554,7 @@ async def check_and_grab_movie(conn, release, movie, profile):
     return False
 
 
-async def check_and_grab_show(conn, release, show, profile):
+async def check_and_download_show(conn, release, show, profile):
     """
     Check if a release matches a wanted show episode and download it.
     profile is the resolved MediaProfile for the show's media_profile_id.
@@ -385,11 +565,17 @@ async def check_and_grab_show(conn, release, show, profile):
     if not _profileUsesIndexer(profile, "show", release):
         return False
 
-    if not _title_matches(release.title, show["title"]):
+    if not titleMatches(release.title, show["title"]):
         return False
 
     matchedSeason, matchedEpisode = _parse_season_episode(release.title)
     if not matchedSeason or not matchedEpisode:
+        return False
+
+    downloadMode = await _episodeDownloadMode(
+        conn, release, "show", show["id"], profile, matchedSeason, matchedEpisode
+    )
+    if downloadMode is None:
         return False
 
     # Score the release with show-specific settings
@@ -405,8 +591,8 @@ async def check_and_grab_show(conn, release, show, profile):
             "show",
             show["id"],
             profile,
-            torrent_category="tv",
             extra_tags=[f"show-{show['id']}", f"s{matchedSeason:02d}e{matchedEpisode:02d}"],
+            download_mode=downloadMode,
         )
         if not torrentHash:
             return False
@@ -417,7 +603,7 @@ async def check_and_grab_show(conn, release, show, profile):
         )
 
         await create_notification(
-            type="new_download",
+            type=notifications.NEW_DOWNLOAD,
             title=f"Downloading {show['title']} S{matchedSeason:02d}E{matchedEpisode:02d}",
             message=release.title,
             severity=SEVERITY_INFO,
@@ -442,11 +628,17 @@ async def check_and_download_anime(conn, release, anime, profile):
     if not _profileUsesIndexer(profile, "anime", release):
         return False
 
-    if not _title_matches(release.title, anime["title"]):
+    if not titleMatches(release.title, anime["title"]):
         return False
 
     matchedSeason, matchedEpisode = _parse_season_episode(release.title)
     if not matchedEpisode:
+        return False
+
+    downloadMode = await _episodeDownloadMode(
+        conn, release, "anime", anime["id"], profile, matchedSeason, matchedEpisode
+    )
+    if downloadMode is None:
         return False
 
     # Score with anime-specific settings, including the subtitle/audio raw data
@@ -463,8 +655,8 @@ async def check_and_download_anime(conn, release, anime, profile):
             "anime",
             anime["id"],
             profile,
-            torrent_category="anime",
             extra_tags=[f"anime-{anime['id']}", f"e{matchedEpisode:03d}"],
+            download_mode=downloadMode,
         )
         if not torrentHash:
             return False
@@ -475,7 +667,7 @@ async def check_and_download_anime(conn, release, anime, profile):
         )
 
         await create_notification(
-            type="new_download",
+            type=notifications.NEW_DOWNLOAD,
             title=f"Downloading {anime['title']} episode {matchedEpisode}",
             message=release.title,
             severity=SEVERITY_INFO,
@@ -502,9 +694,9 @@ async def check_and_download_album(conn, release, album, profile):
         return False
 
     artistName = album.get("artist_name") or ""
-    if not _title_matches(release.title, album["title"]):
+    if not titleMatches(release.title, album["title"]):
         return False
-    if artistName and not _title_matches(release.title, artistName):
+    if artistName and not titleMatches(release.title, artistName):
         return False
 
     # Tier gate: an identifiable tier must be allowed by the profile. Unknown tiers
@@ -521,7 +713,6 @@ async def check_and_download_album(conn, release, album, profile):
             "album",
             album["id"],
             profile,
-            torrent_category="music",
             extra_tags=["music", f"album-{album['id']}"],
         )
         if not torrentHash:
@@ -533,7 +724,7 @@ async def check_and_download_album(conn, release, album, profile):
         )
 
         await create_notification(
-            type="new_download",
+            type=notifications.NEW_DOWNLOAD,
             title=f"Downloading {album['title']}" + (f" by {artistName}" if artistName else ""),
             message=release.title,
             severity=SEVERITY_INFO,

@@ -11,24 +11,8 @@ import {
 	markAllNotificationsRead,
 	deleteNotification,
 } from "@/lib/api/notifications";
-import type { NotificationSeverity } from "@/types/notifications";
-
-const SEVERITY_DOT: Record<NotificationSeverity, string> = {
-	info: "bg-blue-500",
-	success: "bg-green-500",
-	warning: "bg-amber-500",
-	error: "bg-red-500",
-};
-
-function timeAgo(iso: string): string {
-	const diff = Date.now() - new Date(iso).getTime();
-	const mins = Math.floor(diff / 60000);
-	if (mins < 1) return "just now";
-	if (mins < 60) return `${mins}m ago`;
-	const hrs = Math.floor(mins / 60);
-	if (hrs < 24) return `${hrs}h ago`;
-	return `${Math.floor(hrs / 24)}d ago`;
-}
+import { SEVERITY_DOT_CLASSES } from "@/lib/notificationSeverity";
+import { relativeTime } from "@/lib/format";
 
 export default function NotificationBell({
 	collapsed,
@@ -133,7 +117,7 @@ export default function NotificationBell({
 									}`}
 								>
 									<span
-										className={`w-2 h-2 rounded-full mt-1.5 flex-shrink-0 ${SEVERITY_DOT[n.severity]}`}
+										className={`w-2 h-2 rounded-full mt-1.5 flex-shrink-0 ${SEVERITY_DOT_CLASSES[n.severity]}`}
 									/>
 									<div className="flex-1 min-w-0">
 										<p className="text-sm font-medium">
@@ -145,7 +129,7 @@ export default function NotificationBell({
 											</p>
 										)}
 										<p className="text-xs text-muted-foreground mt-1">
-											{timeAgo(n.created_at)}
+											{relativeTime(n.created_at)}
 										</p>
 									</div>
 									<div className="flex flex-col gap-1">

@@ -26,6 +26,9 @@ api.interceptors.request.use((config) => {
 function serverDetail(data: unknown): string | null {
 	const detail = (data as { detail?: unknown } | undefined)?.detail;
 	if (typeof detail === "string") return detail;
+	// Refusals that carry a machine-readable code send {code, message}.
+	const message = (detail as { message?: unknown } | undefined)?.message;
+	if (typeof message === "string") return message;
 	if (Array.isArray(detail) && typeof detail[0]?.msg === "string") {
 		return detail[0].msg;
 	}

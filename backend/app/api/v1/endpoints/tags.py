@@ -6,20 +6,10 @@ from app.db import get_db
 from app.db.repositories import TagRepository, MediaTagRepository
 from app.schemas.tags import Tag, TagCreate, TagUpdate, MediaTagCreate, MediaTagResponse, BulkTagUpdate
 from app.api.v1.endpoints.auth import get_current_user
+from app.api.v1.endpoints.bulk import validateMediaType
 from app.schemas.user import User
 
 router = APIRouter()
-
-VALID_MEDIA_TYPES = ["movie", "show", "anime", "album", "artist"]
-
-
-def validateMediaType(mediaType: str) -> None:
-    """Validate media type is allowed."""
-    if mediaType not in VALID_MEDIA_TYPES:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Invalid media type. Must be one of: {', '.join(VALID_MEDIA_TYPES)}",
-        )
 
 
 @router.get("/", response_model=List[Tag])
@@ -62,9 +52,7 @@ async def create_tag(
     repo = TagRepository(conn)
 
     # Check for duplicate name (case-insensitive)
-    existing = await conn.fetchrow(
-        "SELECT id FROM tags WHERE LOWER(name) = LOWER($1)", tag_data.name
-    )
+    existing = await conn.fetchrow("SELECT id FROM tags WHERE LOWER(name) = LOWER($1)", tag_data.name)
     if existing:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

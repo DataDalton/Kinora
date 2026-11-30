@@ -1,16 +1,68 @@
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Tuple
 from datetime import datetime
 import asyncio
 import json
 import re
 
 from app.services.download_clients.base import (
+    USE_GLOBAL_LIMIT,
     BaseDownloadClient,
     TorrentInfo,
     TorrentState,
 )
 from app.core.config import settings
 from app.core.http_client import http_get, http_post
+
+# The only tag on a metadata-only torrent the mesh malware check added. Seeding rules and the
+# VPN kill switch never resume one, and a real download of the same hash replaces it.
+METADATA_CHECK_TAG = "kinora-mesh-check"
+
+# Tags of a torrent mesh seed help re-added from the library files. Every one carries the
+# first, and one whose recheck has not passed yet also carries the second. Seeding rules,
+# auto-recovery and the import monitor leave both alone, and the VPN kill switch stops a
+# pending one without ever starting it again, since it points at library files.
+SEED_HELP_TAG = "kinora-mesh-seedhelp"
+SEED_HELP_PENDING_TAG = "kinora-mesh-seedhelp-pending"
+
+# Every torrent state qBittorrent reports, mapped to the client neutral state. A state
+# missing here, such as qBittorrent's own "unknown", reads as queued, so it never counts
+# as downloading or seeding.
+RAW_STATES: Dict[str, TorrentState] = {
+    "downloading": TorrentState.DOWNLOADING,
+    "stalledDL": TorrentState.DOWNLOADING,
+    "forcedDL": TorrentState.DOWNLOADING,
+    "metaDL": TorrentState.DOWNLOADING,
+    "forcedMetaDL": TorrentState.DOWNLOADING,
+    "uploading": TorrentState.SEEDING,
+    "stalledUP": TorrentState.SEEDING,
+    "forcedUP": TorrentState.SEEDING,
+    "pausedDL": TorrentState.PAUSED,
+    "pausedUP": TorrentState.PAUSED,
+    # qBittorrent 5 reports paused torrents as stopped.
+    "stoppedDL": TorrentState.PAUSED,
+    "stoppedUP": TorrentState.PAUSED,
+    "checkingDL": TorrentState.CHECKING,
+    "checkingUP": TorrentState.CHECKING,
+    "checkingResumeData": TorrentState.CHECKING,
+    "queuedForChecking": TorrentState.CHECKING,
+    "moving": TorrentState.CHECKING,
+    "allocating": TorrentState.CHECKING,
+    "queuedDL": TorrentState.QUEUED,
+    "queuedUP": TorrentState.QUEUED,
+    "error": TorrentState.ERROR,
+    "missingFiles": TorrentState.ERROR,
+}
+UNKNOWN_RAW_STATE = TorrentState.QUEUED
+
+
+def stateFromRaw(raw: Optional[str]) -> TorrentState:
+    """The client neutral state of a qBittorrent state name."""
+    return RAW_STATES.get(raw or "", UNKNOWN_RAW_STATE)
+
+
+def rawStatesFor(*states: TorrentState) -> frozenset:
+    """The qBittorrent state names that map to any of the given states."""
+    return frozenset(raw for raw, state in RAW_STATES.items() if state in states)
 
 
 class QBittorrentClient(BaseDownloadClient):
@@ -69,7 +121,7 @@ class QBittorrentClient(BaseDownloadClient):
         """Read this client's username and password from the database. True when they changed."""
         try:
             from app.db import get_pool
-            from app.api.v1.endpoints.setup import decrypt_value
+            from app.core.security import decrypt_value
 
             pool = await get_pool()
             async with pool.acquire() as conn:
@@ -145,6 +197,35 @@ class QBittorrentClient(BaseDownloadClient):
         match = re.search(r"xt=urn:btih:([0-9a-fA-F]{40})", torrent)
         return match.group(1).lower() if match else None
 
+    async def webapi_version(self) -> Optional[Tuple[int, ...]]:
+        """The WebUI API version as a tuple of numbers, or None when it cannot be read."""
+        try:
+            text = await self._request("GET", "app/webapiVersion")
+        except Exception:
+            return None
+        try:
+            return tuple(int(part) for part in str(text).strip().strip('"').split("."))
+        except ValueError:
+            return None
+
+    async def _remove_metadata_check(self, infoHash: Optional[str]) -> None:
+        """
+        Remove a metadata-only torrent the mesh malware check added for this hash, so a real
+        download of the same torrent is added fresh with its own path, category and tags.
+        Such a torrent has no file data, and its files are never deleted.
+        """
+        if not infoHash:
+            return
+        try:
+            existing = await self.get_torrent(infoHash)
+        except Exception:
+            return
+        if existing and set(existing.tags or []) == {METADATA_CHECK_TAG} and not existing.downloaded:
+            await self.delete_torrent(existing.hash, delete_files=False)
+        elif existing and SEED_HELP_PENDING_TAG in (existing.tags or []) and not existing.downloaded:
+            # Seed help's torrent before its recheck passed. Its files are library files and stay.
+            await self.delete_torrent(existing.hash, delete_files=False)
+
     async def add_torrent(
         self,
         torrent: str,
@@ -153,6 +234,7 @@ class QBittorrentClient(BaseDownloadClient):
         tags: Optional[List[str]] = None,
         paused: bool = False,
         known_hash: Optional[str] = None,
+        stop_condition: Optional[str] = None,
     ) -> str:
         """
         Add a torrent (magnet or .torrent URL) and return its info hash.
@@ -164,6 +246,10 @@ class QBittorrentClient(BaseDownloadClient):
         A kinora-indexer:// link from a user-defined indexer is fetched by that indexer
         with its own credentials, and the .torrent file is uploaded as it is, so a private
         torrent keeps its private flag and tracker list.
+
+        stop_condition is qBittorrent's stopCondition, such as MetadataReceived, which
+        starts the torrent and stops it again the moment its metadata arrives. The torrent
+        is then added started even when qBittorrent adds new torrents stopped.
         """
         from app.services.indexers.custom.privatelink import isPrivateLink, resolveLink
 
@@ -175,6 +261,9 @@ class QBittorrentClient(BaseDownloadClient):
                 torrent = resolved.magnet
             else:
                 fileBytes = resolved.fileBytes
+
+        if stop_condition is None:
+            await self._remove_metadata_check((known_hash or self._magnet_hash(torrent) or "").lower() or None)
 
         # Snapshot existing hashes before adding so the new one can be identified
         # even for .torrent URLs that carry no hash in the input string.
@@ -192,6 +281,10 @@ class QBittorrentClient(BaseDownloadClient):
             # added stopped on every version for the validate-before-resume flow.
             data["paused"] = "true"
             data["stopped"] = "true"
+        elif stop_condition:
+            data["paused"] = "false"
+            data["stopped"] = "false"
+            data["stopCondition"] = stop_condition
 
         if fileBytes is None:
             await self._request("POST", "torrents/add", data=data)
@@ -268,6 +361,7 @@ class QBittorrentClient(BaseDownloadClient):
         hashes: Optional[List[str]] = None,
         category: Optional[str] = None,
         tag: Optional[str] = None,
+        filter: Optional[str] = None,
     ) -> List[TorrentInfo]:
         """Get list of torrents"""
         params = {}
@@ -277,6 +371,8 @@ class QBittorrentClient(BaseDownloadClient):
             params["category"] = category
         if tag:
             params["tag"] = tag
+        if filter:
+            params["filter"] = filter
 
         data = await self._request("GET", "torrents/info", data=params)
 
@@ -289,6 +385,34 @@ class QBittorrentClient(BaseDownloadClient):
         """Get specific torrent"""
         torrents = await self.get_torrents(hashes=[hash])
         return torrents[0] if torrents else None
+
+    async def is_private_torrent(self, hash: str) -> Optional[bool]:
+        """Whether the torrent carries the private flag. None while metadata is missing or the client cannot say."""
+        try:
+            properties = await self._request("GET", "torrents/properties", data={"hash": hash})
+        except Exception:
+            return None
+        if isinstance(properties, dict) and isinstance(properties.get("is_private"), bool):
+            return properties["is_private"]
+        return None
+
+    async def get_torrent_properties(self, hash: str) -> Dict[str, Any]:
+        """The general properties of one torrent, including its connection count, cap and private flag."""
+        data = await self._request("GET", "torrents/properties", data={"hash": hash})
+        return data if isinstance(data, dict) else {}
+
+    async def get_torrent_peers(self, hash: str) -> Dict[str, Dict[str, Any]]:
+        """The peers one torrent is connected to, keyed by ip:port, each with its ip, port and transfer speeds."""
+        data = await self._request("GET", "sync/torrentPeers", data={"hash": hash, "rid": 0})
+        peers = data.get("peers") if isinstance(data, dict) else None
+        return peers if isinstance(peers, dict) else {}
+
+    async def add_peers(self, hash: str, peers: List[str]) -> bool:
+        """Ask qBittorrent to connect one torrent to the given ip:port peers. Peers are only added, never banned."""
+        if not peers:
+            return False
+        await self._request("POST", "torrents/addPeers", data={"hashes": hash, "peers": "|".join(peers)})
+        return True
 
     async def _request_with_fallback(self, primary: str, fallback: str, hash: str) -> None:
         """
@@ -364,9 +488,9 @@ class QBittorrentClient(BaseDownloadClient):
         hash: str,
         ratio_limit: float,
         seeding_time_limit: int,
-        inactive_seeding_time_limit: int = -1,
+        inactive_seeding_time_limit: int = USE_GLOBAL_LIMIT,
     ) -> bool:
-        """Set per-torrent ratio and seeding-time limits (minutes; -1 global, -2 none)."""
+        """Set per-torrent ratio and seeding-time limits, times in minutes."""
         await self._request(
             "POST",
             "torrents/setShareLimits",
@@ -473,6 +597,69 @@ class QBittorrentClient(BaseDownloadClient):
         await self._request("POST", "app/setPreferences", data={"json": json.dumps(prefs)})
         return True
 
+    async def set_upload_limit(self, hash: str, limit: int) -> bool:
+        """Set one torrent's upload limit in bytes per second, 0 for no limit of its own."""
+        await self._request("POST", "torrents/setUploadLimit", data={"hashes": hash, "limit": limit})
+        return True
+
+    async def set_download_limit(self, hash: str, limit: int) -> bool:
+        """Set one torrent's download limit in bytes per second, 0 for no limit of its own."""
+        await self._request("POST", "torrents/setDownloadLimit", data={"hashes": hash, "limit": limit})
+        return True
+
+    async def rename_file(self, hash: str, old_path: str, new_path: str) -> bool:
+        """Rename one file of a torrent, as a path relative to its save path. Folders in new_path are allowed."""
+        await self._request(
+            "POST", "torrents/renameFile", data={"hash": hash, "oldPath": old_path, "newPath": new_path}
+        )
+        return True
+
+    async def export_torrent(self, hash: str) -> bytes:
+        """The .torrent file of a torrent whose metadata qBittorrent has, from WebUI API 2.8.14."""
+        from app.core.http_client import get_http_client
+
+        for attempt in range(2):
+            if not self._cookie:
+                await self._login()
+            client = await get_http_client()
+            response = await client.get(
+                f"{self.base_url}/torrents/export",
+                params={"hash": hash},
+                cookies={"SID": self._cookie} if self._cookie else None,
+            )
+            if response.status_code == 403 and attempt == 0:
+                self._cookie = None
+                continue
+            response.raise_for_status()
+            content = response.content
+            if not content or not content.startswith(b"d"):
+                raise Exception("qBittorrent did not return a .torrent file")
+            return content
+        raise Exception("qBittorrent refused the export")
+
+    async def add_torrent_file(
+        self, file_bytes: bytes, save_path: str, tags: Optional[List[str]] = None, stopped: bool = True
+    ) -> None:
+        """
+        Add a torrent from .torrent bytes at exactly save_path. Automatic torrent management and
+        the incomplete folder are off and the layout is the torrent's own, so qBittorrent never
+        moves the files or looks for them anywhere else.
+        """
+        data = {
+            "savepath": save_path,
+            "autoTMM": "false",
+            "useDownloadPath": "false",
+            "contentLayout": "Original",
+            "skip_checking": "false",
+            "stopCondition": "None",
+        }
+        if tags:
+            data["tags"] = ",".join(tags)
+        if stopped:
+            data["paused"] = "true"
+            data["stopped"] = "true"
+        await self._upload_torrent_file(file_bytes, data)
+
     async def get_torrent_trackers(self, hash: str) -> List[Dict[str, Any]]:
         """Get tracker list and status for a torrent."""
         data = await self._request("GET", "torrents/trackers", data={"hash": hash})
@@ -495,25 +682,7 @@ class QBittorrentClient(BaseDownloadClient):
 
     def _parse_torrent(self, data: Dict[str, Any]) -> TorrentInfo:
         """Parse qBittorrent torrent data into TorrentInfo"""
-        state_map = {
-            "downloading": TorrentState.DOWNLOADING,
-            "stalledDL": TorrentState.DOWNLOADING,
-            "uploading": TorrentState.SEEDING,
-            "stalledUP": TorrentState.SEEDING,
-            "pausedDL": TorrentState.PAUSED,
-            "pausedUP": TorrentState.PAUSED,
-            # qBittorrent 5 reports paused torrents as stopped.
-            "stoppedDL": TorrentState.PAUSED,
-            "stoppedUP": TorrentState.PAUSED,
-            "checkingDL": TorrentState.CHECKING,
-            "checkingUP": TorrentState.CHECKING,
-            "queuedDL": TorrentState.QUEUED,
-            "queuedUP": TorrentState.QUEUED,
-            "error": TorrentState.ERROR,
-            "missingFiles": TorrentState.ERROR,
-        }
-
-        state = state_map.get(data.get("state", ""), TorrentState.DOWNLOADING)
+        state = stateFromRaw(data.get("state"))
 
         tags = data.get("tags", "").split(",") if data.get("tags") else []
         tags = [t.strip() for t in tags if t.strip()]
@@ -539,10 +708,10 @@ class QBittorrentClient(BaseDownloadClient):
             tags=tags,
             added_on=data.get("added_on"),
             completion_on=data.get("completion_on"),
-            ratio_limit=data.get("ratio_limit", -1.0),
+            ratio_limit=data.get("ratio_limit", USE_GLOBAL_LIMIT),
             seeding_time=data.get("seeding_time", 0),
-            seeding_time_limit=data.get("seeding_time_limit", -1),
-            inactive_seeding_time_limit=data.get("inactive_seeding_time_limit", -1),
+            seeding_time_limit=data.get("seeding_time_limit", USE_GLOBAL_LIMIT),
+            inactive_seeding_time_limit=data.get("inactive_seeding_time_limit", USE_GLOBAL_LIMIT),
             force_start=data.get("force_start", False),
             super_seeding=data.get("super_seeding", False),
             sequential_download=data.get("seq_dl", False),
@@ -553,6 +722,7 @@ class QBittorrentClient(BaseDownloadClient):
             up_limit=data.get("up_limit", 0),
             last_activity=data.get("last_activity"),
             tracker=data.get("tracker") or None,
+            raw_state=data.get("state") or None,
         )
 
 
@@ -572,7 +742,7 @@ async def get_qbittorrent_client():
 
     try:
         from app.db import get_pool
-        from app.api.v1.endpoints.setup import decrypt_value
+        from app.core.security import decrypt_value
 
         pool = await get_pool()
         async with pool.acquire() as conn:

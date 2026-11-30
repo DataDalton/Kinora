@@ -2,13 +2,14 @@ import asyncio
 import time
 from datetime import datetime
 from app.tasks.celery_app import celery_app, runAsync
+from app.tasks.jobs import recordTaskRun
 from app.db import get_pool
 from app.services.automation.search_engine import search_engine
 from app.services.media_profile import MediaProfile
 from app.services import music_quality
 from app.services.metadata.deezer import deezer_service
 from app.services.search_backoff import eligibilityClause, recordSearchAttempt
-from app.core.cache import cacheSet
+from app.core.clock import utcNowIso
 
 
 def parse_release_date(date_str: str | None):
@@ -25,7 +26,7 @@ def parse_release_date(date_str: str | None):
 def search_wanted_music():
     """
     Search for all wanted/missing music albums across indexers
-    Automatically selects and grabs best matches
+    Automatically selects and downloads best matches
     """
     return runAsync(async_search_wanted_music())
 
@@ -49,7 +50,7 @@ async def async_search_wanted_music():
     status = "success"
 
     try:
-        grabbed_count = 0
+        downloaded_count = 0
         searched_count = 0
 
         pool = await get_pool()
@@ -126,7 +127,7 @@ async def async_search_wanted_music():
                             album["id"],
                         )
 
-                        grabbed_count += 1
+                        downloaded_count += 1
                         print(f"Music: Downloading {album_title} by {artist_name}")
 
                 except Exception as e:
@@ -141,8 +142,8 @@ async def async_search_wanted_music():
         return {
             "status": "success",
             "items_searched": searched_count,
-            "items_grabbed": grabbed_count,
-            "timestamp": datetime.utcnow().isoformat() + "Z",
+            "items_downloaded": downloaded_count,
+            "timestamp": utcNowIso(),
         }
 
     except Exception as e:
@@ -151,16 +152,7 @@ async def async_search_wanted_music():
         return {"status": "error", "message": str(e)}
 
     finally:
-        elapsedMs = int((time.time() - startTime) * 1000)
-        await cacheSet(
-            f"task:last_run:{taskName}",
-            {
-                "timestamp": datetime.utcnow().isoformat() + "Z",
-                "status": status,
-                "durationMs": elapsedMs,
-            },
-            expire=86400,
-        )
+        await recordTaskRun(taskName, status, startTime)
 
 
 async def async_check_new_releases():
@@ -244,7 +236,7 @@ async def async_check_new_releases():
             "status": "success",
             "artists_checked": artists_checked,
             "new_albums_added": new_albums_added,
-            "timestamp": datetime.utcnow().isoformat() + "Z",
+            "timestamp": utcNowIso(),
         }
 
     except Exception as e:
@@ -253,16 +245,7 @@ async def async_check_new_releases():
         return {"status": "error", "message": str(e)}
 
     finally:
-        elapsedMs = int((time.time() - startTime) * 1000)
-        await cacheSet(
-            f"task:last_run:{taskName}",
-            {
-                "timestamp": datetime.utcnow().isoformat() + "Z",
-                "status": status,
-                "durationMs": elapsedMs,
-            },
-            expire=86400,
-        )
+        await recordTaskRun(taskName, status, startTime)
 
 
 @celery_app.task(name="app.tasks.music_monitor.search_discography")
@@ -279,7 +262,7 @@ async def async_search_discography(artist_id: int):
     Async implementation of discography search
     """
     try:
-        grabbed_count = 0
+        downloaded_count = 0
         searched_count = 0
 
         pool = await get_pool()
@@ -345,7 +328,7 @@ async def async_search_discography(artist_id: int):
                             """,
                             album["id"],
                         )
-                        grabbed_count += 1
+                        downloaded_count += 1
 
                 except Exception as e:
                     print(f"Error searching for {query}: {e}")
@@ -358,8 +341,8 @@ async def async_search_discography(artist_id: int):
             "status": "success",
             "artist": artist["name"],
             "items_searched": searched_count,
-            "items_grabbed": grabbed_count,
-            "timestamp": datetime.utcnow().isoformat() + "Z",
+            "items_downloaded": downloaded_count,
+            "timestamp": utcNowIso(),
         }
 
     except Exception as e:

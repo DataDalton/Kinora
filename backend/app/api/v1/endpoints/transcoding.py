@@ -1,7 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, status, BackgroundTasks
 from typing import List, Optional
 import asyncpg
-import json
 from pathlib import Path
 
 from app.db import get_db
@@ -19,9 +18,20 @@ from app.schemas.transcoding import (
     HardwareAccelDevice,
     MediaFileInfo,
 )
-from app.services.transcoding import hardware_accel_service, ffmpeg_service
+from app.services import transcoding
+from app.services.transcoding import hardware_accel_service, ffmpeg_service, rowDict
 
 router = APIRouter()
+
+
+@router.get("/options")
+async def get_transcoding_options(current_user: User = Depends(get_current_user)):
+    """Every choice the transcoding page offers, with the ranges and defaults the backend enforces."""
+    return transcoding.transcodingOptions()
+
+
+def _invalidSettings(error: ValueError) -> HTTPException:
+    return HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(error))
 
 
 # Hardware Acceleration Endpoints
@@ -63,7 +73,7 @@ async def get_transcoding_profiles(
 ):
     """Get all transcoding profiles"""
     rows = await conn.fetch("SELECT * FROM transcoding_profiles ORDER BY name")
-    return [dict(row) for row in rows]
+    return [rowDict(row) for row in rows]
 
 
 @router.get("/profiles/{profile_id}", response_model=TranscodingProfileResponse)
@@ -81,7 +91,7 @@ async def get_transcoding_profile(
             detail=f"Transcoding profile with id {profile_id} not found",
         )
 
-    return dict(row)
+    return rowDict(row)
 
 
 @router.post(
@@ -109,9 +119,9 @@ async def create_transcoding_profile(
             name, description, container, video_codec, video_quality_mode,
             video_quality_value, video_preset, audio_codec, audio_bitrate,
             audio_channels, resolution, fps, hardware_accel_type,
-            hardware_accel_device, tune, custom_ffmpeg_args
+            hardware_accel_device, tune, custom_ffmpeg_args, is_system
         )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, false)
         RETURNING *
         """,
         profile.name,
@@ -129,10 +139,10 @@ async def create_transcoding_profile(
         profile.hardware_accel_type,
         profile.hardware_accel_device,
         profile.tune,
-        json.dumps(profile.custom_ffmpeg_args) if profile.custom_ffmpeg_args else None,
+        profile.custom_ffmpeg_args,
     )
 
-    return dict(row)
+    return rowDict(row)
 
 
 @router.put("/profiles/{profile_id}", response_model=TranscodingProfileResponse)
@@ -151,20 +161,23 @@ async def update_transcoding_profile(
             detail=f"Transcoding profile with id {profile_id} not found",
         )
 
+    changes = {field: value for field, value in profile.model_dump(exclude_unset=True).items() if value is not None}
+    try:
+        transcoding.validateProfileSettings({**rowDict(existing), **changes})
+    except ValueError as error:
+        raise _invalidSettings(error)
+
     update_fields = []
     update_values = []
     param_count = 1
 
-    for field, value in profile.dict(exclude_unset=True).items():
-        if value is not None:
-            if field == "custom_ffmpeg_args":
-                value = json.dumps(value)
-            update_fields.append(f"{field} = ${param_count}")
-            update_values.append(value)
-            param_count += 1
+    for field, value in changes.items():
+        update_fields.append(f"{field} = ${param_count}")
+        update_values.append(value)
+        param_count += 1
 
     if not update_fields:
-        return dict(existing)
+        return rowDict(existing)
 
     update_fields.append("updated_at = NOW()")
     update_values.append(profile_id)
@@ -177,7 +190,7 @@ async def update_transcoding_profile(
     """
 
     row = await conn.fetchrow(query, *update_values)
-    return dict(row)
+    return rowDict(row)
 
 
 @router.delete("/profiles/{profile_id}")
@@ -207,6 +220,10 @@ async def delete_transcoding_profile(
 
 
 # Transcoding Jobs Endpoints
+# Jobs a user sees are their own and the ones rules created, which belong to nobody.
+_VISIBLE_JOBS = "(user_id = $1 OR user_id IS NULL)"
+
+
 @router.get("/jobs", response_model=List[TranscodingJobResponse])
 async def get_transcoding_jobs(
     status_filter: Optional[str] = None,
@@ -214,27 +231,16 @@ async def get_transcoding_jobs(
     conn: asyncpg.Connection = Depends(get_db),
 ):
     """Get transcoding jobs"""
-    if status_filter:
-        rows = await conn.fetch(
-            """
-            SELECT * FROM transcoding_jobs
-            WHERE user_id = $1 AND status = $2
-            ORDER BY created_at DESC
-            """,
-            current_user.id,
-            status_filter,
-        )
-    else:
-        rows = await conn.fetch(
-            """
-            SELECT * FROM transcoding_jobs
-            WHERE user_id = $1
-            ORDER BY created_at DESC
-            """,
-            current_user.id,
-        )
-
-    return [dict(row) for row in rows]
+    rows = await conn.fetch(
+        f"""
+        SELECT * FROM transcoding_jobs
+        WHERE {_VISIBLE_JOBS} AND ($2::text IS NULL OR status = $2)
+        ORDER BY created_at DESC
+        """,
+        current_user.id,
+        status_filter,
+    )
+    return [rowDict(row) for row in rows]
 
 
 @router.get("/jobs/{job_id}", response_model=TranscodingJobResponse)
@@ -245,12 +251,9 @@ async def get_transcoding_job(
 ):
     """Get transcoding job by ID"""
     row = await conn.fetchrow(
-        """
-        SELECT * FROM transcoding_jobs
-        WHERE id = $1 AND user_id = $2
-        """,
+        f"SELECT * FROM transcoding_jobs WHERE id = $2 AND {_VISIBLE_JOBS}",
+        current_user.id,
         job_id,
-        current_user["id"],
     )
 
     if not row:
@@ -259,7 +262,7 @@ async def get_transcoding_job(
             detail=f"Transcoding job with id {job_id} not found",
         )
 
-    return dict(row)
+    return rowDict(row)
 
 
 @router.post(
@@ -273,127 +276,26 @@ async def create_transcoding_job(
     conn: asyncpg.Connection = Depends(get_db),
 ):
     """Create a new transcoding job"""
-    # Validate input file exists
-    input_file = Path(job.input_path)
-    if not input_file.exists():
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Input file not found: {job.input_path}",
+    try:
+        return await transcoding.createJob(
+            conn,
+            inputPath=job.input_path,
+            profileId=job.profile_id,
+            userId=current_user.id,
+            mediaId=job.media_id,
+            mediaType=job.media_type,
+            outputAction=job.output_action,
+            useMediaProfileNaming=job.use_media_profile_naming,
+            outputPath=job.output_path,
+            hardwareAccelType=job.hardware_accel_type,
+            hardwareAccelDevice=job.hardware_accel_device,
         )
-
-    # Get profile
-    profile_row = await conn.fetchrow("SELECT * FROM transcoding_profiles WHERE id = $1", job.profile_id)
-
-    if not profile_row:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"Transcoding profile with id {job.profile_id} not found",
-        )
-
-    profile_snapshot = dict(profile_row)
-
-    # Get media info if media_id provided
-    media_title = None
-    if job.media_id and job.media_type:
-        table_map = {"movie": "movies", "show": "shows", "anime": "anime"}
-        table = table_map.get(job.media_type)
-        if table:
-            media_row = await conn.fetchrow(f"SELECT title FROM {table} WHERE id = $1", job.media_id)
-            if media_row:
-                media_title = media_row["title"]
-
-    # Determine output path
-    output_path = job.output_path
-    if job.use_media_profile_naming and job.media_id and job.media_type:
-        # Get media profile for naming format
-        if job.media_type == "movie":
-            media_profile_row = await conn.fetchrow(
-                """
-                SELECT mp.* FROM media_profiles mp
-                JOIN movies m ON m.media_profile_id = mp.id
-                WHERE m.id = $1
-                """,
-                job.media_id,
-            )
-            naming_field = "movie_naming_format"
-        elif job.media_type == "show":
-            media_profile_row = await conn.fetchrow(
-                """
-                SELECT mp.* FROM media_profiles mp
-                JOIN shows s ON s.media_profile_id = mp.id
-                WHERE s.id = $1
-                """,
-                job.media_id,
-            )
-            naming_field = "show_naming_format"
-        else:
-            media_profile_row = await conn.fetchrow(
-                """
-                SELECT mp.* FROM media_profiles mp
-                JOIN anime a ON a.media_profile_id = mp.id
-                WHERE a.id = $1
-                """,
-                job.media_id,
-            )
-            naming_field = "anime_naming_format"
-
-        # Build output path from naming format (simplified for now)
-        if media_profile_row and media_profile_row.get(naming_field):
-            output_dir = input_file.parent
-            output_filename = f"{media_title or input_file.stem}_transcoded{input_file.suffix}"
-            output_path = str(output_dir / output_filename)
-
-    if not output_path:
-        # Default: add "_transcoded" suffix
-        output_path = str(input_file.parent / f"{input_file.stem}_transcoded{input_file.suffix}")
-
-    # Get file size
-    file_size_input = input_file.stat().st_size
-
-    # Create job
-    row = await conn.fetchrow(
-        """
-        INSERT INTO transcoding_jobs (
-            user_id, media_id, media_type, media_title, input_path, output_path,
-            output_action, use_media_profile_naming, profile_id, profile_snapshot,
-            hardware_accel_type, hardware_accel_device, status, file_size_input
-        )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'pending', $13)
-        RETURNING *
-        """,
-        current_user["id"],
-        job.media_id,
-        job.media_type,
-        media_title,
-        job.input_path,
-        output_path,
-        job.output_action,
-        job.use_media_profile_naming,
-        job.profile_id,
-        json.dumps(profile_snapshot),
-        job.hardware_accel_type,
-        job.hardware_accel_device,
-        file_size_input,
-    )
-
-    job_dict = dict(row)
-
-    # Queue Celery task
-    from app.tasks.transcoding import transcode_media_task
-
-    task = transcode_media_task.delay(job_dict["id"])
-
-    # Update job with Celery task ID
-    await conn.execute(
-        "UPDATE transcoding_jobs SET celery_task_id = $1, status = 'queued' WHERE id = $2",
-        task.id,
-        job_dict["id"],
-    )
-
-    job_dict["celery_task_id"] = task.id
-    job_dict["status"] = "queued"
-
-    return job_dict
+    except FileNotFoundError as error:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(error))
+    except LookupError as error:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error))
+    except transcoding.JobExistsError as error:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error))
 
 
 @router.delete("/jobs/{job_id}")
@@ -404,12 +306,9 @@ async def cancel_transcoding_job(
 ):
     """Cancel a transcoding job"""
     job = await conn.fetchrow(
-        """
-        SELECT * FROM transcoding_jobs
-        WHERE id = $1 AND user_id = $2
-        """,
+        f"SELECT * FROM transcoding_jobs WHERE id = $2 AND {_VISIBLE_JOBS}",
+        current_user.id,
         job_id,
-        current_user["id"],
     )
 
     if not job:
@@ -451,7 +350,7 @@ async def get_transcoding_rules(
 ):
     """Get all transcoding rules"""
     rows = await conn.fetch("SELECT * FROM transcoding_rules ORDER BY priority DESC, name")
-    return [dict(row) for row in rows]
+    return [rowDict(row) for row in rows]
 
 
 @router.post(
@@ -486,14 +385,14 @@ async def create_transcoding_rule(
         rule.enabled,
         rule.priority,
         rule.trigger_type,
-        json.dumps(rule.conditions),
+        rule.conditions,
         rule.profile_id,
         rule.output_action,
         rule.use_media_profile_naming,
         rule.media_types,
     )
 
-    return dict(row)
+    return rowDict(row)
 
 
 @router.put("/rules/{rule_id}", response_model=TranscodingRuleResponse)
@@ -516,16 +415,14 @@ async def update_transcoding_rule(
     update_values = []
     param_count = 1
 
-    for field, value in rule.dict(exclude_unset=True).items():
+    for field, value in rule.model_dump(exclude_unset=True).items():
         if value is not None:
-            if field == "conditions":
-                value = json.dumps(value)
             update_fields.append(f"{field} = ${param_count}")
             update_values.append(value)
             param_count += 1
 
     if not update_fields:
-        return dict(existing)
+        return rowDict(existing)
 
     update_fields.append("updated_at = NOW()")
     update_values.append(rule_id)
@@ -538,7 +435,7 @@ async def update_transcoding_rule(
     """
 
     row = await conn.fetchrow(query, *update_values)
-    return dict(row)
+    return rowDict(row)
 
 
 @router.delete("/rules/{rule_id}")

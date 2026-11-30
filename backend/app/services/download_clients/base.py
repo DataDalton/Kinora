@@ -3,6 +3,11 @@ from typing import List, Dict, Any, Optional
 from dataclasses import dataclass
 from enum import Enum
 
+# qBittorrent's per-torrent share-limit values. USE_GLOBAL_LIMIT follows the global limits
+# Kinora writes into qBittorrent, NO_LIMIT seeds with no limit of that kind.
+USE_GLOBAL_LIMIT = -2
+NO_LIMIT = -1
+
 
 class TorrentState(str, Enum):
     """Torrent state enumeration"""
@@ -39,10 +44,10 @@ class TorrentInfo:
     added_on: Optional[int] = None  # timestamp
     completion_on: Optional[int] = None  # timestamp
     # Seeding / share-limit state
-    ratio_limit: float = -1.0  # -1 use global, -2 unlimited
+    ratio_limit: float = USE_GLOBAL_LIMIT
     seeding_time: int = 0  # seconds spent seeding
-    seeding_time_limit: int = -1  # minutes, -1 global, -2 unlimited
-    inactive_seeding_time_limit: int = -1  # minutes, -1 global, -2 unlimited
+    seeding_time_limit: int = USE_GLOBAL_LIMIT  # minutes
+    inactive_seeding_time_limit: int = USE_GLOBAL_LIMIT  # minutes
     force_start: bool = False
     super_seeding: bool = False
     sequential_download: bool = False
@@ -55,6 +60,7 @@ class TorrentInfo:
     up_limit: int = 0
     last_activity: Optional[int] = None  # timestamp of last upload/download
     tracker: Optional[str] = None  # currently working tracker URL
+    raw_state: Optional[str] = None  # the client's own state name, such as checkingUP or stoppedDL
 
 
 class BaseDownloadClient(ABC):
@@ -91,6 +97,7 @@ class BaseDownloadClient(ABC):
         hashes: Optional[List[str]] = None,
         category: Optional[str] = None,
         tag: Optional[str] = None,
+        filter: Optional[str] = None,
     ) -> List[TorrentInfo]:
         """Get list of torrents, optionally filtered"""
         pass
@@ -136,12 +143,9 @@ class BaseDownloadClient(ABC):
         hash: str,
         ratio_limit: float,
         seeding_time_limit: int,
-        inactive_seeding_time_limit: int = -1,
+        inactive_seeding_time_limit: int = USE_GLOBAL_LIMIT,
     ) -> bool:
-        """Set per-torrent ratio and seeding-time limits.
-
-        Sentinels: -1 = use global limit, -2 = no limit. Times are in minutes.
-        """
+        """Set per-torrent ratio and seeding-time limits, as USE_GLOBAL_LIMIT, NO_LIMIT or a value. Times are in minutes."""
         pass
 
     @abstractmethod

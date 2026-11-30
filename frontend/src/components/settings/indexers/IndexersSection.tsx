@@ -29,11 +29,14 @@ import {
 	testIndexer,
 	validationErrors,
 } from "@/lib/api/indexers";
-import IndexerEditor, { SCOPES, TRUST_TIERS, Toggle } from "./IndexerEditor";
+import { api } from "@/lib/api";
+import IndexerEditor, { Toggle } from "./IndexerEditor";
 import IndexerTestPanel from "./IndexerTestPanel";
+import ProactiveIndexingCard from "./ProactiveIndexingCard";
 import type {
 	CustomIndexer,
 	IndexerHealthStatus,
+	IndexerOptions,
 	IndexerTestResult,
 } from "@/types/indexer";
 
@@ -83,6 +86,12 @@ export default function IndexersSection({
 	const { data: kinds } = useQuery({
 		queryKey: ["custom-indexer-kinds"],
 		queryFn: getIndexerKinds,
+		staleTime: Infinity,
+	});
+	const { data: options } = useQuery({
+		queryKey: ["custom-indexer-options"],
+		queryFn: async () =>
+			(await api.get("/indexers/options")).data as IndexerOptions,
 		staleTime: Infinity,
 	});
 	const { data: templates } = useQuery({
@@ -150,6 +159,8 @@ export default function IndexersSection({
 			)}
 			<div className="p-8">
 				<div className="max-w-6xl mx-auto space-y-6">
+					<ProactiveIndexingCard />
+
 					{/* Controls */}
 					<div className="flex items-center gap-4">
 						<button
@@ -189,7 +200,7 @@ export default function IndexersSection({
 								HEALTH[indexer.health.status] ||
 								HEALTH.untested;
 							const HealthIcon = health.icon;
-							const tier = TRUST_TIERS.find(
+							const tier = options?.trust_tiers.find(
 								(t) => t.id === indexer.trust_tier,
 							);
 							const off =
@@ -232,11 +243,12 @@ export default function IndexersSection({
 													{indexer.base_url}
 												</span>
 												<span>
-													{SCOPES.filter((scope) =>
-														indexer.media_types.includes(
-															scope.id,
-														),
-													)
+													{(options?.scopes ?? [])
+														.filter((scope) =>
+															indexer.media_types.includes(
+																scope.id,
+															),
+														)
 														.map(
 															(scope) =>
 																scope.name,
@@ -396,9 +408,10 @@ export default function IndexersSection({
 					</div>
 				</div>
 
-				{editing !== null && kinds && (
+				{editing !== null && kinds && options && (
 					<IndexerEditor
 						indexer={editing === "new" ? null : editing}
+						options={options}
 						kinds={kinds}
 						templates={templates || []}
 						onClose={() => setEditing(null)}

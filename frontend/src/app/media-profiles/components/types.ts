@@ -45,7 +45,8 @@ export interface MediaProfileFormData {
 	languages: string[];
 	subtitle_languages: string[];
 	upgrade_allowed: boolean;
-	upgrade_replace_policy: "keep_old" | "delete_old" | "keep_versions";
+	upgrade_replace_policy: string;
+	repack_policy: string;
 	// Indexers per media type
 	movie_indexers: string[];
 	show_indexers: string[];
@@ -57,17 +58,17 @@ export interface MediaProfileFormData {
 	max_results: number;
 	min_seeds: number;
 	release_group_filter: string;
-	release_group_mode: "prefer" | "require";
+	release_group_mode: string;
 	custom_regex: string;
-	regex_mode: "include" | "exclude";
-	search_sort_preference: "weighted" | "seeders" | "size" | "date";
+	regex_mode: string;
+	search_sort_preference: string;
 	seeder_weight: number;
 	size_weight: number;
 	recency_weight: number;
 	// TV options
-	season_pack_preference: "prefer" | "only" | "avoid";
+	season_pack_preference: string;
 	// File output settings
-	media_server: "jellyfin" | "custom";
+	media_server: string;
 	use_hardlinks: boolean;
 	illegal_char_replacement: string;
 	colon_replacement: string;
@@ -75,7 +76,7 @@ export interface MediaProfileFormData {
 	import_extra_files: boolean;
 	never_import_extensions: string[];
 	// Which releases the profile may download
-	safety_template: SafetyTemplate;
+	safety_template: string;
 	// Naming formats
 	movie_naming_format: string;
 	movie_folder_format: string;
@@ -85,7 +86,7 @@ export interface MediaProfileFormData {
 	anime_folder_format: string;
 	// Anime options
 	anime_allow_hardsub: boolean;
-	anime_audio_preference: "any" | "prefer_dual" | "dual_only";
+	anime_audio_preference: string;
 	anime_audio_language: string;
 	anime_subtitle_language: string;
 	// Music settings
@@ -98,9 +99,9 @@ export interface MediaProfileFormData {
 	music_embed_artwork: boolean;
 	// Torrent validation settings
 	validation_enabled: boolean;
-	validation_mode: "blocklist" | "allowlist";
+	validation_mode: string;
 	forbidden_extensions: string[];
-	validation_failure_action: "delete" | "pause_notify" | "quarantine";
+	validation_failure_action: string;
 	movie_allowed_extensions: string[];
 	show_allowed_extensions: string[];
 	anime_allowed_extensions: string[];
@@ -135,7 +136,6 @@ export type TVShowsTab = "indexers" | "quality" | "size" | "naming" | "options";
 export type AnimeTab = "indexers" | "quality" | "size" | "naming" | "options";
 export type MusicTab = "indexers" | "quality" | "naming";
 export type SearchTab = "sorting" | "trust" | "timing";
-export type SafetyTemplate = "trusted" | "balanced" | "open";
 export type FileOutputTab = "files";
 
 export interface NavigationItem {

@@ -66,6 +66,7 @@ from bs4 import BeautifulSoup
 
 from app.services.indexers.base import TorrentRelease
 from app.services.indexers.custom.common import CustomIndexer, FieldSpec, IndexerError, parseDate, toInt
+from app.services.media_types import SCOPES
 
 FORMAT_ID = "kinora-indexer/1"
 LOGIN_METHODS = ("none", "header", "query", "cookie", "form")
@@ -98,7 +99,6 @@ SEARCH_VARIABLES = {
     "year",
     "baseUrl",
 }
-SCOPES = ("movies", "shows", "anime", "music")
 _VARIABLE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _PATH_PART = re.compile(r"^([^\[\]]*)((?:\[(?:\d+|\*)\])*)$")
 

@@ -1,11 +1,9 @@
-import base64
-import hashlib
 import time
 from typing import List, Dict, Any, Optional
 from datetime import date, datetime
-from cryptography.fernet import Fernet
 
 from app.core.config import settings
+from app.core.security import getSecretSetting
 from app.core.cache import cacheGet, cacheSet, CACHE_TTL_SHORT, CACHE_TTL_LONG
 from app.db import get_pool
 from app.core.http_client import http_get
@@ -25,18 +23,13 @@ DEFAULT_RELEASE_REGION = "US"
 RELEASE_REGION_CACHE_SECONDS = 300
 
 
-def getEncryptionKey() -> bytes:
-    """Generate encryption key from SECRET_KEY for decrypting settings"""
-    return base64.urlsafe_b64encode(hashlib.sha256(settings.SECRET_KEY.encode()).digest())
+# app_settings key of the TMDB API key. TMDB_API_KEY in the environment applies when it is empty.
+TMDB_API_KEY_SETTING = "tmdb_api_key"
 
 
-def decryptValue(encryptedValue: str) -> str:
-    """Decrypt a sensitive value from the database"""
-    try:
-        f = Fernet(getEncryptionKey())
-        return f.decrypt(encryptedValue.encode()).decode()
-    except Exception:
-        return ""
+async def tmdbApiKey(conn) -> Optional[str]:
+    """The TMDB API key from app_settings, or from the environment when none is stored."""
+    return await getSecretSetting(conn, TMDB_API_KEY_SETTING, settings.TMDB_API_KEY)
 
 
 class TMDBService:
@@ -63,21 +56,11 @@ class TMDBService:
         try:
             pool = await get_pool()
             async with pool.acquire() as conn:
-                row = await conn.fetchrow("""
-                    SELECT value, is_encrypted FROM app_settings WHERE key = 'tmdb_api_key'
-                """)
-                if row and row["value"]:
-                    value = row["value"]
-                    if row["is_encrypted"]:
-                        value = decryptValue(value)
-                    if value:
-                        self.api_key = value
-                        return self.api_key
+                self.api_key = await tmdbApiKey(conn)
         except Exception as e:
             print(f"Error fetching TMDB API key from database: {e}")
-
-        if settings.TMDB_API_KEY:
             self.api_key = settings.TMDB_API_KEY
+        if self.api_key:
             return self.api_key
 
         raise ValueError(
@@ -229,11 +212,11 @@ class TMDBService:
         data = await self._request(f"trending/{media_type}/{time_window}")
         return data.get("results", [])
 
-    async def get_popular(self, media_type: str = "movie") -> List[Dict[str, Any]]:
+    async def get_popular(self, media_type: str = "movie", page: int = 1) -> List[Dict[str, Any]]:
         """
-        Get popular movies or TV shows
+        Get popular movies or TV shows, one page of results at a time
         """
-        data = await self._request(f"{media_type}/popular")
+        data = await self._request(f"{media_type}/popular", {"page": page} if page > 1 else None)
         return data.get("results", [])
 
     async def get_upcoming(self) -> List[Dict[str, Any]]:

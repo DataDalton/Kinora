@@ -1,7 +1,7 @@
 """
 Per-item automated search.
 
-Runs the profile-driven cascading search for a single media item and grabs the best
+Runs the profile-driven cascading search for a single media item and downloads the best
 release, honoring that item's blocklist. Used by the "Blocklist and search again" action so
 a replacement is found without waiting for the next scheduled search cycle.
 """
@@ -10,20 +10,24 @@ from app.tasks.celery_app import celery_app, runAsync
 from app.db import get_pool
 from app.services.automation.search_engine import search_engine
 from app.services.media_profile import MediaProfile
+from app.services import media_types
+
+# Video types, searched by title. Albums are searched by artist and title.
+VIDEO_TYPES = ("movie", "show", "anime")
 
 
 @celery_app.task(name="app.tasks.manual_search.search_media_item")
 def search_media_item(media_type: str, media_id: int):
-    """Search indexers for a single item and grab the best allowed release."""
-    return runAsync(async_search_media_item(media_type, media_id))
+    """Search indexers for a single item and download the best allowed release."""
+    return runAsync(_searchAsManual(media_type, media_id))
 
 
-# (table, category, year_column)
-_VIDEO_TYPES = {
-    "movie": ("movies", "movies", "release_date"),
-    "show": ("shows", "tv", "first_air_date"),
-    "anime": ("anime", "anime", "season_year"),
-}
+async def _searchAsManual(media_type: str, media_id: int):
+    """A person asked for this search, so the mesh search cache is used only when its manual setting allows."""
+    from app.services.mesh.searchcache import manualSearch
+
+    with manualSearch():
+        return await async_search_media_item(media_type, media_id)
 
 
 def _year_of(value):
@@ -33,12 +37,13 @@ def _year_of(value):
 
 
 async def async_search_media_item(media_type: str, media_id: int):
-    normalized = "album" if media_type in ("music", "track", "album") else media_type
+    normalized = media_types.downloadKey(media_type)
 
     pool = await get_pool()
     async with pool.acquire() as conn:
-        if normalized in _VIDEO_TYPES:
-            table, category, year_col = _VIDEO_TYPES[normalized]
+        if normalized in VIDEO_TYPES:
+            table = media_types.BY_KEY[normalized].table
+            year_col = media_types.BY_KEY[normalized].dateColumn
             row = await conn.fetchrow(
                 f"SELECT id, title, {year_col} AS year_src, media_profile_id FROM {table} WHERE id = $1",
                 media_id,
@@ -59,7 +64,6 @@ async def async_search_media_item(media_type: str, media_id: int):
             torrent_hash = await search_engine.search_and_download(
                 query=query,
                 profile=profile,
-                category=category,
                 tags=["kinora", f"{normalized}-{media_id}"],
                 media_type=normalized,
                 history_conn=conn,

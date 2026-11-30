@@ -13,8 +13,8 @@ import {
 	Check,
 	CheckCircle,
 	XCircle,
-	ChevronDown,
 } from "lucide-react";
+import SelectDropdown from "@/components/SelectDropdown";
 
 type BulkEditAction = "delete" | "tags" | "media-profile";
 
@@ -518,35 +518,27 @@ export default function BulkEditModal({
 										<label className="block text-sm font-medium mb-2">
 											Select Media Profile
 										</label>
-										<div className="relative">
-											<select
-												value={selectedProfileId || ""}
-												onChange={(e) =>
-													setSelectedProfileId(
-														e.target.value
-															? Number(
-																	e.target
-																		.value,
-																)
-															: null,
-													)
-												}
-												className="w-full px-4 py-2.5 bg-muted border border-border rounded-lg appearance-none focus:outline-none focus:ring-2 focus:ring-primary"
-											>
-												<option value="">
-													Select a profile...
-												</option>
-												{profiles?.map((profile) => (
-													<option
-														key={profile.id}
-														value={profile.id}
-													>
-														{profile.name}
-													</option>
-												))}
-											</select>
-											<ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none" />
-										</div>
+										<SelectDropdown<number | string>
+											value={selectedProfileId || ""}
+											options={[
+												{
+													value: "",
+													label: "Select a profile...",
+												},
+												...(profiles ?? []).map(
+													(profile) => ({
+														value: profile.id,
+														label: profile.name,
+													}),
+												),
+											]}
+											onChange={(v) =>
+												setSelectedProfileId(
+													v !== "" ? Number(v) : null,
+												)
+											}
+											ariaLabel="Select Media Profile"
+										/>
 									</div>
 
 									{selectedProfileId && (

@@ -15,6 +15,11 @@ import {
 	Download,
 } from "lucide-react";
 import { api } from "@/lib/api";
+import {
+	isCompleteTwoFactorCode,
+	normalizeTwoFactorInput,
+	type TwoFactorCodeLengths,
+} from "@/lib/twoFactorCode";
 import { cn } from "@/lib/utils";
 import { useModalDismiss } from "@/hooks/useModalDismiss";
 
@@ -36,6 +41,8 @@ interface TwoFactorStatus {
 	totp_enabled: boolean;
 	webauthn_enabled: boolean;
 	webauthn_credentials_count: number;
+	totp_code_length: number;
+	backup_code_length: number;
 }
 
 interface TOTPSetupData {
@@ -75,6 +82,11 @@ export default function TwoFactorSettings() {
 				return response.data;
 			},
 		});
+
+	const codeLengths: TwoFactorCodeLengths = {
+		totpCodeLength: status?.totp_code_length ?? 0,
+		backupCodeLength: status?.backup_code_length ?? 0,
+	};
 
 	const { data: webauthnCredentials, isLoading: credentialsLoading } =
 		useQuery<WebAuthnCredential[]>({
@@ -401,10 +413,19 @@ export default function TwoFactorSettings() {
 									type="text"
 									value={verifyCode}
 									onChange={(e) =>
-										setVerifyCode(e.target.value)
+										setVerifyCode(
+											e.target.value.replace(
+												/[^0-9]/g,
+												"",
+											),
+										)
 									}
-									placeholder="000000"
-									maxLength={6}
+									inputMode="numeric"
+									autoComplete="one-time-code"
+									placeholder={"0".repeat(
+										codeLengths.totpCodeLength,
+									)}
+									maxLength={codeLengths.totpCodeLength}
 									className="flex-1 px-4 py-2 border border-border bg-background text-foreground rounded-lg focus:ring-2 focus:ring-primary"
 								/>
 								<button
@@ -413,7 +434,8 @@ export default function TwoFactorSettings() {
 									}
 									disabled={
 										verifyTOTPMutation.isPending ||
-										verifyCode.length !== 6
+										verifyCode.length !==
+											codeLengths.totpCodeLength
 									}
 									className="px-6 py-2 bg-primary text-primary-foreground rounded-lg hover:opacity-90 disabled:opacity-50 transition cursor-pointer"
 								>
@@ -579,9 +601,15 @@ export default function TwoFactorSettings() {
 									type="text"
 									value={disableCode}
 									onChange={(e) =>
-										setDisableCode(e.target.value)
+										setDisableCode(
+											normalizeTwoFactorInput(
+												e.target.value,
+												codeLengths,
+											),
+										)
 									}
-									placeholder="000000 or XXXXXXXX"
+									autoCapitalize="characters"
+									placeholder={`${"0".repeat(codeLengths.totpCodeLength)} or ${"X".repeat(codeLengths.backupCodeLength)}`}
 									className="w-full px-4 py-3 border border-border bg-background text-foreground rounded-lg focus:ring-2 focus:ring-primary"
 								/>
 							</div>
@@ -592,7 +620,10 @@ export default function TwoFactorSettings() {
 									}
 									disabled={
 										disableTOTPMutation.isPending ||
-										!disableCode
+										!isCompleteTwoFactorCode(
+											disableCode,
+											codeLengths,
+										)
 									}
 									className="flex-1 px-6 py-3 bg-destructive text-destructive-foreground rounded-lg hover:opacity-90 disabled:opacity-50 transition cursor-pointer"
 								>

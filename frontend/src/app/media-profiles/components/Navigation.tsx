@@ -2,10 +2,6 @@
 
 import {
 	User,
-	Film,
-	Tv,
-	Sparkles,
-	Music2,
 	Search,
 	FolderOutput,
 	Languages,
@@ -19,18 +15,22 @@ import {
 	Files,
 } from "lucide-react";
 import { NavigationGroup } from "./types";
+import { SCOPE_ICONS, scopeLabel, useMediaTypes } from "@/lib/mediaTypes";
 
 interface NavigationTab {
 	id: string;
 	label: string;
 }
 
-interface NavigationItem {
+// A section is either a library, named and drawn from the media type catalog, or a
+// profile-wide section with its own label and icon.
+type NavigationItem = {
 	id: NavigationGroup;
-	label: string;
-	icon: React.ComponentType<{ className?: string }>;
 	tabs: NavigationTab[];
-}
+} & (
+	| { scope: string }
+	| { label: string; icon: React.ComponentType<{ className?: string }> }
+);
 
 interface NavigationProps {
 	activeGroup: NavigationGroup;
@@ -53,8 +53,7 @@ const navigationStructure: NavigationItem[] = [
 	},
 	{
 		id: "movies",
-		label: "Movies",
-		icon: Film,
+		scope: "movies",
 		tabs: [
 			{ id: "indexers", label: "Indexers" },
 			{ id: "quality", label: "Quality" },
@@ -64,8 +63,7 @@ const navigationStructure: NavigationItem[] = [
 	},
 	{
 		id: "tvshows",
-		label: "TV Shows",
-		icon: Tv,
+		scope: "shows",
 		tabs: [
 			{ id: "indexers", label: "Indexers" },
 			{ id: "quality", label: "Quality" },
@@ -76,8 +74,7 @@ const navigationStructure: NavigationItem[] = [
 	},
 	{
 		id: "anime",
-		label: "Anime",
-		icon: Sparkles,
+		scope: "anime",
 		tabs: [
 			{ id: "indexers", label: "Indexers" },
 			{ id: "quality", label: "Quality" },
@@ -88,8 +85,7 @@ const navigationStructure: NavigationItem[] = [
 	},
 	{
 		id: "music",
-		label: "Music",
-		icon: Music2,
+		scope: "music",
 		tabs: [
 			{ id: "indexers", label: "Indexers" },
 			{ id: "quality", label: "Quality" },
@@ -120,6 +116,11 @@ export default function Navigation({
 	onGroupChange,
 	onTabChange,
 }: NavigationProps) {
+	const { data: mediaCatalog } = useMediaTypes();
+	const labelOf = (item: NavigationItem) =>
+		"scope" in item ? scopeLabel(mediaCatalog, item.scope) : item.label;
+	const iconOf = (item: NavigationItem) =>
+		"scope" in item ? SCOPE_ICONS[item.scope] : item.icon;
 	const activeNavItem = navigationStructure.find(
 		(item) => item.id === activeGroup,
 	);
@@ -130,7 +131,7 @@ export default function Navigation({
 			<div className="w-56 bg-muted/30 border-r border-border overflow-y-auto">
 				<div className="p-2 space-y-1">
 					{navigationStructure.map((item) => {
-						const Icon = item.icon;
+						const Icon = iconOf(item);
 						const isActive = activeGroup === item.id;
 
 						return (
@@ -151,7 +152,7 @@ export default function Navigation({
 							>
 								<Icon className="w-5 h-5 flex-shrink-0" />
 								<span className="text-sm truncate">
-									{item.label}
+									{labelOf(item)}
 								</span>
 							</button>
 						);
@@ -164,7 +165,7 @@ export default function Navigation({
 				<div className="w-48 bg-muted/10 border-r border-border overflow-y-auto">
 					<div className="p-2 space-y-1">
 						<h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wider px-3 py-2">
-							{activeNavItem.label}
+							{labelOf(activeNavItem)}
 						</h3>
 						{activeNavItem.tabs.map((tab) => {
 							const isActive = activeTab === tab.id;

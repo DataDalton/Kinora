@@ -174,7 +174,10 @@ export default function CastCrewSection({
 						</div>
 					)}
 				</div>
-				<p className="font-medium text-sm truncate" title={name}>
+				<p
+					className="font-medium text-sm line-clamp-2 break-words"
+					title={name}
+				>
 					{name}
 				</p>
 				<p
@@ -310,7 +313,14 @@ export default function CastCrewSection({
 
 			{isGrid ? (
 				<>
-					<div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-x-3 gap-y-5">
+					{/* Columns follow the section width, so each name has room for its longest word. */}
+					<div
+						className="grid gap-x-3 gap-y-5"
+						style={{
+							gridTemplateColumns:
+								"repeat(auto-fill, minmax(min(100%, 7rem), 1fr))",
+						}}
+					>
 						{shownPeople}
 					</div>
 					{hiddenCount > 0 && (

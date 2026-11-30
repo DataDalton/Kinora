@@ -1,9 +1,18 @@
 from datetime import datetime
-from typing import Optional, List, TYPE_CHECKING
+from typing import Dict, Optional, List, TYPE_CHECKING
 from pydantic import BaseModel, Field, ConfigDict
+
+from app.core.permissions import MEDIA_PERMISSION_PREFIX, canApproveRequestsWith, canRequestMediaWith
+from app.core.two_factor import BACKUP_CODE_LENGTH, TOTP_CODE_LENGTH
 
 if TYPE_CHECKING:
     from app.schemas.permission import PermissionGroupSimple
+
+# Length limits for usernames and passwords, served to the frontend by GET /auth/account-rules.
+USERNAME_MIN_LENGTH = 3
+USERNAME_MAX_LENGTH = 50
+PASSWORD_MIN_LENGTH = 8
+PASSWORD_MAX_LENGTH = 100
 
 
 class PermissionGroupSimpleInline(BaseModel):
@@ -20,27 +29,27 @@ class PermissionGroupSimpleInline(BaseModel):
 class UserBase(BaseModel):
     """Base user schema"""
 
-    username: str = Field(..., min_length=3, max_length=50)
+    username: str = Field(..., min_length=USERNAME_MIN_LENGTH, max_length=USERNAME_MAX_LENGTH)
 
 
 class UserCreate(UserBase):
     """Schema for creating a new user"""
 
-    password: str = Field(..., min_length=8, max_length=100)
+    password: str = Field(..., min_length=PASSWORD_MIN_LENGTH, max_length=PASSWORD_MAX_LENGTH)
 
 
 class UserUpdate(BaseModel):
     """Schema for updating a user"""
 
-    username: Optional[str] = Field(None, min_length=3, max_length=50)
-    password: Optional[str] = Field(None, min_length=8, max_length=100)
+    username: Optional[str] = Field(None, min_length=USERNAME_MIN_LENGTH, max_length=USERNAME_MAX_LENGTH)
+    password: Optional[str] = Field(None, min_length=PASSWORD_MIN_LENGTH, max_length=PASSWORD_MAX_LENGTH)
     is_active: Optional[bool] = None
 
 
 class UserAdminCreate(UserBase):
     """Schema for creating a user by an administrator with group assignments"""
 
-    password: str = Field(..., min_length=8, max_length=100)
+    password: str = Field(..., min_length=PASSWORD_MIN_LENGTH, max_length=PASSWORD_MAX_LENGTH)
     groupIds: List[int] = Field(default_factory=list, description="List of group IDs to assign")
     isActive: bool = Field(default=True)
 
@@ -48,8 +57,8 @@ class UserAdminCreate(UserBase):
 class UserAdminUpdate(BaseModel):
     """Schema for updating a user by an administrator"""
 
-    username: Optional[str] = Field(None, min_length=3, max_length=50)
-    password: Optional[str] = Field(None, min_length=8, max_length=100)
+    username: Optional[str] = Field(None, min_length=USERNAME_MIN_LENGTH, max_length=USERNAME_MAX_LENGTH)
+    password: Optional[str] = Field(None, min_length=PASSWORD_MIN_LENGTH, max_length=PASSWORD_MAX_LENGTH)
     isActive: Optional[bool] = None
     groupIds: Optional[List[int]] = Field(None, description="List of group IDs to assign")
 
@@ -57,14 +66,14 @@ class UserAdminUpdate(BaseModel):
 class UserPasswordReset(BaseModel):
     """Schema for admin resetting a user's password"""
 
-    password: str = Field(..., min_length=8, max_length=100)
+    password: str = Field(..., min_length=PASSWORD_MIN_LENGTH, max_length=PASSWORD_MAX_LENGTH)
 
 
 class PasswordChange(BaseModel):
     """Schema for user changing their own password"""
 
     currentPassword: str = Field(..., min_length=1)
-    newPassword: str = Field(..., min_length=8, max_length=100)
+    newPassword: str = Field(..., min_length=PASSWORD_MIN_LENGTH, max_length=PASSWORD_MAX_LENGTH)
 
 
 class UserGroupsUpdate(BaseModel):
@@ -108,6 +117,9 @@ class LoginResponse(BaseModel):
     totp_enabled: bool = False
     webauthn_enabled: bool = False
     challenge: Optional[str] = None
+    # Lengths of the two code forms the 2FA prompt accepts, set when requires_2fa is true.
+    totp_code_length: Optional[int] = None
+    backup_code_length: Optional[int] = None
     access_token: Optional[str] = None
     refresh_token: Optional[str] = None
     token_type: str = "bearer"
@@ -132,8 +144,7 @@ class UserAuthProvider(BaseModel):
     linked_at: datetime
     last_used_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class OIDCProviderConfig(BaseModel):
@@ -215,8 +226,7 @@ class WebAuthnCredential(BaseModel):
     created_at: datetime
     last_used_at: Optional[datetime] = None
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class WebAuthnRegisterRequest(BaseModel):
@@ -273,6 +283,9 @@ class TwoFactorStatusResponse(BaseModel):
     totp_enabled: bool
     webauthn_enabled: bool
     webauthn_credentials_count: int
+    # Lengths of the two code forms the TOTP verify and disable forms accept.
+    totp_code_length: int = TOTP_CODE_LENGTH
+    backup_code_length: int = BACKUP_CODE_LENGTH
 
 
 class PermissionGroup(BaseModel):
@@ -299,6 +312,33 @@ class UserWithPermissions(UserBase):
     updatedAt: datetime = Field(validation_alias="updated_at")
 
     model_config = ConfigDict(from_attributes=True, populate_by_name=True)
+
+
+class CurrentUser(UserWithPermissions):
+    """The signed in user as GET /auth/me returns it, with capabilities derived from the permissions."""
+
+    canApproveRequests: bool
+    canRequestMedia: bool
+    # Media type name to permission prefix, the map the backend checks media permissions with.
+    mediaPermissionPrefixes: Dict[str, str]
+
+    @classmethod
+    def fromUser(cls, user: UserWithPermissions) -> "CurrentUser":
+        return cls(
+            **user.model_dump(),
+            canApproveRequests=canApproveRequestsWith(user.permissions),
+            canRequestMedia=canRequestMediaWith(user.permissions),
+            mediaPermissionPrefixes=MEDIA_PERMISSION_PREFIX,
+        )
+
+
+class AccountRules(BaseModel):
+    """Username and password length limits that account forms check before submitting."""
+
+    usernameMinLength: int = USERNAME_MIN_LENGTH
+    usernameMaxLength: int = USERNAME_MAX_LENGTH
+    passwordMinLength: int = PASSWORD_MIN_LENGTH
+    passwordMaxLength: int = PASSWORD_MAX_LENGTH
 
 
 class UserPreferences(BaseModel):

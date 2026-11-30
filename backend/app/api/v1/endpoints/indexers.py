@@ -8,11 +8,12 @@ stored value, an empty one clears it, and anything else replaces it.
 Saving an indexer also writes its seeding minimum to indexer_seed_rules under the
 indexer's name, where the hit-and-run protection reads it. Renaming or deleting an
 indexer leaves the rule of the old name in place, because torrents downloaded under that
-name still need it. It can be removed in the download client settings.
+name still need it. It can be removed in the download client settings. Mesh sharing choices
+made for an indexer's name are dropped when it is deleted, renamed or turned into a private
+tracker, so its releases are never shared under a choice made for another indexer.
 """
 
 import json
-from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Union
 
 import asyncpg
@@ -22,8 +23,16 @@ from pydantic import BaseModel, Field
 from app.api.v1.endpoints.auth import get_current_user, require_permission
 from app.db import get_db
 from app.services import indexer_health
+from app.services.mesh import privacy
 from app.services.indexers.custom import registry
-from app.services.indexers.custom.common import TRUST_TIERS, DEFAULT_TRUST_TIER, IndexerConfig
+from app.services.indexers.custom.common import (
+    DEFAULT_MIN_INTERVAL_SECONDS,
+    DEFAULT_TRUST_TIER,
+    MAX_MIN_INTERVAL_SECONDS,
+    TRUST_TIER_INFO,
+    TRUST_TIERS,
+    IndexerConfig,
+)
 from app.services.indexers.custom.definition import (
     DefinitionError,
     credentialLabels,
@@ -31,7 +40,9 @@ from app.services.indexers.custom.definition import (
     validateDefinition,
 )
 from app.services.indexers.custom.templates import TEMPLATES
-from app.services.indexers.search_context import SCOPES, scopeFor
+from app.services.indexers.search_context import scopeFor
+from app.services.media_types import SCOPE_LABELS, SCOPES, profileColumn
+from app.core.clock import utcNowNaive
 
 router = APIRouter()
 
@@ -55,7 +66,8 @@ class IndexerWrite(BaseModel):
     min_ratio: Optional[float] = Field(None, ge=0, le=1000)
     min_seed_minutes: Optional[int] = Field(None, ge=0)
     requests_per_minute: Optional[int] = Field(None, ge=1, le=600)
-    min_interval_seconds: float = Field(2.0, ge=0, le=3600)
+    # Null uses DEFAULT_MIN_INTERVAL_SECONDS.
+    min_interval_seconds: Optional[float] = Field(None, ge=0, le=MAX_MIN_INTERVAL_SECONDS)
 
 
 class IndexerToggles(BaseModel):
@@ -81,7 +93,7 @@ class DefinitionCheck(BaseModel):
 
 def _invalid(message: str, errors: Optional[List[str]] = None) -> HTTPException:
     return HTTPException(
-        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
         detail={"message": message, "errors": errors or [message]},
     )
 
@@ -206,17 +218,10 @@ async def _prepare(conn, body: IndexerWrite, existing: Optional[asyncpg.Record])
         "min_ratio": body.min_ratio if body.min_ratio else None,
         "min_seed_minutes": body.min_seed_minutes if body.min_seed_minutes else None,
         "requests_per_minute": body.requests_per_minute,
-        "min_interval_seconds": body.min_interval_seconds,
+        "min_interval_seconds": (
+            DEFAULT_MIN_INTERVAL_SECONDS if body.min_interval_seconds is None else body.min_interval_seconds
+        ),
     }
-
-
-# Media profile column holding the indexer list for each indexer scope.
-PROFILE_INDEXER_COLUMNS = {
-    "movies": "movie_indexers",
-    "shows": "show_indexers",
-    "anime": "anime_indexers",
-    "music": "music_indexers",
-}
 
 
 async def _syncProfileIndexers(
@@ -230,7 +235,8 @@ async def _syncProfileIndexers(
     indexer (newName None) removes it everywhere. Empty lists are left empty, since an
     empty list already means every indexer is searched.
     """
-    for scope, column in PROFILE_INDEXER_COLUMNS.items():
+    for scope in SCOPES:
+        column = profileColumn(scope, "indexers")
         if oldName and newName and oldName != newName:
             await conn.execute(
                 f"UPDATE media_profiles SET {column} = array_replace({column}, $1, $2)", oldName, newName
@@ -365,6 +371,20 @@ async def list_kinds(current_user=Depends(require_permission("system.settings"))
     ]
 
 
+@router.get("/options")
+async def indexer_options(current_user=Depends(require_permission("system.settings"))):
+    """The media types and trust tiers the indexer form offers, and the values a new indexer starts with."""
+    return {
+        "scopes": [{"id": scope, "name": SCOPE_LABELS[scope]} for scope in SCOPES],
+        "trust_tiers": [{"id": tier, **TRUST_TIER_INFO[tier]} for tier in TRUST_TIERS],
+        "defaults": {
+            "trust_tier": DEFAULT_TRUST_TIER,
+            "min_interval_seconds": DEFAULT_MIN_INTERVAL_SECONDS,
+        },
+        "max_min_interval_seconds": MAX_MIN_INTERVAL_SECONDS,
+    }
+
+
 @router.get("/templates")
 async def list_templates(current_user=Depends(require_permission("system.settings"))):
     """Example definitions to start from. They are documentation and are never searched."""
@@ -482,6 +502,8 @@ async def create_indexer(
         )
         await _syncSeedRule(conn, values["name"], values["min_ratio"], values["min_seed_minutes"])
         await _syncProfileIndexers(conn, None, values["name"], [], values["media_types"])
+        # A new indexer never takes over mesh sharing choices an older one of the same name left.
+        await privacy.clearIndexerSharing(conn, values["name"])
     await registry.notifyChanged()
     return await _toOut(row)
 
@@ -527,6 +549,12 @@ async def update_indexer(
         await _syncProfileIndexers(
             conn, existing["name"], values["name"], list(existing["media_types"] or []), values["media_types"]
         )
+        # Mesh sharing choices belong to a name, so a rename or a switch to a private tracker drops them.
+        if existing["name"] != values["name"]:
+            await privacy.clearIndexerSharing(conn, existing["name"])
+            await privacy.clearIndexerSharing(conn, values["name"])
+        elif values["is_private"] and not existing["is_private"]:
+            await privacy.clearIndexerSharing(conn, values["name"])
     await registry.notifyChanged()
     return await _toOut(row)
 
@@ -574,6 +602,7 @@ async def delete_indexer(
     async with conn.transaction():
         await conn.execute("DELETE FROM custom_indexers WHERE id = $1", indexer_id)
         await _syncProfileIndexers(conn, existing["name"], None, list(existing["media_types"] or []), [])
+        await privacy.clearIndexerSharing(conn, existing["name"])
     await registry.notifyChanged()
     return {"success": True}
 
@@ -596,7 +625,7 @@ async def test_indexer(
     await conn.execute(
         "UPDATE custom_indexers SET last_test_at = $2, last_test_ok = $3, last_test_message = $4 WHERE id = $1",
         indexer_id,
-        datetime.now(timezone.utc).replace(tzinfo=None),
+        utcNowNaive(),
         result["ok"],
         message,
     )

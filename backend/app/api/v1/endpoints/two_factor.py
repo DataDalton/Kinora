@@ -4,11 +4,12 @@ Two-factor authentication endpoints (TOTP and WebAuthn)
 
 from datetime import datetime
 from typing import List
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 import asyncpg
 import json
 import secrets
 
+from app.core.passkeys import RP_NAME, passkeySite
 from app.db import get_db
 from app.core.two_factor import (
     generate_totp_secret,
@@ -16,6 +17,8 @@ from app.core.two_factor import (
     verify_totp_code,
     generate_backup_codes,
     generate_qr_code_data_url,
+    saveTotpSetup,
+    verifyTotpOrBackupCode,
 )
 from app.schemas.user import (
     User,
@@ -83,27 +86,7 @@ async def setup_totp(
     qr_code_url = generate_qr_code_data_url(uri)
     backup_codes = generate_backup_codes()
 
-    if existing:
-        await conn.execute(
-            """
-            UPDATE user_totp
-            SET secret = $1, enabled = FALSE, backup_codes = $2, verified_at = NULL
-            WHERE user_id = $3
-            """,
-            secret,
-            json.dumps(backup_codes),
-            current_user.id,
-        )
-    else:
-        await conn.execute(
-            """
-            INSERT INTO user_totp (user_id, secret, enabled, backup_codes)
-            VALUES ($1, $2, FALSE, $3)
-            """,
-            current_user.id,
-            secret,
-            json.dumps(backup_codes),
-        )
+    await saveTotpSetup(conn, current_user.id, secret, backup_codes)
 
     return TOTPSetupResponse(secret=secret, qr_code_url=qr_code_url, backup_codes=backup_codes)
 
@@ -155,26 +138,20 @@ async def disable_totp(
     """
     Disable TOTP for user (requires current TOTP code or backup code)
     """
-    totp_data = await conn.fetchrow(
-        "SELECT secret, enabled, backup_codes FROM user_totp WHERE user_id = $1",
-        current_user.id,
-    )
+    totpEnabled = await conn.fetchval("SELECT enabled FROM user_totp WHERE user_id = $1", current_user.id)
 
-    if not totp_data or not totp_data["enabled"]:
+    if not totpEnabled:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="TOTP is not enabled",
         )
 
-    valid_code = verify_totp_code(totp_data["secret"], verify_data.code)
-
-    if not valid_code:
-        backup_codes = json.loads(totp_data["backup_codes"]) if totp_data["backup_codes"] else []
-        if verify_data.code.upper() not in backup_codes:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid TOTP code or backup code",
-            )
+    # The row is deleted below, so a matched backup code needs no separate removal.
+    if not await verifyTotpOrBackupCode(conn, current_user.id, verify_data.code, consumeBackupCode=False):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid TOTP code or backup code",
+        )
 
     await conn.execute(
         "DELETE FROM user_totp WHERE user_id = $1",
@@ -206,6 +183,7 @@ async def list_webauthn_credentials(
 @router.post("/webauthn/register/start", response_model=WebAuthnRegisterResponse)
 async def start_webauthn_registration(
     request_data: WebAuthnRegisterRequest,
+    request: Request,
     conn: asyncpg.Connection = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -229,9 +207,10 @@ async def start_webauthn_registration(
         PublicKeyCredentialDescriptor(id=bytes.fromhex(cred["credential_id"])) for cred in existing_credentials
     ]
 
+    rpId, _origin = passkeySite(request)
     options = generate_registration_options(
-        rp_id="localhost",
-        rp_name="Kinora",
+        rp_id=rpId,
+        rp_name=RP_NAME,
         user_id=str(current_user.id).encode("utf-8"),
         user_name=current_user.username,
         user_display_name=current_user.username,
@@ -259,6 +238,7 @@ async def start_webauthn_registration(
 @router.post("/webauthn/register/verify")
 async def verify_webauthn_registration(
     verify_data: WebAuthnRegisterVerifyRequest,
+    request: Request,
     conn: asyncpg.Connection = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -266,7 +246,7 @@ async def verify_webauthn_registration(
     Verify WebAuthn registration and store credential
     """
     from webauthn import verify_registration_response
-    from webauthn.helpers.structs import RegistrationCredential
+    from webauthn.helpers import parse_registration_credential_json
 
     stored_challenge = await conn.fetchval(
         "SELECT value FROM app_settings WHERE key = $1",
@@ -280,13 +260,14 @@ async def verify_webauthn_registration(
         )
 
     try:
-        credential = RegistrationCredential.parse_obj(verify_data.credential)
+        credential = parse_registration_credential_json(verify_data.credential)
+        rpId, origin = passkeySite(request)
 
         verification = verify_registration_response(
             credential=credential,
             expected_challenge=bytes.fromhex(stored_challenge),
-            expected_rp_id="localhost",
-            expected_origin="http://localhost:3000",
+            expected_rp_id=rpId,
+            expected_origin=origin,
         )
 
         await conn.execute(

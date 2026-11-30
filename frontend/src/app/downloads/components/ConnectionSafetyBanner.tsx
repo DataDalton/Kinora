@@ -13,6 +13,7 @@ import {
 	Unlock,
 } from "lucide-react";
 import { useToast } from "@/components/toast/ToastProvider";
+import MaskedValue from "@/components/MaskedValue";
 import {
 	getConnectionSafety,
 	getGluetunStatus,
@@ -91,7 +92,15 @@ export default function ConnectionSafetyBanner({ canControl }: Props) {
 						<p className="font-medium text-sm">{safety.message}</p>
 						<div className="flex gap-4 text-xs mt-1 flex-wrap text-foreground/70">
 							{safety.client_public_ip && (
-								<span>Exit IP: {safety.client_public_ip}</span>
+								<span className="inline-flex items-center gap-1">
+									Exit IP:
+									<MaskedValue
+										value={safety.client_public_ip}
+										label="exit IP"
+										valueClassName=""
+										buttonClassName="p-0.5 rounded hover:bg-current/10 cursor-pointer"
+									/>
+								</span>
 							)}
 							{safety.country && (
 								<span>
@@ -108,8 +117,14 @@ export default function ConnectionSafetyBanner({ canControl }: Props) {
 								)}
 						</div>
 						{safety.kinora_public_ip && (
-							<div className="text-xs mt-1 text-foreground/70">
-								Kinora IP: {safety.kinora_public_ip}
+							<div className="inline-flex items-center gap-1 text-xs mt-1 text-foreground/70">
+								Kinora IP:
+								<MaskedValue
+									value={safety.kinora_public_ip}
+									label="Kinora IP"
+									valueClassName=""
+									buttonClassName="p-0.5 rounded hover:bg-current/10 cursor-pointer"
+								/>
 							</div>
 						)}
 						{typeof safety.interface_bound === "boolean" && (

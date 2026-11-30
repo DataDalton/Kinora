@@ -2,6 +2,7 @@
 
 import { AlertCircle, CheckCircle, Download, X } from "lucide-react";
 import type { IndexerTestResult } from "@/types/indexer";
+import { formatBytes } from "@/lib/format";
 
 const STAGE_LABELS: Record<string, string> = {
 	config: "Configuration",
@@ -11,18 +12,6 @@ const STAGE_LABELS: Record<string, string> = {
 	http: "HTTP status",
 	parse: "Parsing",
 };
-
-function formatSize(bytes: number | null): string {
-	if (!bytes) return "";
-	const units = ["B", "KB", "MB", "GB", "TB"];
-	let size = bytes;
-	let unit = 0;
-	while (size >= 1024 && unit < units.length - 1) {
-		size /= 1024;
-		unit++;
-	}
-	return `${size.toFixed(1)} ${units[unit]}`;
-}
 
 interface IndexerTestPanelProps {
 	result: IndexerTestResult;
@@ -130,7 +119,7 @@ export default function IndexerTestPanel({
 										)}
 									</td>
 									<td className="py-1 pr-3 whitespace-nowrap">
-										{formatSize(release.size)}
+										{formatBytes(release.size, "")}
 									</td>
 									<td className="py-1 pr-3">
 										{release.seeders}

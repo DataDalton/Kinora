@@ -1,12 +1,14 @@
 from datetime import datetime
 from typing import Optional, Literal
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, ConfigDict
+
+from app.services.media_types import SCOPES
 
 
 class RootFolderBase(BaseModel):
     """Base root folder schema"""
 
-    media_type: Literal["movies", "shows", "anime", "music"]
+    media_type: Literal[SCOPES]
     name: str = Field(..., max_length=100)
     root_path: str = Field(..., max_length=500)
     download_path: Optional[str] = Field(None, max_length=500)
@@ -46,8 +48,7 @@ class RootFolderResponse(RootFolderBase):
     created_at: datetime
     updated_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class RootFolderWithStats(RootFolderResponse):
@@ -60,7 +61,7 @@ class RootFolderWithStats(RootFolderResponse):
 class FolderSelectionSettingsBase(BaseModel):
     """Base folder selection settings schema"""
 
-    media_type: Literal["movies", "shows", "anime", "music"]
+    media_type: Literal[SCOPES]
     selection_mode: Literal["most_free_space", "priority", "fill_threshold"] = "most_free_space"
 
 
@@ -83,8 +84,7 @@ class FolderSelectionSettingsResponse(FolderSelectionSettingsBase):
     created_at: datetime
     updated_at: datetime
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class FolderTestRequest(BaseModel):

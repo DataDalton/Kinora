@@ -8,14 +8,7 @@ import subprocess
 from typing import Optional, Dict, Any
 from pathlib import Path
 
-# Lowest 16:9 equivalent height that still earns each label. Each sits below the nominal
-# height so encoder crops (3832 wide instead of 3840) keep their label.
-QUALITY_MIN_HEIGHTS = (
-    ("2160p", 2000),
-    ("1080p", 1000),
-    ("720p", 700),
-    ("480p", 460),
-)
+from app.services import file_types, release_vocab
 
 
 def qualityFromDimensions(width: Optional[int], height: Optional[int]) -> Optional[str]:
@@ -28,7 +21,7 @@ def qualityFromDimensions(width: Optional[int], height: Optional[int]) -> Option
     nominalHeight = max(height, width * 9 // 16)
     if not nominalHeight:
         return None
-    for label, minHeight in QUALITY_MIN_HEIGHTS:
+    for label, minHeight in release_vocab.RESOLUTION_MIN_HEIGHTS:
         if nominalHeight >= minHeight:
             return label
     return f"{height or nominalHeight}p"
@@ -36,37 +29,6 @@ def qualityFromDimensions(width: Optional[int], height: Optional[int]) -> Option
 
 class MetadataExtractor:
     """Extracts metadata from media files using ffprobe."""
-
-    VIDEO_EXTENSIONS = {
-        ".mkv",
-        ".mp4",
-        ".avi",
-        ".mov",
-        ".wmv",
-        ".flv",
-        ".m4v",
-        ".mpg",
-        ".mpeg",
-        ".m2ts",
-        ".ts",
-        ".webm",
-    }
-
-    AUDIO_EXTENSIONS = {
-        ".flac",
-        ".mp3",
-        ".m4a",
-        ".aac",
-        ".ogg",
-        ".opus",
-        ".wav",
-        ".wma",
-        ".alac",
-        ".ape",
-        ".wv",
-        ".dsf",
-        ".dff",
-    }
 
     def __init__(self, ffprobe_path: str = "ffprobe"):
         """
@@ -296,18 +258,16 @@ class MetadataExtractor:
 
     def is_video_file(self, file_path: str) -> bool:
         """Check if file has a video extension."""
-        return Path(file_path).suffix.lower() in self.VIDEO_EXTENSIONS
+        return file_types.isVideo(file_path)
 
     def is_audio_file(self, file_path: str) -> bool:
         """Check if file has an audio extension."""
-        return Path(file_path).suffix.lower() in self.AUDIO_EXTENSIONS
+        return file_types.isAudio(file_path)
 
     def is_sample(self, file_path: str) -> bool:
         """Check if file appears to be a sample/trailer based on filename or size."""
-        file_name = Path(file_path).name.lower()
 
-        # Check filename indicators
-        if any(indicator in file_name for indicator in ["sample", "trailer", "preview", "rarbg"]):
+        if file_types.isSampleName(Path(file_path).stem):
             return True
 
         # Check file size (samples are usually < 100MB)
@@ -322,47 +282,6 @@ class MetadataExtractor:
             pass
 
         return False
-
-    def get_video_info_summary(self, file_path: str) -> Optional[str]:
-        """
-        Get a human-readable summary of video info.
-
-        Returns:
-            String like "1080p HEVC 5.1" or None
-        """
-        metadata = self.extract_metadata(file_path)
-        if not metadata:
-            return None
-
-        parts = []
-
-        # Quality
-        if metadata.get("quality"):
-            parts.append(metadata["quality"])
-
-        # Video codec
-        if metadata.get("video", {}).get("codec"):
-            codec = metadata["video"]["codec"]
-            codec_map = {
-                "hevc": "HEVC",
-                "h264": "H.264",
-                "h265": "HEVC",
-                "vp9": "VP9",
-                "av1": "AV1",
-            }
-            parts.append(codec_map.get(codec.lower(), codec.upper()))
-
-        # Audio channels
-        if metadata.get("audio") and len(metadata["audio"]) > 0:
-            channels = metadata["audio"][0].get("channels")
-            if channels == 6:
-                parts.append("5.1")
-            elif channels == 8:
-                parts.append("7.1")
-            elif channels == 2:
-                parts.append("Stereo")
-
-        return " ".join(parts) if parts else None
 
 
 # Module-level singleton

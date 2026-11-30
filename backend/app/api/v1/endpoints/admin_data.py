@@ -7,7 +7,6 @@ system.admin permission. Table and column names are always validated against the
 schema before use, so there is no SQL injection surface in the browser.
 """
 
-import io
 import json
 import os
 import shutil
@@ -21,13 +20,15 @@ from typing import Any, Dict, List, Optional
 
 import asyncpg
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, Form, status
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
+from starlette.background import BackgroundTask
 from pydantic import BaseModel
 
 from app.db import get_db
 from app.core.config import settings
 from app.api.v1.endpoints.auth import require_admin
 from app.schemas.user import UserWithPermissions
+from app.core.clock import utcNow, utcNowIso
 
 router = APIRouter()
 
@@ -306,40 +307,54 @@ async def table_rows(
     }
 
 
-async def _stream_process(program: str, args: List[str]):
-    """Run a subprocess and yield its stdout in chunks. Raises if the program is missing."""
+# pg_dump flags shared by every export, so a restore drops and recreates each object.
+_DUMP_FLAGS = ["--no-owner", "--no-acl", "--clean", "--if-exists"]
+
+
+async def _dumpDatabase(path: str) -> None:
+    """
+    Write a pg_dump of the database to path. Raises an HTTP error when pg_dump is missing
+    or fails, so an export never hands out an empty or partial file.
+    """
+    args = _direct_conn_args() + _DUMP_FLAGS + ["-f", path]
     try:
         process = await asyncio.create_subprocess_exec(
-            program, *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=_pg_env()
+            "pg_dump", *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=_pg_env()
         )
     except FileNotFoundError:
         raise HTTPException(
             status_code=status.HTTP_501_NOT_IMPLEMENTED,
-            detail=f"{program} is not available in this environment",
+            detail="pg_dump is not available in this environment",
         )
-    while True:
-        chunk = await process.stdout.read(65536)
-        if not chunk:
-            break
-        yield chunk
-    await process.wait()
+    _, stderr = await process.communicate()
+    if process.returncode != 0:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"pg_dump failed: {stderr.decode('utf-8', 'replace')[:500]}",
+        )
 
 
 def _timestamp() -> str:
-    return datetime.datetime.utcnow().strftime("%Y%m%d-%H%M%S")
+    return utcNow().strftime("%Y%m%d-%H%M%S")
 
 
 @router.get("/export/database")
 async def export_database(
     current_user: UserWithPermissions = Depends(require_admin),
 ):
-    """Stream a full pg_dump of the database as a downloadable .sql file."""
-    args = _direct_conn_args() + ["--no-owner", "--no-acl", "--clean", "--if-exists"]
-    filename = f"kinora-db-{_timestamp()}.sql"
-    return StreamingResponse(
-        _stream_process("pg_dump", args),
+    """A full pg_dump of the database as a downloadable .sql file, sent once the dump has finished."""
+    tmp_dir = tempfile.mkdtemp(prefix="kinora-export-")
+    dump_path = os.path.join(tmp_dir, "database.sql")
+    try:
+        await _dumpDatabase(dump_path)
+    except BaseException:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise
+    return FileResponse(
+        dump_path,
         media_type="application/sql",
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        filename=f"kinora-db-{_timestamp()}.sql",
+        background=BackgroundTask(shutil.rmtree, tmp_dir, ignore_errors=True),
     )
 
 
@@ -363,7 +378,7 @@ async def export_settings(
     """Export profiles, root folders, and app settings as a downloadable JSON file."""
     payload = {
         "kind": "kinora-settings",
-        "exported_at": datetime.datetime.utcnow().isoformat() + "Z",
+        "exported_at": utcNowIso(),
         "data": await _collect_settings(conn),
     }
     body = json.dumps(payload, indent=2).encode("utf-8")
@@ -386,13 +401,13 @@ async def export_full(
     """
     settings_payload = {
         "kind": "kinora-settings",
-        "exported_at": datetime.datetime.utcnow().isoformat() + "Z",
+        "exported_at": utcNowIso(),
         "data": await _collect_settings(conn),
     }
     manifest = {
         "app": settings.APP_NAME,
         "version": settings.APP_VERSION,
-        "exported_at": datetime.datetime.utcnow().isoformat() + "Z",
+        "exported_at": utcNowIso(),
         "contents": ["database.sql", "settings.json", "manifest.json"],
     }
 
@@ -400,22 +415,7 @@ async def export_full(
     dump_path = os.path.join(tmp_dir, "database.sql")
     zip_path = os.path.join(tmp_dir, "backup.zip")
     try:
-        args = _direct_conn_args() + ["--no-owner", "--no-acl", "--clean", "--if-exists", "-f", dump_path]
-        try:
-            process = await asyncio.create_subprocess_exec(
-                "pg_dump", *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=_pg_env()
-            )
-        except FileNotFoundError:
-            raise HTTPException(
-                status_code=status.HTTP_501_NOT_IMPLEMENTED,
-                detail="pg_dump is not available in this environment",
-            )
-        _, stderr = await process.communicate()
-        if process.returncode != 0:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"pg_dump failed: {stderr.decode('utf-8', 'replace')[:500]}",
-            )
+        await _dumpDatabase(dump_path)
 
         with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
             zf.write(dump_path, "database.sql")

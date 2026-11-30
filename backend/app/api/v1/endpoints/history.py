@@ -4,6 +4,7 @@ from datetime import datetime
 import asyncpg
 
 from app.db import get_db
+from app.services import media_status
 from app.schemas.history import DownloadHistory, DownloadHistoryCreate, DownloadHistoryUpdate, DownloadHistoryStats
 from app.api.v1.endpoints.auth import get_current_user, require_permission
 from app.schemas.user import User
@@ -94,9 +95,9 @@ async def get_download_stats(
         f"""
         SELECT
             COUNT(*) as total_downloads,
-            COUNT(*) FILTER (WHERE status = 'completed') as completed,
-            COUNT(*) FILTER (WHERE status IN ('failed', 'import_failed')) as failed,
-            COUNT(*) FILTER (WHERE status IN ('pending', 'downloading')) as in_progress,
+            COUNT(*) FILTER (WHERE status IN {media_status.sqlList(media_status.COMPLETED_STATUSES)}) as completed,
+            COUNT(*) FILTER (WHERE status IN {media_status.sqlList(media_status.FAILED_STATUSES)}) as failed,
+            COUNT(*) FILTER (WHERE status IN {media_status.ACTIVE_DOWNLOAD_SQL}) as in_progress,
             COALESCE(SUM(size), 0) as total_size_bytes,
             COUNT(*) FILTER (WHERE was_upgrade = true) as upgrades
         FROM download_history{where_clause}
@@ -112,6 +113,16 @@ async def get_download_stats(
         total_size_bytes=stats["total_size_bytes"],
         upgrades=stats["upgrades"],
     )
+
+
+@router.get("/statuses")
+async def get_status_groups(current_user: User = Depends(get_current_user)):
+    """The download statuses that count as active, completed and failed."""
+    return {
+        "active": list(media_status.ACTIVE_DOWNLOAD_STATUSES),
+        "completed": list(media_status.COMPLETED_STATUSES),
+        "failed": list(media_status.FAILED_STATUSES),
+    }
 
 
 @router.get("/media/{media_type}/{media_id}", response_model=List[DownloadHistory])
@@ -141,6 +152,19 @@ async def get_media_history(
         media_id,
     )
     return [DownloadHistory(**dict(row)) for row in rows]
+
+
+# Declared before /{history_id} so the fixed path is matched first.
+@router.get("/indexers", response_model=List[str])
+async def get_used_indexers(
+    current_user: User = Depends(get_current_user),
+    conn: asyncpg.Connection = Depends(get_db),
+):
+    """
+    Get list of indexers that have been used in download history
+    """
+    rows = await conn.fetch("SELECT DISTINCT indexer FROM download_history ORDER BY indexer ASC")
+    return [row["indexer"] for row in rows]
 
 
 @router.get("/{history_id}", response_model=DownloadHistory)
@@ -174,8 +198,8 @@ async def retry_import(
     added to the torrent or the profile's never-import list was changed.
     """
     row = await conn.fetchrow(
-        "UPDATE download_history SET status = 'processing', error_message = NULL, updated_at = NOW() "
-        "WHERE id = $1 AND status = 'import_failed' RETURNING *",
+        f"UPDATE download_history SET status = '{media_status.IMPORTING_STATUS}', error_message = NULL, "
+        "updated_at = NOW() WHERE id = $1 AND status = 'import_failed' RETURNING *",
         history_id,
     )
     if not row:
@@ -358,21 +382,9 @@ async def clear_all_history(
         param_count += 1
 
     if older_than_days:
-        query += f" AND started_at < NOW() - INTERVAL '${param_count} days'"
+        query += f" AND started_at < NOW() - make_interval(days => ${param_count})"
         params.append(older_than_days)
         param_count += 1
 
     await conn.execute(query, *params)
     return None
-
-
-@router.get("/indexers", response_model=List[str])
-async def get_used_indexers(
-    current_user: User = Depends(get_current_user),
-    conn: asyncpg.Connection = Depends(get_db),
-):
-    """
-    Get list of indexers that have been used in download history
-    """
-    rows = await conn.fetch("SELECT DISTINCT indexer FROM download_history ORDER BY indexer ASC")
-    return [row["indexer"] for row in rows]

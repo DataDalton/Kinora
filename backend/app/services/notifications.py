@@ -6,11 +6,11 @@ WebSocket, and queues Web Push delivery to installed browsers. Producers: auto-r
 port-forward drift.
 """
 
-import json
 import logging
-from typing import Optional, Dict, Any
+from typing import Any, Dict, Optional
 
 from app.db import get_pool
+from app.services import media_types
 
 logger = logging.getLogger(__name__)
 
@@ -20,12 +20,51 @@ SEVERITY_SUCCESS = "success"
 SEVERITY_WARNING = "warning"
 SEVERITY_ERROR = "error"
 
+# Notification types. Types built from a prefix carry the item they are about, so one
+# indexer or one search never collapses another's notification.
+NEW_DOWNLOAD = "new_download"
+VPN_KILLSWITCH = "vpn_killswitch"
+VPN_RESTORED = "vpn_restored"
+PORT_DRIFT = "port_drift"
+AUTO_RECOVERY = "auto_recovery"
+VALIDATION_FAILED = "validation_failed"
+INDEXER_UNREACHABLE_PREFIX = "indexer_unreachable_"
+TEMPLATE_BLOCKED_PREFIX = "template_blocked_"
+MESH_PREFIX = "mesh_"
+
+NOTIFICATIONS_PATH = "/notifications"
+DOWNLOADS_PATH = "/downloads"
+# Types about the download client, which open the downloads page.
+DOWNLOADS_PAGE_TYPES = frozenset({VPN_KILLSWITCH, VPN_RESTORED, PORT_DRIFT, AUTO_RECOVERY, VALIDATION_FAILED})
+
+# Types that also appear as a toast, and how. Every other type stays in the bell only.
+# Downloads have stopped for the first two, so they stay until dismissed and play the
+# sound. An automatic download is worth seeing but needs nothing, so it is quiet.
+TOAST_POLICY = {
+    VPN_KILLSWITCH: {"persistent": True, "sound": True, "media": False},
+    VALIDATION_FAILED: {"persistent": True, "sound": True, "media": False},
+    NEW_DOWNLOAD: {"persistent": False, "sound": False, "media": True},
+}
+
+
+def notificationUrl(notificationType: str, data: Optional[Dict[str, Any]]) -> str:
+    """The page a notification opens. Its media item first, then the page its type belongs to."""
+    data = data or {}
+    itemPath = media_types.itemPath(data.get("media_type"), data.get("media_id"))
+    if itemPath:
+        return itemPath
+    if notificationType in DOWNLOADS_PAGE_TYPES:
+        return DOWNLOADS_PATH
+    return NOTIFICATIONS_PATH
+
 
 def _serialize(row: Dict[str, Any]) -> Dict[str, Any]:
+    """A stored notification as clients receive it live, with its toast policy."""
     data = dict(row)
     created = data.get("created_at")
     if created is not None and hasattr(created, "isoformat"):
         data["created_at"] = created.isoformat()
+    data["toast"] = TOAST_POLICY.get(data.get("type"))
     return data
 
 
@@ -60,8 +99,8 @@ async def create_notification(
 
             row = await conn.fetchrow(
                 """
-                INSERT INTO notifications (type, severity, title, message, data)
-                VALUES ($1, $2, $3, $4, $5::jsonb)
+                INSERT INTO notifications (type, severity, title, message, data, url)
+                VALUES ($1, $2, $3, $4, $5::jsonb, $6)
                 RETURNING *
                 """,
                 type,
@@ -71,6 +110,7 @@ async def create_notification(
                 # The pool registers a jsonb codec, so the dict is passed directly.
                 # json.dumps here would double-encode it into a JSON string scalar.
                 data,
+                notificationUrl(type, data),
             )
     except Exception as e:
         logger.warning(f"Failed to create notification '{title}': {e}")

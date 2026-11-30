@@ -5,6 +5,7 @@ import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { useModalDismiss } from "@/hooks/useModalDismiss";
+import { mediaTypeOf, useMediaTypes } from "@/lib/mediaTypes";
 import { X, Folder, Upload, Check, AlertCircle, Loader2 } from "lucide-react";
 
 interface LibraryImportModalProps {
@@ -151,6 +152,7 @@ export default function LibraryImportModal({
 		onClose();
 	};
 
+	const { data: mediaCatalog } = useMediaTypes();
 	const backdropProps = useModalDismiss({
 		onClose: handleClose,
 		isOpen,
@@ -160,14 +162,7 @@ export default function LibraryImportModal({
 
 	if (!isOpen) return null;
 
-	const mediaTypeLabel =
-		mediaType === "movie"
-			? "Movies"
-			: mediaType === "show"
-				? "TV Shows"
-				: mediaType === "anime"
-					? "Anime"
-					: "Music";
+	const mediaTypeLabel = mediaTypeOf(mediaCatalog, mediaType)?.scope_label;
 
 	return (
 		<div

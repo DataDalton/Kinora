@@ -1,17 +1,12 @@
 "use client";
 
-import ISO6391 from "iso-639-1";
 import { useState } from "react";
 import { X } from "lucide-react";
 import { MediaProfileFormData } from "../types";
+import { LANGUAGES } from "../constants";
+import { choiceFor, choicesFor, useProfileOptions } from "../profileOptions";
 import Validation from "../Profile/Validation";
 import Seeding from "../Profile/Seeding";
-
-const LANGUAGES = ISO6391.getAllCodes().map((code) => ({
-	code,
-	name: ISO6391.getName(code),
-	nativeName: ISO6391.getNativeName(code),
-}));
 
 interface ProfileGroupProps {
 	formData: MediaProfileFormData;
@@ -26,6 +21,7 @@ export default function ProfileGroup({
 	activeTab,
 	hasAttemptedSubmit,
 }: ProfileGroupProps) {
+	const { options } = useProfileOptions();
 	const [languageSearch, setLanguageSearch] = useState("");
 	const [subtitleLanguageSearch, setSubtitleLanguageSearch] = useState("");
 
@@ -104,20 +100,53 @@ export default function ProfileGroup({
 							: "Download the highest quality once and stop"}
 					</p>
 
-					{/* Auto Upgrade options, indented under the choice they belong to */}
-					{formData.upgrade_allowed && (
+					{/* Repacks and propers, which fix a file rather than raise its quality */}
+					<div className="mt-4">
+						<label className="block text-sm font-semibold mb-2">
+							Repacks and Propers
+						</label>
+						<div className="flex gap-2">
+							{choicesFor(options, "repack_policy").map(
+								({ value, label }) => (
+									<button
+										key={value}
+										type="button"
+										onClick={() =>
+											setFormData({
+												...formData,
+												repack_policy: value,
+											})
+										}
+										className={`flex-1 px-4 py-2.5 rounded-lg font-medium transition-all cursor-pointer ${formData.repack_policy === value ? "bg-primary text-primary-foreground shadow-md" : "bg-muted text-muted-foreground hover:bg-muted/80"}`}
+									>
+										{label}
+									</button>
+								),
+							)}
+						</div>
+						<p className="text-xs text-muted-foreground mt-1">
+							{
+								choiceFor(
+									options,
+									"repack_policy",
+									formData.repack_policy,
+								)?.description
+							}
+						</p>
+					</div>
+
+					{/* How a replaced file is handled, for upgrades and for fixed versions */}
+					{(formData.upgrade_allowed ||
+						formData.repack_policy === "download") && (
 						<div className="mt-4 pl-4 border-l-2 border-primary">
 							<label className="block text-sm font-semibold mb-2">
-								When Upgrading
+								When Replacing a File
 							</label>
 							<div className="flex gap-2">
-								{(
-									[
-										["keep_old", "Keep Old"],
-										["delete_old", "Delete Old"],
-										["keep_versions", "Keep Versions"],
-									] as const
-								).map(([value, label]) => (
+								{choicesFor(
+									options,
+									"upgrade_replace_policy",
+								).map(({ value, label }) => (
 									<button
 										key={value}
 										type="button"
@@ -134,13 +163,13 @@ export default function ProfileGroup({
 								))}
 							</div>
 							<p className="text-xs text-muted-foreground mt-1">
-								{formData.upgrade_replace_policy ===
-								"delete_old"
-									? "Delete the previous file and its subtitles after importing the upgrade. Only files inside the item's own library folder are deleted, never anything in the download folder"
-									: formData.upgrade_replace_policy ===
-										  "keep_versions"
-										? "Keep every quality version in the media folder (Jellyfin-style)"
-										: "Keep the old file in place (no automatic deletion)"}
+								{
+									choiceFor(
+										options,
+										"upgrade_replace_policy",
+										formData.upgrade_replace_policy,
+									)?.description
+								}
 							</p>
 						</div>
 					)}

@@ -1,20 +1,29 @@
-from pydantic import BaseModel, Field, ConfigDict
-from typing import Optional, List, Dict, Any
+from pydantic import BaseModel, Field, ConfigDict, model_validator
+from typing import Literal, Optional, List, Dict, Any
 from datetime import datetime
+
+from app.services import transcoding
 
 
 def to_camel(string: str) -> str:
     """Convert snake_case to camelCase"""
-    components = string.split('_')
-    return components[0] + ''.join(x.title() for x in components[1:])
+    components = string.split("_")
+    return components[0] + "".join(x.title() for x in components[1:])
 
 
-class HardwareAccelDevice(BaseModel):
+class CamelModel(BaseModel):
+    """Transcoding requests and responses use camelCase keys. Snake case is also accepted."""
+
+    model_config = ConfigDict(populate_by_name=True, alias_generator=to_camel)
+
+
+OutputAction = Literal[transcoding.values(transcoding.OUTPUT_ACTIONS)]
+TriggerType = Literal[transcoding.values(transcoding.TRIGGER_TYPES)]
+RuleMediaType = Literal[transcoding.RULE_MEDIA_TYPES]
+
+
+class HardwareAccelDevice(CamelModel):
     """Hardware acceleration device"""
-    model_config = ConfigDict(
-        populate_by_name=True,
-        alias_generator=to_camel
-    )
 
     id: int
     device_type: str
@@ -29,28 +38,35 @@ class HardwareAccelDevice(BaseModel):
     last_detected: datetime
 
 
-class TranscodingProfileCreate(BaseModel):
+class TranscodingProfileCreate(CamelModel):
     """Create transcoding profile"""
+
     name: str
     description: Optional[str] = None
-    container: str = "mkv"
-    video_codec: str = "libx265"
-    video_quality_mode: str = "crf"
-    video_quality_value: int = 23
-    video_preset: Optional[str] = "medium"
-    audio_codec: str = "aac"
-    audio_bitrate: Optional[int] = 192
-    audio_channels: Optional[str] = "original"
-    resolution: str = "original"
-    fps: Optional[str] = "original"
+    container: str = transcoding.PROFILE_DEFAULTS["container"]
+    video_codec: str = transcoding.PROFILE_DEFAULTS["video_codec"]
+    video_quality_mode: str = transcoding.PROFILE_DEFAULTS["video_quality_mode"]
+    video_quality_value: int = transcoding.PROFILE_DEFAULTS["video_quality_value"]
+    video_preset: Optional[str] = transcoding.PROFILE_DEFAULTS["video_preset"]
+    audio_codec: str = transcoding.PROFILE_DEFAULTS["audio_codec"]
+    audio_bitrate: Optional[int] = transcoding.PROFILE_DEFAULTS["audio_bitrate"]
+    audio_channels: Optional[str] = transcoding.PROFILE_DEFAULTS["audio_channels"]
+    resolution: str = transcoding.PROFILE_DEFAULTS["resolution"]
+    fps: Optional[str] = transcoding.PROFILE_DEFAULTS["fps"]
     hardware_accel_type: Optional[str] = None
     hardware_accel_device: Optional[int] = None
     tune: Optional[str] = None
     custom_ffmpeg_args: Optional[Dict[str, Any]] = None
 
+    @model_validator(mode="after")
+    def checkSettings(self):
+        transcoding.validateProfileSettings(self.model_dump())
+        return self
 
-class TranscodingProfileUpdate(BaseModel):
-    """Update transcoding profile"""
+
+class TranscodingProfileUpdate(CamelModel):
+    """Update transcoding profile. The endpoint checks the merged settings."""
+
     name: Optional[str] = None
     description: Optional[str] = None
     container: Optional[str] = None
@@ -69,12 +85,8 @@ class TranscodingProfileUpdate(BaseModel):
     custom_ffmpeg_args: Optional[Dict[str, Any]] = None
 
 
-class TranscodingProfileResponse(BaseModel):
+class TranscodingProfileResponse(CamelModel):
     """Transcoding profile response"""
-    model_config = ConfigDict(
-        populate_by_name=True,
-        alias_generator=to_camel
-    )
 
     id: int
     name: str
@@ -98,28 +110,29 @@ class TranscodingProfileResponse(BaseModel):
     updated_at: datetime
 
 
-class TranscodingJobCreate(BaseModel):
+class TranscodingJobCreate(CamelModel):
     """Create transcoding job"""
+
     media_id: Optional[int] = None
     media_type: Optional[str] = None
     input_path: str
-    output_action: str = Field(default="replace", description="'replace' or 'new_file'")
+    output_action: OutputAction = transcoding.RULE_DEFAULTS["output_action"]
     use_media_profile_naming: bool = Field(default=True, description="Use media profile naming format for output")
-    output_path: Optional[str] = Field(default=None, description="Custom output path (only if use_media_profile_naming=False)")
+    output_path: Optional[str] = Field(
+        default=None, description="Custom output path (only if use_media_profile_naming=False)"
+    )
     profile_id: int
-    hardware_accel_type: Optional[str] = Field(default=None, description="'nvidia', 'intel', 'amd', or None for CPU")
+    hardware_accel_type: Optional[Literal[transcoding.HARDWARE_TYPES]] = Field(
+        default=None, description="The device type, or None for the profile's own setting"
+    )
     hardware_accel_device: Optional[int] = Field(default=None, description="GPU device index if multiple GPUs")
 
 
-class TranscodingJobResponse(BaseModel):
+class TranscodingJobResponse(CamelModel):
     """Transcoding job response"""
-    model_config = ConfigDict(
-        populate_by_name=True,
-        alias_generator=to_camel
-    )
 
     id: int
-    user_id: int
+    user_id: Optional[int]
     media_id: Optional[int]
     media_type: Optional[str]
     media_title: Optional[str]
@@ -150,38 +163,38 @@ class TranscodingJobResponse(BaseModel):
     updated_at: datetime
 
 
-class TranscodingRuleCreate(BaseModel):
+class TranscodingRuleCreate(CamelModel):
     """Create transcoding rule"""
+
     name: str
     enabled: bool = True
     priority: int = 0
-    trigger_type: str = Field(description="'on_download', 'on_import', 'scheduled'")
-    conditions: Dict[str, Any] = Field(description="Conditions like {file_size_gt: 10000000000, codec: 'h264'}")
+    trigger_type: TriggerType = transcoding.RULE_DEFAULTS["trigger_type"]
+    conditions: Dict[str, Any] = Field(
+        default_factory=dict, description="Conditions like {file_size_gt: 10000000000, codec: 'h264'}"
+    )
     profile_id: int
-    output_action: str = "replace"
+    output_action: OutputAction = transcoding.RULE_DEFAULTS["output_action"]
     use_media_profile_naming: bool = True
-    media_types: List[str] = ["movie", "show", "anime"]
+    media_types: List[RuleMediaType] = Field(default_factory=lambda: list(transcoding.RULE_DEFAULTS["media_types"]))
 
 
-class TranscodingRuleUpdate(BaseModel):
+class TranscodingRuleUpdate(CamelModel):
     """Update transcoding rule"""
+
     name: Optional[str] = None
     enabled: Optional[bool] = None
     priority: Optional[int] = None
-    trigger_type: Optional[str] = None
+    trigger_type: Optional[TriggerType] = None
     conditions: Optional[Dict[str, Any]] = None
     profile_id: Optional[int] = None
-    output_action: Optional[str] = None
+    output_action: Optional[OutputAction] = None
     use_media_profile_naming: Optional[bool] = None
-    media_types: Optional[List[str]] = None
+    media_types: Optional[List[RuleMediaType]] = None
 
 
-class TranscodingRuleResponse(BaseModel):
+class TranscodingRuleResponse(CamelModel):
     """Transcoding rule response"""
-    model_config = ConfigDict(
-        populate_by_name=True,
-        alias_generator=to_camel
-    )
 
     id: int
     name: str
@@ -197,12 +210,8 @@ class TranscodingRuleResponse(BaseModel):
     updated_at: datetime
 
 
-class MediaFileInfo(BaseModel):
+class MediaFileInfo(CamelModel):
     """Media file information from ffprobe"""
-    model_config = ConfigDict(
-        populate_by_name=True,
-        alias_generator=to_camel
-    )
 
     format_name: str
     duration: float

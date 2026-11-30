@@ -10,27 +10,18 @@ import { usePermissions } from "@/contexts/PermissionContext";
 
 interface ImportFailedActionsProps {
 	historyId: number;
-	mediaType: string;
-	mediaId: number;
+	// The item's detail page, from the download history row.
+	itemUrl: string | null;
 	releaseTitle: string;
 	// Off on the item's own page, where manual import is already shown.
 	showItemLink?: boolean;
 }
 
-// Library page for each media type, where manual import is available.
-const ITEM_ROUTES: Record<string, string> = {
-	movie: "/movies",
-	show: "/shows",
-	anime: "/anime",
-	album: "/music/album",
-};
-
 // Actions for a download whose files could not be imported. Retry import runs the import
 // again, and Manual import opens the item to import files by hand.
 export default function ImportFailedActions({
 	historyId,
-	mediaType,
-	mediaId,
+	itemUrl,
 	releaseTitle,
 	showItemLink = true,
 }: ImportFailedActionsProps) {
@@ -61,7 +52,8 @@ export default function ImportFailedActions({
 		},
 	});
 
-	const itemRoute = ITEM_ROUTES[mediaType];
+	// The item page, where manual import is available.
+	const itemPath = itemUrl;
 
 	return (
 		<div className="flex items-center gap-2">
@@ -80,9 +72,9 @@ export default function ImportFailedActions({
 					{retried ? "Import started" : "Retry import"}
 				</button>
 			)}
-			{showItemLink && itemRoute && (
+			{showItemLink && itemPath && (
 				<Link
-					href={`${itemRoute}/${mediaId}`}
+					href={itemPath}
 					className="flex items-center gap-1 px-2 py-1 text-xs rounded bg-muted hover:bg-muted/80 transition cursor-pointer"
 					title="Open the item to import files by hand"
 				>

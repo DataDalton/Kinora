@@ -1,6 +1,5 @@
 import api from "../api";
 import type {
-	Permission,
 	PermissionGroup,
 	PermissionGroupCreate,
 	PermissionGroupUpdate,
@@ -20,20 +19,6 @@ function transformGroup(data: Record<string, unknown>): PermissionGroup {
 		createdAt: data.createdAt as string,
 		updatedAt: data.updatedAt as string,
 	};
-}
-
-function transformPermission(data: Record<string, unknown>): Permission {
-	return {
-		name: data.name as string,
-		displayName: data.displayName as string,
-		description: data.description as string | undefined,
-		category: data.category as string,
-	};
-}
-
-export async function getPermissions(): Promise<Permission[]> {
-	const response = await api.get("/permissions");
-	return response.data.map(transformPermission);
 }
 
 export async function getPermissionGroups(): Promise<PermissionGroup[]> {

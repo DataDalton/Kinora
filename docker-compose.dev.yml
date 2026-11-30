@@ -44,6 +44,12 @@ services:
     pull_policy: never
     volumes: *backend_source
 
+  mesh:
+    image: kinora-mesh
+    build: *backend_build
+    pull_policy: never
+    volumes: *backend_source
+
   frontend:
     image: kinora-frontend
     build:

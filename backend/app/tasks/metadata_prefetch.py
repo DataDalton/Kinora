@@ -9,14 +9,14 @@ methods, which handle both cache tiers.
 
 import asyncio
 import time
-from datetime import datetime
 
 from app.tasks.celery_app import celery_app, runAsync
+from app.tasks.jobs import recordTaskRun
 from app.services.metadata.tmdb import tmdb_service
 from app.services.metadata.anilist import anilist_service
 from app.services.metadata.deezer import deezer_service
 from app.services import metadata_cache
-from app.core.cache import cacheSet
+from app.core.clock import utcNowIso
 
 
 @celery_app.task(name="app.tasks.metadata_prefetch.prefetch_warm_sets")
@@ -70,7 +70,7 @@ async def async_prefetch_warm_sets():
             "warmed": warmed,
             "failed": failed,
             "stale_rows_removed": removed,
-            "timestamp": datetime.utcnow().isoformat() + "Z",
+            "timestamp": utcNowIso(),
         }
 
     except Exception as e:
@@ -79,13 +79,4 @@ async def async_prefetch_warm_sets():
         return {"status": "error", "message": str(e)}
 
     finally:
-        elapsedMs = int((time.time() - startTime) * 1000)
-        await cacheSet(
-            f"task:last_run:{taskName}",
-            {
-                "timestamp": datetime.utcnow().isoformat() + "Z",
-                "status": status,
-                "durationMs": elapsedMs,
-            },
-            expire=86400,
-        )
+        await recordTaskRun(taskName, status, startTime)

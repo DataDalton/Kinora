@@ -10,6 +10,9 @@ import { Folder, HardDrive, User, ArrowLeft, X } from "lucide-react";
 import { usePermissions } from "@/contexts/PermissionContext";
 import { createRequest } from "@/lib/api/requests";
 import { useModalDismiss } from "@/hooks/useModalDismiss";
+import SelectDropdown from "@/components/SelectDropdown";
+import { formatBytes, formatClock, formatRuntime } from "@/lib/format";
+import { mediaTypeOf, useMediaTypes } from "@/lib/mediaTypes";
 
 interface Media {
 	id: number;
@@ -41,15 +44,6 @@ interface MediaDetailModalProps {
 	defaultMediaType?: string;
 }
 
-const formatBytes = (bytes: number | null): string => {
-	if (bytes === null || bytes === undefined) return "Unknown";
-	const gb = bytes / (1024 * 1024 * 1024);
-	if (gb >= 1000) {
-		return `${(gb / 1024).toFixed(1)} TB`;
-	}
-	return `${gb.toFixed(1)} GB`;
-};
-
 export default function MediaDetailModal({
 	media,
 	isOpen,
@@ -76,7 +70,7 @@ export default function MediaDetailModal({
 	const [interactiveSearchMediaId, setInteractiveSearchMediaId] = useState<
 		number | null
 	>(null);
-	// Set while an add is being performed as part of a deferred grab, so the add's onSuccess
+	// Set while an add is being performed as part of a deferred download, so the add's onSuccess
 	// does not navigate away or close the search.
 	const deferredAddRef = useRef(false);
 	const [navigationStack, setNavigationStack] = useState<Media[]>([]);
@@ -87,23 +81,9 @@ export default function MediaDetailModal({
 	const displayMedia = currentMedia || media;
 	const mediaType = displayMedia?.media_type || defaultMediaType;
 
-	// Permission-based action determination
-	// canManage/canDownload = direct add capability, canRequest = request-only capability
-	const getPermissionMediaType = () => {
-		if (
-			mediaType === "artist" ||
-			mediaType === "album" ||
-			mediaType === "track"
-		)
-			return "music";
-		if (mediaType === "show") return "shows";
-		if (mediaType === "movie") return "movies";
-		return mediaType;
-	};
-	const permissionMediaType = getPermissionMediaType();
-	const canDirectAdd =
-		canManage(permissionMediaType) || canDownload(permissionMediaType);
-	const canRequestAdd = canRequest(permissionMediaType) && !canDirectAdd;
+	// Manage or download permission adds the item directly. Request permission alone submits a request.
+	const canDirectAdd = canManage(mediaType) || canDownload(mediaType);
+	const canRequestAdd = canRequest(mediaType) && !canDirectAdd;
 
 	// Parse genres from various formats (JSON string, array of objects, or array of strings)
 	const parseGenres = (genres: any): string[] => {
@@ -147,18 +127,10 @@ export default function MediaDetailModal({
 		},
 	});
 
-	// Get the backend media type for folder lookup (music types map to 'music')
-	const getFolderMediaType = () => {
-		if (
-			mediaType === "artist" ||
-			mediaType === "album" ||
-			mediaType === "track"
-		)
-			return "music";
-		if (mediaType === "show") return "shows";
-		if (mediaType === "movie") return "movies";
-		return mediaType;
-	};
+	// The media type as the backend describes it. Its scope is the root folder type.
+	const { data: mediaCatalog } = useMediaTypes();
+	const mediaTypeInfo = mediaTypeOf(mediaCatalog, mediaType);
+	const getFolderMediaType = () => mediaTypeInfo?.scope;
 
 	const { data: rootFolders } = useQuery<RootFolder[]>({
 		queryKey: ["root-folders", getFolderMediaType()],
@@ -181,7 +153,7 @@ export default function MediaDetailModal({
 				healthStatus: f.health_status,
 			}));
 		},
-		enabled: showAddModal,
+		enabled: showAddModal && !!mediaTypeInfo,
 	});
 
 	// Restore the last profile used for this media type once the list loads.
@@ -280,16 +252,10 @@ export default function MediaDetailModal({
 			root_folder_id?: number | null;
 			add_sequels?: boolean;
 		}) => {
-			let endpoint: string;
-			if (mediaType === "movie") endpoint = "/movies";
-			else if (mediaType === "show") endpoint = "/shows";
-			else if (mediaType === "anime") endpoint = "/anime";
-			else if (mediaType === "album") endpoint = "/music/albums";
-			else if (mediaType === "artist") endpoint = "/music/artists";
-			else if (mediaType === "track") endpoint = "/music/tracks";
-			else endpoint = "/movies";
-
-			const response = await api.post(endpoint, data);
+			if (!mediaTypeInfo) {
+				throw new Error(`Unknown media type ${mediaType}`);
+			}
+			const response = await api.post(mediaTypeInfo.api_path, data);
 			return response.data;
 		},
 		onSuccess: (data) => {
@@ -304,21 +270,11 @@ export default function MediaDetailModal({
 				`lastFolder_${getFolderMediaType()}`,
 				selectedFolderId ? selectedFolderId.toString() : "automatic",
 			);
-			const queryKey =
-				mediaType === "movie"
-					? "movies"
-					: mediaType === "show"
-						? "shows"
-						: mediaType === "album"
-							? "albums"
-							: mediaType === "artist"
-								? "artists"
-								: mediaType === "track"
-									? "tracks"
-									: "anime";
+			// Library lists are cached under the last segment of their collection endpoint.
+			const queryKey = mediaTypeInfo?.api_path.split("/").pop();
 			queryClient.invalidateQueries({ queryKey: [queryKey] });
 
-			// Deferred add (created as part of an Add & Search grab): keep the interactive
+			// Deferred add (created as part of an Add & Search download): keep the interactive
 			// search open and do not navigate away. ensureMediaId records the new id.
 			if (deferredAddRef.current) {
 				deferredAddRef.current = false;
@@ -356,7 +312,7 @@ export default function MediaDetailModal({
 	};
 
 	// Create the library item on demand (first download from Add & Search) and return its
-	// id. Repeated grabs reuse the already-created item. Throws a clear message when the
+	// id. Repeated downloads reuse the already-created item. Throws a clear message when the
 	// item cannot be added so the search modal can surface it (permission denied, the add
 	// was routed to an approval request, or required details are missing).
 	const ensureMediaId = async (): Promise<number> => {
@@ -423,20 +379,6 @@ export default function MediaDetailModal({
 			return path;
 		}
 		return `https://image.tmdb.org/t/p/${size}${path}`;
-	};
-
-	const formatRuntime = (minutes: number) => {
-		if (!minutes) return "";
-		const hours = Math.floor(minutes / 60);
-		const mins = minutes % 60;
-		return `${hours}h ${mins}m`;
-	};
-
-	const formatDuration = (seconds: number) => {
-		if (!seconds) return "";
-		const mins = Math.floor(seconds / 60);
-		const secs = seconds % 60;
-		return `${mins}:${secs.toString().padStart(2, "0")}`;
 	};
 
 	const formatFans = (count: number) => {
@@ -728,6 +670,7 @@ export default function MediaDetailModal({
 															<span>
 																{formatRuntime(
 																	mediaDetails.runtime,
+																	"",
 																)}
 															</span>
 														)}
@@ -882,8 +825,9 @@ export default function MediaDetailModal({
 																		)}
 																	</div>
 																	<span className="text-sm text-muted-foreground">
-																		{formatDuration(
+																		{formatClock(
 																			track.duration,
+																			"",
 																		)}
 																	</span>
 																</div>
@@ -1005,8 +949,9 @@ export default function MediaDetailModal({
 																		</h3>
 																	</div>
 																	<span className="text-sm text-muted-foreground">
-																		{formatDuration(
+																		{formatClock(
 																			track.duration,
+																			"",
 																		)}
 																	</span>
 																</div>
@@ -1487,35 +1432,36 @@ export default function MediaDetailModal({
 								<label className="block text-sm font-semibold mb-2">
 									Media Profile
 								</label>
-								<select
+								<SelectDropdown<number | string>
 									value={selectedProfileId || ""}
-									onChange={(e) =>
+									options={
+										!profiles || profiles.length === 0
+											? [
+													{
+														value: "",
+														label: "No profiles available",
+													},
+												]
+											: [
+													{
+														value: "",
+														label: "Select a profile...",
+													},
+													...profiles.map(
+														(profile: any) => ({
+															value: profile.id,
+															label: profile.name,
+														}),
+													),
+												]
+									}
+									onChange={(v) =>
 										setSelectedProfileId(
-											parseInt(e.target.value),
+											parseInt(String(v)),
 										)
 									}
-									className="w-full px-4 py-3 border-input bg-background text-foreground border rounded-lg focus:ring-2 focus:ring-primary cursor-pointer"
-								>
-									{!profiles || profiles.length === 0 ? (
-										<option value="">
-											No profiles available
-										</option>
-									) : (
-										<>
-											<option value="">
-												Select a profile...
-											</option>
-											{profiles.map((profile: any) => (
-												<option
-													key={profile.id}
-													value={profile.id}
-												>
-													{profile.name}
-												</option>
-											))}
-										</>
-									)}
-								</select>
+									ariaLabel="Media Profile"
+								/>
 								<p className="text-xs text-muted-foreground mt-1">
 									Quality profile for downloads. Required only
 									when automatic search is on. Leave unset to
@@ -1527,44 +1473,40 @@ export default function MediaDetailModal({
 								<label className="block text-sm font-semibold mb-2">
 									Root Folder
 								</label>
-								<select
+								<SelectDropdown<number | string>
 									value={selectedFolderId ?? ""}
-									onChange={(e) =>
+									options={
+										!rootFolders || rootFolders.length === 0
+											? [
+													{
+														value: "",
+														label: "No folders configured",
+													},
+												]
+											: [
+													{
+														value: "",
+														label: "Use Selection Mode",
+													},
+													...rootFolders
+														.filter(
+															(f) => f.isActive,
+														)
+														.map((folder) => ({
+															value: folder.id,
+															label: `${folder.name} - ${formatBytes(folder.freeSpaceBytes, "Unknown")} free`,
+														})),
+												]
+									}
+									onChange={(v) =>
 										setSelectedFolderId(
-											e.target.value
-												? parseInt(e.target.value)
+											v !== ""
+												? parseInt(String(v))
 												: null,
 										)
 									}
-									className="w-full px-4 py-3 border-input bg-background text-foreground border rounded-lg focus:ring-2 focus:ring-primary cursor-pointer"
-								>
-									{!rootFolders ||
-									rootFolders.length === 0 ? (
-										<option value="">
-											No folders configured
-										</option>
-									) : (
-										<>
-											<option value="">
-												Use Selection Mode
-											</option>
-											{rootFolders
-												.filter((f) => f.isActive)
-												.map((folder) => (
-													<option
-														key={folder.id}
-														value={folder.id}
-													>
-														{folder.name} -{" "}
-														{formatBytes(
-															folder.freeSpaceBytes,
-														)}{" "}
-														free
-													</option>
-												))}
-										</>
-									)}
-								</select>
+									ariaLabel="Root Folder"
+								/>
 								{selectedFolderId === null &&
 								rootFolders &&
 								rootFolders.length > 0 ? (
@@ -1970,15 +1912,10 @@ export default function MediaDetailModal({
 									onClick={async () => {
 										setIsSubmittingRequest(true);
 										try {
-											// Determine the correct media type for the request
+											// Requests are made for the media type the item downloads as.
 											const requestMediaType =
-												mediaType === "show"
-													? "show"
-													: mediaType === "anime"
-														? "anime"
-														: mediaType === "album"
-															? "album"
-															: "movie";
+												mediaTypeInfo?.download_as ??
+												mediaType;
 
 											await createRequest({
 												mediaType: requestMediaType,

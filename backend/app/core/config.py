@@ -210,23 +210,12 @@ class Settings(BaseSettings):
 
     # Cloudflare Bypass (use localhost for local dev, flaresolverr for Docker)
     FLARESOLVERR_URL: Optional[str] = "http://localhost:8191"
-    BYPASSARR_URL: Optional[str] = None
-    CLOUDFLARE_BYPASS_METHOD: str = "flaresolverr"
 
     # Download Clients (configured via database settings during setup)
     # File Paths (configured via database settings during setup)
 
     # Indexers
     INDEXER_REQUEST_TIMEOUT: int = 30
-    INDEXER_MAX_RETRIES: int = 3
-    INDEXER_RATE_LIMIT: int = 1
-
-    # RSS Monitoring
-    RSS_SYNC_INTERVAL: int = 15
-
-    # Search
-    SEARCH_RESULTS_LIMIT: int = 100
-    MIN_SEEDERS: int = 5
 
     # Forward Auth - Default trusted private IP ranges for auto-detection
     FORWARD_AUTH_DEFAULT_TRUSTED_RANGES: List[str] = [

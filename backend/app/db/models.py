@@ -26,6 +26,27 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import JSONB
 
+from app.schemas.tags import DEFAULT_TAG_COLOR
+from app.services.indexers.custom.common import DEFAULT_MIN_INTERVAL_SECONDS, DEFAULT_TRUST_TIER
+from app.services.media_profile import PROFILE_DEFAULTS
+from app.services.music_quality import DEFAULT_TIERS
+from app.services.naming_tokens import NAMING_DEFAULTS
+from app.services.transcoding import RULE_MEDIA_TYPES
+
+
+def _serverDefault(column: str) -> str:
+    """A media profile default from PROFILE_DEFAULTS as SQL default text."""
+    value = PROFILE_DEFAULTS[column]
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)
+
+
+def _textArray(values) -> str:
+    """A Postgres text array literal."""
+    return "{" + ",".join(values) + "}"
+
+
 # Naming convention for constraints (Alembic needs this for autogenerate)
 convention = {
     "ix": "ix_%(column_0_label)s",
@@ -440,25 +461,28 @@ mediaProfiles = Table(
     # Common settings
     Column("languages", ARRAY(Text), server_default="{}"),
     Column("subtitle_languages", ARRAY(Text), server_default="{}"),
-    Column("upgrade_allowed", Boolean, default=True),
+    Column("upgrade_allowed", Boolean, default=PROFILE_DEFAULTS["upgrade_allowed"]),
     Column("release_groups", ARRAY(Text), server_default="{}"),
     # prefer ranks listed groups higher, require rejects every other group
-    Column("release_group_mode", String(10), server_default="prefer", nullable=False),
+    Column("release_group_mode", String(10), server_default=_serverDefault("release_group_mode"), nullable=False),
     Column("regex_filters", ARRAY(Text), server_default="{}"),
     # include keeps only titles matching every pattern, exclude drops titles matching any
-    Column("regex_mode", String(10), server_default="exclude", nullable=False),
-    Column("seeder_weight", Integer, default=34),
-    Column("size_weight", Integer, default=33),
-    Column("recency_weight", Integer, default=33),
-    Column("search_sort_preference", String(20), default="weighted"),
-    Column("season_pack_preference", String(20), default="prefer"),
-    Column("search_timeout", Integer, default=30),
-    Column("max_retries", Integer, default=3),
-    Column("max_results", Integer, default=100),
+    Column("regex_mode", String(10), server_default=_serverDefault("regex_mode"), nullable=False),
+    Column("seeder_weight", Integer, default=PROFILE_DEFAULTS["seeder_weight"]),
+    Column("size_weight", Integer, default=PROFILE_DEFAULTS["size_weight"]),
+    Column("recency_weight", Integer, default=PROFILE_DEFAULTS["recency_weight"]),
+    Column("search_sort_preference", String(20), default=PROFILE_DEFAULTS["search_sort_preference"]),
+    Column("season_pack_preference", String(20), default=PROFILE_DEFAULTS["season_pack_preference"]),
+    Column("search_timeout", Integer, default=PROFILE_DEFAULTS["search_timeout"]),
+    Column("max_retries", Integer, default=PROFILE_DEFAULTS["max_retries"]),
+    Column("max_results", Integer, default=PROFILE_DEFAULTS["max_results"]),
     # Minimum seeders required to accept a release
-    Column("min_seeds", Integer, server_default="1", nullable=False),
+    Column("min_seeds", Integer, server_default=_serverDefault("min_seeds"), nullable=False),
     # Upgrade replace policy: keep_old | delete_old | keep_versions
-    Column("upgrade_replace_policy", String(20), server_default="keep_old", nullable=False),
+    Column(
+        "upgrade_replace_policy", String(20), server_default=_serverDefault("upgrade_replace_policy"), nullable=False
+    ),
+    Column("repack_policy", String(10), server_default=_serverDefault("repack_policy"), nullable=False),
     # Naming formats
     Column("movie_naming_format", Text),
     Column("movie_folder_format", Text),
@@ -467,53 +491,73 @@ mediaProfiles = Table(
     Column("anime_naming_format", Text),
     Column("anime_folder_format", Text),
     # Anime options
-    Column("anime_allow_hardsub", Boolean, default=False),
+    Column("anime_allow_hardsub", Boolean, default=PROFILE_DEFAULTS["anime_allow_hardsub"]),
     # any, prefer_dual (dual audio ranks higher) or dual_only
-    Column("anime_audio_preference", String(20), server_default="any", nullable=False),
-    Column("anime_audio_language", String(10), default="ja"),
-    Column("anime_subtitle_language", String(10), default="en"),
+    Column(
+        "anime_audio_preference", String(20), server_default=_serverDefault("anime_audio_preference"), nullable=False
+    ),
+    Column("anime_audio_language", String(10), default=PROFILE_DEFAULTS["anime_audio_language"]),
+    Column("anime_subtitle_language", String(10), default=PROFILE_DEFAULTS["anime_subtitle_language"]),
     # Indexers per media type
     Column("movie_indexers", ARRAY(Text), server_default="{}"),
     Column("show_indexers", ARRAY(Text), server_default="{}"),
     Column("anime_indexers", ARRAY(Text), server_default="{}"),
     Column("music_indexers", ARRAY(Text), server_default="{}"),
     # Music settings
-    Column("music_artist_folder_format", Text, default="{artist}"),
-    Column("music_album_folder_format", Text, default="{album} ({year})"),
-    Column("music_track_naming_format", Text, default="{track:00} - {title}"),
-    Column("music_multi_disc_format", Text, default="{disc:00}-{track:00} - {title}"),
+    Column("music_artist_folder_format", Text, default=NAMING_DEFAULTS["music_artist_folder_format"]),
+    Column("music_album_folder_format", Text, default=NAMING_DEFAULTS["music_album_folder_format"]),
+    Column("music_track_naming_format", Text, default=NAMING_DEFAULTS["music_track_naming_format"]),
+    Column("music_multi_disc_format", Text, default=NAMING_DEFAULTS["music_multi_disc_format"]),
     Column(
         "music_quality_tiers",
         ARRAY(Text),
-        server_default="{'lossless_24_192','lossless_24_96','lossless_24_48','lossless_24_unknown','lossless_16_48','lossless_16_44','lossless_unknown','mp3_320','mp3_256'}",
+        server_default=_textArray(DEFAULT_TIERS),
     ),
-    Column("music_embed_lyrics", Boolean, default=True),
-    Column("music_embed_artwork", Boolean, default=True),
+    Column("music_embed_lyrics", Boolean, default=PROFILE_DEFAULTS["music_embed_lyrics"]),
+    Column("music_embed_artwork", Boolean, default=PROFILE_DEFAULTS["music_embed_artwork"]),
     # File output settings
-    Column("media_server", String(20), default="jellyfin"),
-    Column("use_hardlinks", Boolean, default=True),
-    Column("illegal_char_replacement", String(5), default="_"),
-    Column("colon_replacement", String(5), default=" -"),
+    Column("media_server", String(20), default=PROFILE_DEFAULTS["media_server"]),
+    Column("use_hardlinks", Boolean, default=PROFILE_DEFAULTS["use_hardlinks"]),
+    Column("illegal_char_replacement", String(5), default=NAMING_DEFAULTS["illegal_char_replacement"]),
+    Column("colon_replacement", String(5), default=NAMING_DEFAULTS["colon_replacement"]),
     # Extra files (featurettes, subtitles, images, music companions) imported from a
     # torrent. NULL never_import_extensions means the built-in default list.
-    Column("import_extra_files", Boolean, server_default="true", nullable=False),
+    Column("import_extra_files", Boolean, server_default=_serverDefault("import_extra_files"), nullable=False),
     Column("never_import_extensions", ARRAY(Text), nullable=True),
     # Torrent validation settings
-    Column("validation_enabled", Boolean, default=True),
-    Column("validation_mode", String(20), server_default="allowlist"),
+    Column("validation_enabled", Boolean, default=PROFILE_DEFAULTS["validation_enabled"]),
+    Column("validation_mode", String(20), server_default=_serverDefault("validation_mode")),
     Column(
-        "forbidden_extensions", ARRAY(Text), server_default="'{.exe,.bat,.cmd,.sh,.msi,.dll,.scr,.com,.ps1,.vbs,.jar}'"
+        "forbidden_extensions",
+        ARRAY(Text),
+        server_default="'{.exe,.bat,.cmd,.sh,.msi,.dll,.scr,.com,.ps1,.vbs,.vbe,.js,.jse,.wsf,.jar,.pif,.hta,.lnk,.url,.reg,.cpl,.msc,.appx,.apk,.app,.dmg,.pkg,.deb,.rpm}'",
     ),
-    Column("validation_failure_action", String(20), default="pause_notify"),
-    Column("movie_allowed_extensions", ARRAY(Text), server_default="'{.mkv,.mp4,.avi,.m4v,.mov,.wmv,.flv,.webm,.ts}'"),
-    Column("show_allowed_extensions", ARRAY(Text), server_default="'{.mkv,.mp4,.avi,.m4v,.mov,.wmv,.flv,.webm,.ts}'"),
-    Column("anime_allowed_extensions", ARRAY(Text), server_default="'{.mkv,.mp4,.avi,.m4v}'"),
-    Column("music_allowed_extensions", ARRAY(Text), server_default="'{.flac,.mp3,.m4a,.aac,.ogg,.opus,.wav,.wma}'"),
+    Column("validation_failure_action", String(20), default=PROFILE_DEFAULTS["validation_failure_action"]),
+    Column(
+        "movie_allowed_extensions",
+        ARRAY(Text),
+        server_default="'{.mkv,.mp4,.avi,.m4v,.mov,.wmv,.flv,.webm,.ts,.m2ts,.mpg,.mpeg}'",
+    ),
+    Column(
+        "show_allowed_extensions",
+        ARRAY(Text),
+        server_default="'{.mkv,.mp4,.avi,.m4v,.mov,.wmv,.flv,.webm,.ts,.m2ts,.mpg,.mpeg}'",
+    ),
+    Column(
+        "anime_allowed_extensions",
+        ARRAY(Text),
+        server_default="'{.mkv,.mp4,.avi,.m4v,.mov,.wmv,.flv,.webm,.ts,.m2ts,.mpg,.mpeg}'",
+    ),
+    Column(
+        "music_allowed_extensions",
+        ARRAY(Text),
+        server_default="'{.flac,.mp3,.m4a,.aac,.ogg,.opus,.wav,.wma,.alac,.ape,.wv,.dsf,.dff}'",
+    ),
     # Seeding cascade overrides (NULL = inherit global download-client default)
     Column("seed_ratio_limit", Float),
     Column("seed_time_limit", Integer),
     Column("inactive_seed_time_limit", Integer),
-    Column("seed_then_cleanup", Boolean, server_default="false", nullable=False),
+    Column("seed_then_cleanup", Boolean, server_default=_serverDefault("seed_then_cleanup"), nullable=False),
     Column("auto_recovery", Boolean),
     Column("created_at", DateTime, server_default=func.now(), nullable=False),
     Column("updated_at", DateTime, server_default=func.now(), nullable=False),
@@ -610,7 +654,7 @@ downloadHistory = Table(
     Column("size", BigInteger),
     Column("status", String(50), default="pending"),
     Column("progress", Float, default=0.0),
-    Column("grab_mode", String(20), server_default="auto", nullable=False),
+    Column("download_mode", String(20), server_default="auto", nullable=False),
     Column("download_client", String(50)),
     Column("save_path", Text),
     Column("error_message", Text),
@@ -718,7 +762,7 @@ tags = Table(
     metadata,
     Column("id", Integer, primary_key=True),
     Column("name", String(100), unique=True, nullable=False),
-    Column("color", String(20), default="#6366f1"),
+    Column("color", String(20), default=DEFAULT_TAG_COLOR),
     Column("created_at", DateTime, server_default=func.now(), nullable=False),
     Index("idx_tags_name", "name"),
 )
@@ -758,7 +802,7 @@ transcodingProfiles = Table(
     Column("hardware_accel_device", Integer),
     Column("tune", String(50)),
     Column("custom_ffmpeg_args", JSONB),
-    Column("is_system", Boolean, default=False),
+    Column("is_system", Boolean, server_default="false"),
     Column("created_at", DateTime, server_default=func.now(), nullable=False),
     Column("updated_at", DateTime, server_default=func.now(), nullable=False),
     Index("idx_transcoding_profiles_name", "name"),
@@ -777,7 +821,7 @@ transcodingRules = Table(
     Column("profile_id", Integer, ForeignKey("transcoding_profiles.id", ondelete="CASCADE")),
     Column("output_action", String(50), default="replace"),
     Column("use_media_profile_naming", Boolean, default=True),
-    Column("media_types", ARRAY(Text), server_default="{'movie','show','anime'}"),
+    Column("media_types", ARRAY(Text), server_default="{" + ",".join(RULE_MEDIA_TYPES) + "}"),
     Column("created_at", DateTime, server_default=func.now(), nullable=False),
     Column("updated_at", DateTime, server_default=func.now(), nullable=False),
     Index("idx_transcoding_rules_enabled", "enabled"),
@@ -802,7 +846,7 @@ transcodingJobs = Table(
     Column("hardware_accel_type", String(20)),
     Column("hardware_accel_device", Integer),
     Column("status", String(20), default="pending"),
-    Column("progress", Numeric(5, 2), default=0),
+    Column("progress", Numeric(5, 2), server_default="0"),
     Column("current_frame", Integer),
     Column("total_frames", Integer),
     Column("fps", Numeric(10, 2)),
@@ -857,20 +901,6 @@ hardwareAccelDevices = Table(
     UniqueConstraint("device_type", "device_index"),
     Index("idx_hardware_accel_type", "device_type"),
     Index("idx_hardware_accel_available", "is_available"),
-)
-
-# Permissions table - individual permission definitions
-permissions = Table(
-    "permissions",
-    metadata,
-    Column("id", Integer, primary_key=True),
-    Column("name", String(100), unique=True, nullable=False),
-    Column("display_name", String(100), nullable=False),
-    Column("description", Text),
-    Column("category", String(50), nullable=False),
-    Column("created_at", DateTime, server_default=func.now()),
-    Index("idx_permissions_name", "name"),
-    Index("idx_permissions_category", "category"),
 )
 
 # Permission groups table - named collections of permissions
@@ -976,12 +1006,12 @@ customIndexers = Table(
     Column("media_types", ARRAY(Text), server_default="{}", nullable=False),
     Column("enable_search", Boolean, server_default="true", nullable=False),
     Column("enable_rss", Boolean, server_default="false", nullable=False),
-    Column("trust_tier", String(16), server_default="open", nullable=False),
+    Column("trust_tier", String(16), server_default=DEFAULT_TRUST_TIER, nullable=False),
     Column("is_private", Boolean, server_default="true", nullable=False),
     Column("min_ratio", Float),
     Column("min_seed_minutes", Integer),
     Column("requests_per_minute", Integer),
-    Column("min_interval_seconds", Float, server_default="2", nullable=False),
+    Column("min_interval_seconds", Float, server_default=f"{DEFAULT_MIN_INTERVAL_SECONDS:g}", nullable=False),
     Column("last_test_at", DateTime),
     Column("last_test_ok", Boolean),
     Column("last_test_message", Text),

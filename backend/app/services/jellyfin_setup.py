@@ -39,6 +39,8 @@ RETRY_LIMIT = 90
 
 # Dragonfly key holding the latest linking state for the settings page.
 STATUS_KEY = "jellyfin:setup_status"
+WAITING_MESSAGE = "Waiting for Jellyfin to start"
+UNREACHABLE_MESSAGE = "Jellyfin did not answer. Check that its container is running, then try again."
 
 # Advisory lock so only one API process links at a time.
 LINK_LOCK_ID = 4915625
@@ -189,7 +191,7 @@ async def _createLibraries(conn, token: str) -> List[str]:
 
 
 async def _saveLink(conn, apiKey: str) -> None:
-    from app.api.v1.endpoints.settings import encrypt_value
+    from app.core.security import encrypt_value
 
     rows = [
         (jellyfin.SETTING_ENABLED, "true", "boolean", False, "Send library changes to Jellyfin"),
@@ -305,7 +307,7 @@ async def linkBundledJellyfin() -> bool:
             try:
                 info = (await _call("GET", "/System/Info/Public")).json() or {}
             except Exception:
-                _recordStatus("waiting", "Waiting for Jellyfin to start")
+                _recordStatus("waiting", WAITING_MESSAGE)
                 return False
 
             try:
@@ -345,4 +347,24 @@ async def linkBundledJellyfinWhenReady() -> None:
         if await linkBundledJellyfin():
             return
         await asyncio.sleep(RETRY_SECONDS)
-    print("[INIT] Jellyfin never answered, linking skipped until the next start")
+    # A linking error keeps its own message. Only a Jellyfin that never answered is unreachable.
+    if (readStatus() or {}).get("state") == "waiting":
+        _recordStatus("unreachable", UNREACHABLE_MESSAGE)
+    print("[INIT] Jellyfin did not answer, so linking stopped. Try again from the Jellyfin settings or restart Kinora")
+
+
+_linkTask: Optional[asyncio.Task] = None
+
+
+def startLinking() -> Optional[asyncio.Task]:
+    """
+    Start a linking window in the background and return its task. A window already running
+    in this process is returned as is, so repeated requests do not stack retry loops.
+    """
+    global _linkTask
+    if not isBundled():
+        return None
+    if _linkTask is None or _linkTask.done():
+        _recordStatus("waiting", WAITING_MESSAGE)
+        _linkTask = asyncio.create_task(linkBundledJellyfinWhenReady())
+    return _linkTask

@@ -14,10 +14,6 @@ import {
 	LayoutDashboard,
 	Activity,
 	CalendarDays,
-	Film,
-	Tv,
-	Sparkles,
-	Music2,
 	Compass,
 	PlusCircle,
 	Settings,
@@ -26,12 +22,22 @@ import {
 	Inbox,
 	Download,
 } from "lucide-react";
+import type { LucideIcon } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { useSidebar } from "@/contexts/SidebarContext";
 import { usePermissions } from "@/contexts/PermissionContext";
 import { getRequestCounts } from "@/lib/api/requests";
 import { api } from "@/lib/api";
+import { SCOPE_ICONS, useMediaTypes } from "@/lib/mediaTypes";
 import NotificationBell from "./NotificationBell";
+
+interface NavLink {
+	href: string;
+	label: string;
+	icon: LucideIcon;
+	visible: boolean;
+	badge?: number;
+}
 
 export default function Navigation() {
 	const router = useRouter();
@@ -39,6 +45,8 @@ export default function Navigation() {
 	const { collapsed, toggleCollapsed } = useSidebar();
 	const {
 		canView,
+		canApproveRequests,
+		canRequestMedia,
 		hasAnyPermission,
 		hasPermission,
 		loading: permissionsLoading,
@@ -52,27 +60,20 @@ export default function Navigation() {
 	const [isSearching, setIsSearching] = useState(false);
 	const searchRef = useRef<HTMLDivElement>(null);
 
+	// One link per media library, from the scopes the backend serves.
+	const { data: mediaCatalog } = useMediaTypes();
+	const libraryScopes = mediaCatalog?.scopes ?? [];
+	const libraryLinks = libraryScopes.map((scope) => ({
+		href: scope.path,
+		label: scope.label,
+		icon: SCOPE_ICONS[scope.id],
+		visible: permissionsLoading || canView(scope.id),
+	}));
+
 	// Permission checks for navigation visibility (only valid after permissions loaded)
-	const hasAnyApprovePermission =
-		!permissionsLoading &&
-		hasAnyPermission(
-			"movies.approve",
-			"shows.approve",
-			"anime.approve",
-			"music.approve",
-		);
+	const hasAnyApprovePermission = !permissionsLoading && canApproveRequests;
 	const hasAnyRequestOrApprovePermission =
-		!permissionsLoading &&
-		hasAnyPermission(
-			"movies.request",
-			"shows.request",
-			"anime.request",
-			"music.request",
-			"movies.approve",
-			"shows.approve",
-			"anime.approve",
-			"music.approve",
-		);
+		!permissionsLoading && (canRequestMedia || canApproveRequests);
 	const hasAnySystemPermission =
 		!permissionsLoading &&
 		hasAnyPermission(
@@ -150,7 +151,7 @@ export default function Navigation() {
 
 	// Build navigation sections with permission-based visibility
 	// While loading, show all items; after loaded, filter by permissions
-	const navSections = [
+	const navSections: { label: string; links: NavLink[] }[] = [
 		{
 			label: "General",
 			links: [
@@ -172,10 +173,7 @@ export default function Navigation() {
 					icon: CalendarDays,
 					visible:
 						permissionsLoading ||
-						canView("movies") ||
-						canView("shows") ||
-						canView("anime") ||
-						canView("music"),
+						libraryScopes.some((scope) => canView(scope.id)),
 				},
 				{
 					href: "/downloads",
@@ -189,30 +187,7 @@ export default function Navigation() {
 		{
 			label: "Media",
 			links: [
-				{
-					href: "/movies",
-					label: "Movies",
-					icon: Film,
-					visible: permissionsLoading || canView("movies"),
-				},
-				{
-					href: "/shows",
-					label: "TV Shows",
-					icon: Tv,
-					visible: permissionsLoading || canView("shows"),
-				},
-				{
-					href: "/anime",
-					label: "Anime",
-					icon: Sparkles,
-					visible: permissionsLoading || canView("anime"),
-				},
-				{
-					href: "/music",
-					label: "Music",
-					icon: Music2,
-					visible: permissionsLoading || canView("music"),
-				},
+				...libraryLinks,
 				{
 					href: "/requests",
 					label: "Requests",

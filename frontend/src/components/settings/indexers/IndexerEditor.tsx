@@ -36,44 +36,13 @@ import type {
 	DefinitionCheckResult,
 	IndexerKind,
 	IndexerKindInfo,
+	IndexerOptions,
 	IndexerScope,
 	IndexerTemplate,
 	IndexerTestResult,
 	IndexerWrite,
 	TrustTier,
 } from "@/types/indexer";
-
-export const SCOPES: { id: IndexerScope; name: string }[] = [
-	{ id: "movies", name: "Movies" },
-	{ id: "shows", name: "TV Shows" },
-	{ id: "anime", name: "Anime" },
-	{ id: "music", name: "Music" },
-];
-
-export const TRUST_TIERS: {
-	id: TrustTier;
-	name: string;
-	description: string;
-}[] = [
-	{
-		id: "open",
-		name: "Open",
-		description:
-			"Only profiles on the Open safety template download from this indexer",
-	},
-	{
-		id: "balanced",
-		name: "Balanced",
-		description:
-			"A balanced source. Profiles on the Balanced and Open templates download from it",
-	},
-	{
-		id: "trusted",
-		name: "Trusted",
-		description:
-			"Every release counts as a trusted upload, so all three templates download from it",
-	},
-];
 
 type SectionId =
 	| "connection"
@@ -107,7 +76,7 @@ const KIND_ICONS: Partial<
 	definition: FileJson,
 };
 
-interface Draft {
+export interface Draft {
 	name: string;
 	kind: IndexerKind;
 	baseUrl: string;
@@ -126,19 +95,24 @@ interface Draft {
 	minIntervalSeconds: string;
 }
 
-function emptyCategories(): Record<IndexerScope, string> {
-	return { movies: "", shows: "", anime: "", music: "" };
+function emptyCategories(
+	options: IndexerOptions,
+): Record<IndexerScope, string> {
+	return Object.fromEntries(options.scopes.map((scope) => [scope.id, ""]));
 }
 
-function draftFromIndexer(indexer: CustomIndexer): Draft {
+function draftFromIndexer(
+	indexer: CustomIndexer,
+	options: IndexerOptions,
+): Draft {
 	const settings: Record<string, string> = {};
 	for (const [key, value] of Object.entries(indexer.settings || {})) {
 		if (key !== "categories" && value !== null && value !== undefined) {
 			settings[key] = String(value);
 		}
 	}
-	const categories = emptyCategories();
-	for (const scope of SCOPES) {
+	const categories = emptyCategories(options);
+	for (const scope of options.scopes) {
 		categories[scope.id] = (
 			indexer.settings?.categories?.[scope.id] || []
 		).join(", ");
@@ -173,7 +147,11 @@ function draftFromIndexer(indexer: CustomIndexer): Draft {
 	};
 }
 
-function newDraft(kind: IndexerKind, definitionText = ""): Draft {
+export function newDraft(
+	options: IndexerOptions,
+	kind: IndexerKind,
+	definitionText = "",
+): Draft {
 	let baseUrl = "";
 	let name = "";
 	if (definitionText) {
@@ -190,18 +168,18 @@ function newDraft(kind: IndexerKind, definitionText = ""): Draft {
 		kind,
 		baseUrl,
 		settings: {},
-		categories: emptyCategories(),
+		categories: emptyCategories(options),
 		credentials: {},
 		definitionText,
 		mediaTypes: kind === "gazelle" ? ["music"] : ["movies", "shows"],
 		enableSearch: true,
 		enableRss: false,
-		trustTier: "open",
+		trustTier: options.defaults.trust_tier,
 		isPrivate: true,
 		minRatio: "",
 		minSeedHours: "",
 		requestsPerMinute: "",
-		minIntervalSeconds: "2",
+		minIntervalSeconds: String(options.defaults.min_interval_seconds),
 	};
 }
 
@@ -211,10 +189,10 @@ function toNumber(text: string): number | null {
 	return Number.isFinite(value) ? value : null;
 }
 
-function toWrite(draft: Draft): IndexerWrite {
+export function toWrite(draft: Draft, options: IndexerOptions): IndexerWrite {
 	const categories: Record<string, string[]> = {};
-	for (const scope of SCOPES) {
-		const ids = draft.categories[scope.id]
+	for (const scope of options.scopes) {
+		const ids = (draft.categories[scope.id] ?? "")
 			.split(",")
 			.map((part) => part.trim())
 			.filter(Boolean);
@@ -239,7 +217,8 @@ function toWrite(draft: Draft): IndexerWrite {
 			minSeedHours !== null ? Math.round(minSeedHours * 60) : null,
 		requests_per_minute:
 			requestsPerMinute !== null ? Math.round(requestsPerMinute) : null,
-		min_interval_seconds: toNumber(draft.minIntervalSeconds) ?? 0,
+		// An emptied field sends null, which the backend reads as its default.
+		min_interval_seconds: toNumber(draft.minIntervalSeconds),
 	};
 }
 
@@ -355,6 +334,7 @@ function ToggleCard({
 
 interface IndexerEditorProps {
 	indexer: CustomIndexer | null;
+	options: IndexerOptions;
 	kinds: IndexerKindInfo[];
 	templates: IndexerTemplate[];
 	onClose: () => void;
@@ -365,13 +345,14 @@ interface IndexerEditorProps {
 // and a definition indexer can start from one of the example definitions.
 export default function IndexerEditor({
 	indexer,
+	options,
 	kinds,
 	templates,
 	onClose,
 	onSaved,
 }: IndexerEditorProps) {
 	const [draft, setDraft] = useState<Draft | null>(
-		indexer ? draftFromIndexer(indexer) : null,
+		indexer ? draftFromIndexer(indexer, options) : null,
 	);
 	// The draft as it was when editing started, to tell whether anything changed.
 	const [baseline, setBaseline] = useState<Draft | null>(draft);
@@ -394,8 +375,8 @@ export default function IndexerEditor({
 	const saveMutation = useMutation({
 		mutationFn: async (current: Draft) =>
 			indexer
-				? updateIndexer(indexer.id, toWrite(current))
-				: createIndexer(toWrite(current)),
+				? updateIndexer(indexer.id, toWrite(current, options))
+				: createIndexer(toWrite(current, options)),
 		onSuccess: (saved) => onSaved(saved),
 		onError: (error) => setErrors(validationErrors(error)),
 	});
@@ -403,7 +384,7 @@ export default function IndexerEditor({
 	const testMutation = useMutation({
 		mutationFn: async (current: Draft) =>
 			testUnsavedIndexer(
-				toWrite(current),
+				toWrite(current, options),
 				indexer?.id ?? null,
 				testQuery,
 			),
@@ -506,7 +487,7 @@ export default function IndexerEditor({
 									key={kind.kind}
 									type="button"
 									onClick={() =>
-										startDraft(newDraft(kind.kind))
+										startDraft(newDraft(options, kind.kind))
 									}
 									className="flex items-start gap-3 text-left p-4 rounded-lg border-2 border-border hover:border-primary/50 hover:bg-muted/50 transition-all cursor-pointer"
 								>
@@ -539,7 +520,9 @@ export default function IndexerEditor({
 				<div className="grid grid-cols-1 md:grid-cols-3 gap-3">
 					<button
 						type="button"
-						onClick={() => startDraft(newDraft("definition"))}
+						onClick={() =>
+							startDraft(newDraft(options, "definition"))
+						}
 						className="flex items-start gap-3 text-left p-4 rounded-lg border-2 border-border hover:border-primary/50 hover:bg-muted/50 transition-all cursor-pointer"
 					>
 						<div className="p-2 bg-muted rounded-lg flex-shrink-0">
@@ -561,6 +544,7 @@ export default function IndexerEditor({
 							onClick={() =>
 								startDraft(
 									newDraft(
+										options,
 										"definition",
 										JSON.stringify(
 											template.definition,
@@ -839,7 +823,7 @@ export default function IndexerEditor({
 			<div className="p-4 rounded-lg border border-border space-y-3">
 				<h3 className="font-semibold text-sm">Media types</h3>
 				<div className="flex flex-wrap gap-2">
-					{SCOPES.map((scope) => {
+					{options.scopes.map((scope) => {
 						const selected = draft.mediaTypes.includes(scope.id);
 						return (
 							<button
@@ -886,33 +870,36 @@ export default function IndexerEditor({
 						</p>
 					) : (
 						<div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-							{SCOPES.filter((scope) =>
-								draft.mediaTypes.includes(scope.id),
-							).map((scope) => (
-								<div key={scope.id}>
-									<label className="block text-sm font-medium mb-1">
-										{scope.name}
-									</label>
-									<input
-										type="text"
-										value={draft.categories[scope.id]}
-										placeholder={(
-											kindInfo?.default_categories?.[
-												scope.id
-											] || []
-										).join(", ")}
-										onChange={(e) =>
-											update({
-												categories: {
-													...draft.categories,
-													[scope.id]: e.target.value,
-												},
-											})
-										}
-										className={inputClass}
-									/>
-								</div>
-							))}
+							{options.scopes
+								.filter((scope) =>
+									draft.mediaTypes.includes(scope.id),
+								)
+								.map((scope) => (
+									<div key={scope.id}>
+										<label className="block text-sm font-medium mb-1">
+											{scope.name}
+										</label>
+										<input
+											type="text"
+											value={draft.categories[scope.id]}
+											placeholder={(
+												kindInfo?.default_categories?.[
+													scope.id
+												] || []
+											).join(", ")}
+											onChange={(e) =>
+												update({
+													categories: {
+														...draft.categories,
+														[scope.id]:
+															e.target.value,
+													},
+												})
+											}
+											className={inputClass}
+										/>
+									</div>
+								))}
 						</div>
 					)}
 				</div>
@@ -947,7 +934,7 @@ export default function IndexerEditor({
 				"How far profiles trust releases from this indexer. Each profile's safety template decides which tiers it downloads from.",
 			)}
 			<div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-				{TRUST_TIERS.map((tier) => {
+				{options.trust_tiers.map((tier) => {
 					const selected = draft.trustTier === tier.id;
 					return (
 						<button
@@ -1063,7 +1050,11 @@ export default function IndexerEditor({
 						<input
 							type="number"
 							min={0}
+							max={options.max_min_interval_seconds}
 							step="0.5"
+							placeholder={String(
+								options.defaults.min_interval_seconds,
+							)}
 							value={draft.minIntervalSeconds}
 							onChange={(e) =>
 								update({ minIntervalSeconds: e.target.value })

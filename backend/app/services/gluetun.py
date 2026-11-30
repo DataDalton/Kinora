@@ -17,31 +17,20 @@ logger = logging.getLogger(__name__)
 
 
 async def _load_gluetun_config() -> Optional[Dict[str, Any]]:
-    """Load gluetun url + decrypted api key from the enabled download client."""
+    """Load gluetun url + decrypted api key from the enabled download client, or None without one."""
+    from app.services.automation_settings import enabledClientRow, mergeAutomation
+
     pool = await get_pool()
     async with pool.acquire() as conn:
-        row = await conn.fetchrow("""
-            SELECT automation_settings FROM download_clients
-            WHERE client_type = 'qbittorrent' AND is_enabled = TRUE
-            LIMIT 1
-            """)
+        row = await enabledClientRow(conn)
     if not row:
         return None
 
-    automation = row["automation_settings"]
-    if isinstance(automation, str):
-        import json
-
-        try:
-            automation = json.loads(automation)
-        except Exception:
-            automation = {}
-    automation = automation or {}
-
-    if not automation.get("gluetun_enabled"):
+    automation = mergeAutomation(row["automation_settings"])
+    if not automation["gluetun_enabled"]:
         return None
 
-    url = (automation.get("gluetun_url") or "").rstrip("/")
+    url = automation["gluetun_url"].rstrip("/")
     if not url:
         return None
 
@@ -49,7 +38,7 @@ async def _load_gluetun_config() -> Optional[Dict[str, Any]]:
     encrypted = automation.get("gluetun_api_key")
     if encrypted:
         try:
-            from app.api.v1.endpoints.setup import decrypt_value
+            from app.core.security import decrypt_value
 
             api_key = decrypt_value(encrypted)
         except Exception as e:
@@ -175,9 +164,13 @@ async def get_gluetun_client() -> Optional[GluetunClient]:
 
 
 def configuredPorts(automation: Dict[str, Any]) -> List[int]:
-    """The static forwarded ports set in Kinora, with qBittorrent's port first."""
-    port = automation.get("vpn_forwarded_port")
-    return [int(port)] if port else []
+    """The static forwarded ports set in Kinora, with qBittorrent's port first and the mesh port after it."""
+    ports: List[int] = []
+    for key in ("vpn_forwarded_port", "mesh_forwarded_port"):
+        port = automation[key]
+        if port and int(port) not in ports:
+            ports.append(int(port))
+    return ports
 
 
 async def applyConfiguredPorts(gluetun: GluetunClient, automation: Dict[str, Any]) -> Optional[List[int]]:
@@ -191,12 +184,19 @@ async def applyConfiguredPorts(gluetun: GluetunClient, automation: Dict[str, Any
         return None
     wanted = configuredPorts(automation)
     current = await gluetun.get_forwarded_ports()
-    if current == wanted:
+    # Gluetun sorts the ports it holds, so the order is not compared.
+    if sorted(current) == sorted(wanted):
         return current
     if await gluetun.set_forwarded_ports(wanted):
         logger.info(f"Opened forwarded ports {wanted} in gluetun's firewall")
         return wanted
     return None
+
+
+def qbittorrentPort(openPorts: Optional[List[int]], automation: Dict[str, Any]) -> Optional[int]:
+    """qBittorrent's port out of the ports applyConfiguredPorts opened, by role rather than position."""
+    port = automation["vpn_forwarded_port"]
+    return int(port) if openPorts and port and int(port) in openPorts else None
 
 
 async def get_kinora_public_ip() -> Optional[str]:

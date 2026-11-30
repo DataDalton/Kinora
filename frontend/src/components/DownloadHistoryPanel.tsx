@@ -20,10 +20,14 @@ import {
 	Calendar,
 	Loader2,
 } from "lucide-react";
+import { formatBytes } from "@/lib/format";
+import { downloadStatusLabel } from "@/components/StatusBadge";
 
 interface DownloadHistoryEntry {
 	id: number;
 	media_type: string;
+	// The item's detail page, from the backend.
+	item_url: string | null;
 	media_id: number;
 	episode_id: number | null;
 	torrent_hash: string;
@@ -36,7 +40,7 @@ interface DownloadHistoryEntry {
 	status: string;
 	progress: number;
 	was_upgrade: boolean;
-	grab_mode?: string;
+	download_mode?: string;
 	started_at: string;
 	completed_at: string | null;
 	error_message?: string | null;
@@ -49,15 +53,6 @@ interface DownloadHistoryPanelProps {
 	mediaId: number;
 	defaultExpanded?: boolean;
 }
-
-const formatSize = (bytes: number | null): string => {
-	if (!bytes) return "Unknown";
-	if (bytes === 0) return "0 B";
-	const k = 1024;
-	const sizes = ["B", "KB", "MB", "GB", "TB"];
-	const i = Math.floor(Math.log(bytes) / Math.log(k));
-	return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + " " + sizes[i];
-};
 
 const formatDate = (dateStr: string): string => {
 	const date = new Date(dateStr);
@@ -83,25 +78,6 @@ const getStatusIcon = (status: string) => {
 			return <Loader2 className="w-4 h-4 text-blue-500 animate-spin" />;
 		default:
 			return <Clock className="w-4 h-4 text-yellow-500" />;
-	}
-};
-
-const getStatusLabel = (status: string): string => {
-	switch (status) {
-		case "completed":
-			return "Completed";
-		case "failed":
-			return "Failed";
-		case "import_failed":
-			return "Import failed";
-		case "downloading":
-			return "Downloading";
-		case "processing":
-			return "Importing";
-		case "pending":
-			return "Pending";
-		default:
-			return status;
 	}
 };
 
@@ -164,7 +140,7 @@ export default function DownloadHistoryPanel({
 											<div className="flex items-center gap-2 mb-2">
 												{getStatusIcon(entry.status)}
 												<span className="text-sm font-medium">
-													{getStatusLabel(
+													{downloadStatusLabel(
 														entry.status,
 													)}
 												</span>
@@ -174,7 +150,7 @@ export default function DownloadHistoryPanel({
 														Upgrade
 													</span>
 												)}
-												{entry.grab_mode ===
+												{entry.download_mode ===
 													"manual" && (
 													<span className="px-2 py-0.5 bg-purple-500/20 text-purple-500 text-xs rounded">
 														Manual
@@ -200,7 +176,10 @@ export default function DownloadHistoryPanel({
 												)}
 												<span className="flex items-center gap-1">
 													<HardDrive className="w-3 h-3" />
-													{formatSize(entry.size)}
+													{formatBytes(
+														entry.size,
+														"Unknown",
+													)}
 												</span>
 												<span className="flex items-center gap-1">
 													{entry.indexer}
@@ -267,8 +246,7 @@ export default function DownloadHistoryPanel({
 												"import_failed" && (
 												<ImportFailedActions
 													historyId={entry.id}
-													mediaType={entry.media_type}
-													mediaId={entry.media_id}
+													itemUrl={entry.item_url}
 													releaseTitle={
 														entry.torrent_title
 													}

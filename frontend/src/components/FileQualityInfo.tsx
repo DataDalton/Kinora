@@ -20,6 +20,7 @@ import {
 	Check,
 	Trash2,
 } from "lucide-react";
+import { formatBytes } from "@/lib/format";
 
 interface FileInfo {
 	file_path: string;
@@ -48,18 +49,9 @@ interface FileQualityInfoProps {
 	mediaId: number;
 	files: FileInfo[];
 	qualityCutoff?: QualityCutoff;
-	grabMode?: string;
+	downloadMode?: string;
 	onRescanComplete?: () => void;
 }
-
-const formatSize = (bytes: number | null): string => {
-	if (!bytes) return "Unknown";
-	if (bytes === 0) return "0 B";
-	const k = 1024;
-	const sizes = ["B", "KB", "MB", "GB", "TB"];
-	const i = Math.floor(Math.log(bytes) / Math.log(k));
-	return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + " " + sizes[i];
-};
 
 const formatPath = (path: string): { directory: string; filename: string } => {
 	const lastSeparator = Math.max(
@@ -80,7 +72,7 @@ export default function FileQualityInfo({
 	mediaId,
 	files,
 	qualityCutoff,
-	grabMode,
+	downloadMode,
 	onRescanComplete,
 }: FileQualityInfoProps) {
 	const [copiedPath, setCopiedPath] = useState<string | null>(null);
@@ -89,15 +81,7 @@ export default function FileQualityInfo({
 	const toast = useToast();
 	const { canManage } = usePermissions();
 	// Rescanning and deleting files need the manage permission for the media type.
-	const canManageFiles = canManage(
-		mediaType === "movie"
-			? "movies"
-			: mediaType === "show"
-				? "shows"
-				: mediaType === "anime"
-					? "anime"
-					: "music",
-	);
+	const canManageFiles = canManage(mediaType);
 
 	const rescanMutation = useMutation({
 		mutationFn: async () => {
@@ -193,7 +177,7 @@ export default function FileQualityInfo({
 				<div className="flex items-center gap-2">
 					<HardDrive className="w-5 h-5 text-muted-foreground" />
 					<span className="font-medium">File Information</span>
-					{grabMode === "manual" && (
+					{downloadMode === "manual" && (
 						<span className="px-2 py-0.5 bg-purple-500/20 text-purple-500 text-xs rounded-full">
 							Manual
 						</span>
@@ -329,7 +313,10 @@ export default function FileQualityInfo({
 										{file.file_size && (
 											<span className="flex items-center gap-1 px-2 py-0.5 bg-muted rounded text-xs">
 												<HardDrive className="w-3 h-3" />
-												{formatSize(file.file_size)}
+												{formatBytes(
+													file.file_size,
+													"Unknown",
+												)}
 											</span>
 										)}
 
@@ -405,7 +392,7 @@ export default function FileQualityInfo({
 					<div className="flex items-center justify-between text-xs text-muted-foreground">
 						<span>
 							Total size:{" "}
-							{formatSize(
+							{formatBytes(
 								files.reduce(
 									(sum, f) => sum + (f.file_size || 0),
 									0,
@@ -421,7 +408,7 @@ export default function FileQualityInfo({
 				<DeleteFileModal
 					fileName={formatPath(fileToDelete.file_path).filename}
 					directory={formatPath(fileToDelete.file_path).directory}
-					sizeLabel={formatSize(fileToDelete.file_size)}
+					sizeLabel={formatBytes(fileToDelete.file_size, "Unknown")}
 					isLastFile={files.length === 1}
 					isLoading={deleteVersionMutation.isPending}
 					onConfirm={() =>

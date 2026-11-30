@@ -3,10 +3,13 @@
 import { useState } from "react";
 import { useModalDismiss } from "@/hooks/useModalDismiss";
 import { X } from "lucide-react";
-import type {
-	Torrent,
-	ShareLimitsInput,
-	SpeedLimitsInput,
+import SelectDropdown from "@/components/SelectDropdown";
+import {
+	SHARE_LIMIT_NONE,
+	SHARE_LIMIT_USE_GLOBAL,
+	type Torrent,
+	type ShareLimitsInput,
+	type SpeedLimitsInput,
 } from "../../../types/downloads";
 
 interface LimitsModalProps {
@@ -20,14 +23,14 @@ interface LimitsModalProps {
 type LimitMode = "global" | "unlimited" | "custom";
 
 function initialMode(value: number): LimitMode {
-	if (value === -1) return "global";
-	if (value <= -2) return "unlimited";
+	if (value === SHARE_LIMIT_USE_GLOBAL) return "global";
+	if (value === SHARE_LIMIT_NONE) return "unlimited";
 	return "custom";
 }
 
 function resolveValue(mode: LimitMode, custom: number): number {
-	if (mode === "global") return -1;
-	if (mode === "unlimited") return -2;
+	if (mode === "global") return SHARE_LIMIT_USE_GLOBAL;
+	if (mode === "unlimited") return SHARE_LIMIT_NONE;
 	return custom;
 }
 
@@ -50,15 +53,17 @@ function LimitRow({
 		<div>
 			<label className="block text-sm font-medium mb-1">{label}</label>
 			<div className="flex gap-2 items-center">
-				<select
+				<SelectDropdown<LimitMode>
 					value={mode}
-					onChange={(e) => setMode(e.target.value as LimitMode)}
-					className="px-3 py-2 rounded-lg bg-background border border-border text-sm focus:outline-none"
-				>
-					<option value="global">Global default</option>
-					<option value="unlimited">Unlimited</option>
-					<option value="custom">Custom</option>
-				</select>
+					options={[
+						{ value: "global", label: "Global default" },
+						{ value: "unlimited", label: "Unlimited" },
+						{ value: "custom", label: "Custom" },
+					]}
+					onChange={setMode}
+					ariaLabel={label}
+					className="w-40 flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-background border border-border focus:border-primary/50 focus:outline-none text-sm text-left cursor-pointer disabled:opacity-50"
+				/>
 				{mode === "custom" && (
 					<div className="flex items-center gap-1">
 						<input

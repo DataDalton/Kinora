@@ -19,7 +19,9 @@ import {
 	Edit,
 } from "lucide-react";
 import PageHeader from "@/components/PageHeader";
+import SelectDropdown from "@/components/SelectDropdown";
 import { useModalDismiss } from "@/hooks/useModalDismiss";
+import { formatBytes, formatDuration } from "@/lib/format";
 
 interface HardwareDevice {
 	id: number;
@@ -50,7 +52,8 @@ interface TranscodingProfile {
 
 interface TranscodingJob {
 	id: number;
-	userId: number;
+	// Null for a job a rule created.
+	userId: number | null;
 	mediaTitle?: string;
 	inputPath: string;
 	outputPath?: string;
@@ -86,6 +89,56 @@ interface TranscodingRule {
 	mediaTypes: string[];
 }
 
+interface Choice {
+	value: string;
+	label: string;
+}
+
+interface QualityMode extends Choice {
+	// Null for a mode that takes no value, such as lossless.
+	min: number | null;
+	max: number | null;
+}
+
+// Every choice the page offers, with the ranges and defaults the backend enforces.
+export interface TranscodingOptions {
+	video_codecs: Choice[];
+	containers: Choice[];
+	quality_modes: QualityMode[];
+	audio_codecs: Choice[];
+	audio_channels: Choice[];
+	resolutions: Choice[];
+	trigger_types: Choice[];
+	output_actions: Choice[];
+	media_types: string[];
+	profile_defaults: {
+		container: string;
+		video_codec: string;
+		video_quality_mode: string;
+		video_quality_value: number;
+		audio_codec: string;
+		resolution: string;
+	};
+	rule_defaults: {
+		trigger_type: string;
+		output_action: string;
+		media_types: string[];
+	};
+}
+
+// Options from the backend. They only change with a Kinora update, so they are fetched once.
+function useTranscodingOptions(): TranscodingOptions | undefined {
+	const { data } = useQuery<TranscodingOptions>({
+		queryKey: ["transcoding-options"],
+		queryFn: async () => {
+			const response = await api.get("/transcoding/options");
+			return response.data;
+		},
+		staleTime: Infinity,
+	});
+	return data;
+}
+
 export default function TranscodingPage() {
 	const [selectedTab, setSelectedTab] = useState<
 		"jobs" | "profiles" | "rules"
@@ -106,6 +159,7 @@ export default function TranscodingPage() {
 	} | null>(null);
 
 	const queryClient = useQueryClient();
+	const options = useTranscodingOptions();
 
 	// Fetch hardware devices
 	const { data: hardwareDevices } = useQuery<HardwareDevice[]>({
@@ -240,22 +294,13 @@ export default function TranscodingPage() {
 		});
 	};
 
-	const formatFileSize = (bytes?: number) => {
-		if (!bytes) return "N/A";
-		const gb = bytes / (1024 * 1024 * 1024);
-		if (gb >= 1) return `${gb.toFixed(2)} GB`;
-		const mb = bytes / (1024 * 1024);
-		return `${mb.toFixed(2)} MB`;
-	};
-
-	const formatDuration = (start?: string, end?: string) => {
+	// Time a job ran, up to its end or up to now while it still runs.
+	const elapsedText = (start?: string, end?: string) => {
 		if (!start) return "N/A";
-		const startTime = new Date(start);
 		const endTime = end ? new Date(end) : new Date();
-		const diff = endTime.getTime() - startTime.getTime();
-		const minutes = Math.floor(diff / 60000);
-		const seconds = Math.floor((diff % 60000) / 1000);
-		return `${minutes}m ${seconds}s`;
+		return formatDuration(
+			(endTime.getTime() - new Date(start).getTime()) / 1000,
+		);
 	};
 
 	const getStatusIcon = (status: string) => {
@@ -603,15 +648,17 @@ export default function TranscodingPage() {
 																File Size:
 															</span>
 															<span className="ml-2 font-medium">
-																{formatFileSize(
+																{formatBytes(
 																	job.fileSizeInput,
+																	"N/A",
 																)}
 																{job.fileSizeOutput && (
 																	<>
 																		{" "}
 																		→{" "}
-																		{formatFileSize(
+																		{formatBytes(
 																			job.fileSizeOutput,
+																			"N/A",
 																		)}
 																	</>
 																)}
@@ -636,7 +683,7 @@ export default function TranscodingPage() {
 																Duration:
 															</span>
 															<span className="ml-2 font-medium">
-																{formatDuration(
+																{elapsedText(
 																	job.startedAt,
 																	job.completedAt,
 																)}
@@ -984,8 +1031,9 @@ export default function TranscodingPage() {
 				)}
 
 				{/* Modals will be added in separate components */}
-				{showJobModal && (
+				{showJobModal && options && (
 					<JobCreationModal
+						options={options}
 						onClose={() => setShowJobModal(false)}
 						profiles={profiles || []}
 						hardwareDevices={hardwareDevices || []}
@@ -998,8 +1046,9 @@ export default function TranscodingPage() {
 					/>
 				)}
 
-				{showProfileModal && (
+				{showProfileModal && options && (
 					<ProfileModal
+						options={options}
 						onClose={() => {
 							setShowProfileModal(false);
 							setEditingProfile(null);
@@ -1015,8 +1064,9 @@ export default function TranscodingPage() {
 					/>
 				)}
 
-				{showRuleModal && (
+				{showRuleModal && options && (
 					<RuleModal
+						options={options}
 						onClose={() => {
 							setShowRuleModal(false);
 							setEditingRule(null);
@@ -1086,11 +1136,13 @@ export default function TranscodingPage() {
 
 // Job Creation Modal Component
 function JobCreationModal({
+	options,
 	onClose,
 	profiles,
 	hardwareDevices,
 	onSuccess,
 }: {
+	options: TranscodingOptions;
 	onClose: () => void;
 	profiles: TranscodingProfile[];
 	hardwareDevices: HardwareDevice[];
@@ -1098,7 +1150,9 @@ function JobCreationModal({
 }) {
 	const [inputPath, setInputPath] = useState("");
 	const [profileId, setProfileId] = useState<number | "">("");
-	const [outputAction, setOutputAction] = useState("replace");
+	const [outputAction, setOutputAction] = useState(
+		options.rule_defaults.output_action,
+	);
 	const [hardwareAccelType, setHardwareAccelType] = useState<string>("");
 	const [hardwareAccelDevice, setHardwareAccelDevice] = useState<number | "">(
 		"",
@@ -1193,38 +1247,32 @@ function JobCreationModal({
 							Transcoding Profile{" "}
 							<span className="text-destructive">*</span>
 						</label>
-						<select
+						<SelectDropdown<number | string>
 							value={profileId}
-							onChange={(e) =>
-								setProfileId(Number(e.target.value))
+							options={[
+								{ value: "", label: "Select a profile" },
+								...profiles.map((profile) => ({
+									value: profile.id,
+									label: `${profile.name} (${profile.videoCodec} - ${profile.resolution})`,
+								})),
+							]}
+							onChange={(v) =>
+								setProfileId(v === "" ? "" : Number(v))
 							}
-							className="w-full px-3 py-2 border border-border rounded-lg bg-background"
-							required
-						>
-							<option value="">Select a profile</option>
-							{profiles.map((profile) => (
-								<option key={profile.id} value={profile.id}>
-									{profile.name} ({profile.videoCodec} -{" "}
-									{profile.resolution})
-								</option>
-							))}
-						</select>
+							ariaLabel="Transcoding Profile"
+						/>
 					</div>
 
 					<div>
 						<label className="block text-sm font-medium mb-2">
 							Output Action
 						</label>
-						<select
+						<SelectDropdown
 							value={outputAction}
-							onChange={(e) => setOutputAction(e.target.value)}
-							className="w-full px-3 py-2 border border-border rounded-lg bg-background"
-						>
-							<option value="replace">
-								Replace original file
-							</option>
-							<option value="new_file">Create new file</option>
-						</select>
+							options={options.output_actions}
+							onChange={setOutputAction}
+							ariaLabel="Output Action"
+						/>
 						<p className="text-xs text-muted-foreground mt-1">
 							{outputAction === "replace"
 								? "The transcoded file will replace the original"
@@ -1236,68 +1284,79 @@ function JobCreationModal({
 						<label className="block text-sm font-medium mb-2">
 							Hardware Device
 						</label>
-						<select
+						<SelectDropdown
 							value={
 								hardwareAccelDevice !== ""
 									? `${hardwareAccelType}-${hardwareAccelDevice}`
 									: ""
 							}
-							onChange={(e) => {
-								if (!e.target.value) {
+							options={[
+								{ value: "", label: "Select device" },
+								// Disabled header rows stand in for the CPU and GPU option groups.
+								...(hardwareDevices.some(
+									(d) => d.deviceType === "cpu",
+								)
+									? [
+											{
+												value: "group-cpus",
+												label: "CPUs",
+												disabled: true,
+											},
+											...hardwareDevices
+												.filter(
+													(d) =>
+														d.deviceType === "cpu",
+												)
+												.map((device) => ({
+													value: `${device.deviceType}-${device.deviceIndex}`,
+													label: device.deviceName,
+												})),
+										]
+									: []),
+								...(hardwareDevices.some(
+									(d) => d.deviceType !== "cpu",
+								)
+									? [
+											{
+												value: "group-gpus",
+												label: "GPUs",
+												disabled: true,
+											},
+											...hardwareDevices
+												.filter(
+													(d) =>
+														d.deviceType !== "cpu",
+												)
+												.map((device) => ({
+													value: `${device.deviceType}-${device.deviceIndex}`,
+													label: `GPU ${device.deviceIndex}: ${device.deviceName}${
+														device.memoryTotal
+															? ` (${Math.round(device.memoryTotal / (1024 * 1024 * 1024))}GB)`
+															: ""
+													}`,
+												})),
+										]
+									: []),
+							]}
+							onChange={(v) => {
+								if (!v) {
 									setHardwareAccelType("");
 									setHardwareAccelDevice("");
 								} else {
-									const [type, index] =
-										e.target.value.split("-");
+									const [type, index] = v.split("-");
 									setHardwareAccelType(type);
 									setHardwareAccelDevice(Number(index));
 								}
 							}}
-							className="w-full px-3 py-2 border border-border rounded-lg bg-background"
-						>
-							<option value="">Select device</option>
-
-							{/* CPU Devices */}
-							{hardwareDevices.filter(
-								(d) => d.deviceType === "cpu",
-							).length > 0 && (
-								<optgroup label="CPUs">
-									{hardwareDevices
-										.filter((d) => d.deviceType === "cpu")
-										.map((device) => (
-											<option
-												key={device.id}
-												value={`${device.deviceType}-${device.deviceIndex}`}
-											>
-												{device.deviceName}
-											</option>
-										))}
-								</optgroup>
-							)}
-
-							{/* GPU Devices */}
-							{hardwareDevices.filter(
-								(d) => d.deviceType !== "cpu",
-							).length > 0 && (
-								<optgroup label="GPUs">
-									{hardwareDevices
-										.filter((d) => d.deviceType !== "cpu")
-										.map((device) => (
-											<option
-												key={device.id}
-												value={`${device.deviceType}-${device.deviceIndex}`}
-											>
-												GPU {device.deviceIndex}:{" "}
-												{device.deviceName}
-												{device.memoryTotal
-													? ` (${Math.round(device.memoryTotal / (1024 * 1024 * 1024))}GB)`
-													: ""}
-											</option>
-										))}
-								</optgroup>
-							)}
-						</select>
+							ariaLabel="Hardware Device"
+						/>
 					</div>
+
+					{createJobMutation.error && (
+						<p className="text-sm text-destructive">
+							{createJobMutation.error.message}
+						</p>
+					)}
 
 					<div className="flex gap-3 pt-4">
 						<button
@@ -1330,40 +1389,53 @@ function JobCreationModal({
 
 // Profile Modal - Simplified (full implementation would be larger)
 function ProfileModal({
+	options,
 	onClose,
 	profile,
 	onSuccess,
 }: {
+	options: TranscodingOptions;
 	onClose: () => void;
 	profile: TranscodingProfile | null;
 	onSuccess: () => void;
 }) {
+	const defaults = options.profile_defaults;
 	const [formData, setFormData] = useState({
 		name: profile?.name || "",
 		description: profile?.description || "",
-		container: profile?.container || "mkv",
-		videoCodec: profile?.videoCodec || "libx265",
-		videoQualityMode: profile?.videoQualityMode || "crf",
-		videoQualityValue: profile?.videoQualityValue?.toString() || "23",
-		audioCodec: profile?.audioCodec || "aac",
-		resolution: profile?.resolution || "original",
+		container: profile?.container || defaults.container,
+		videoCodec: profile?.videoCodec || defaults.video_codec,
+		videoQualityMode:
+			profile?.videoQualityMode || defaults.video_quality_mode,
+		videoQualityValue: (
+			profile?.videoQualityValue ?? defaults.video_quality_value
+		).toString(),
+		audioCodec: profile?.audioCodec || defaults.audio_codec,
+		resolution: profile?.resolution || defaults.resolution,
 	});
 
+	// The selected mode's range. A mode without one, such as lossless, takes no value.
+	const qualityMode = options.quality_modes.find(
+		(mode) => mode.value === formData.videoQualityMode,
+	);
+	const qualityRange =
+		qualityMode && qualityMode.min !== null && qualityMode.max !== null
+			? { min: qualityMode.min, max: qualityMode.max }
+			: null;
 	const qualityValueNum =
 		formData.videoQualityValue === ""
 			? NaN
 			: parseInt(formData.videoQualityValue, 10);
 	const isQualityValueValid =
 		formData.videoQualityValue === "" ||
-		formData.videoQualityMode === "lossless" ||
-		(formData.videoQualityMode === "crf" &&
-			!isNaN(qualityValueNum) &&
-			qualityValueNum >= 0 &&
-			qualityValueNum <= 51) ||
-		(formData.videoQualityMode === "bitrate" &&
-			!isNaN(qualityValueNum) &&
-			qualityValueNum >= 100 &&
-			qualityValueNum <= 100000);
+		qualityRange === null ||
+		(!isNaN(qualityValueNum) &&
+			qualityValueNum >= qualityRange.min &&
+			qualityValueNum <= qualityRange.max);
+	const showRangeError =
+		!isQualityValueValid &&
+		formData.videoQualityValue !== "" &&
+		qualityRange !== null;
 
 	const createProfileMutation = useMutation({
 		mutationFn: async (data: any) => {
@@ -1386,14 +1458,17 @@ function ProfileModal({
 		e.preventDefault();
 		if (!isQualityValueValid) return;
 
+		const parsedValue = parseInt(formData.videoQualityValue, 10);
 		createProfileMutation.mutate({
 			name: formData.name,
 			description: formData.description,
 			container: formData.container,
-			video_codec: formData.videoCodec,
-			video_quality_mode: formData.videoQualityMode,
-			video_quality_value: parseInt(formData.videoQualityValue, 10) || 23,
-			audio_codec: formData.audioCodec,
+			videoCodec: formData.videoCodec,
+			videoQualityMode: formData.videoQualityMode,
+			videoQualityValue: isNaN(parsedValue)
+				? defaults.video_quality_value
+				: parsedValue,
+			audioCodec: formData.audioCodec,
 			resolution: formData.resolution,
 		});
 	};
@@ -1454,21 +1529,17 @@ function ProfileModal({
 							<label className="block text-sm font-medium mb-2">
 								Video Codec
 							</label>
-							<select
+							<SelectDropdown
 								value={formData.videoCodec}
-								onChange={(e) =>
+								options={options.video_codecs}
+								onChange={(v) =>
 									setFormData({
 										...formData,
-										videoCodec: e.target.value,
+										videoCodec: v,
 									})
 								}
-								className="w-full px-3 py-2 border border-border rounded-lg bg-background"
-							>
-								<option value="libx264">H.264 (libx264)</option>
-								<option value="libx265">H.265 (libx265)</option>
-								<option value="libaom-av1">AV1</option>
-								<option value="libvpx-vp9">VP9</option>
-							</select>
+								ariaLabel="Video Codec"
+							/>
 							<p className="text-xs text-muted-foreground mt-1">
 								H.265 provides better compression than H.264.
 								AV1 is the newest codec with best compression.
@@ -1479,20 +1550,17 @@ function ProfileModal({
 							<label className="block text-sm font-medium mb-2">
 								Container
 							</label>
-							<select
+							<SelectDropdown
 								value={formData.container}
-								onChange={(e) =>
+								options={options.containers}
+								onChange={(v) =>
 									setFormData({
 										...formData,
-										container: e.target.value,
+										container: v,
 									})
 								}
-								className="w-full px-3 py-2 border border-border rounded-lg bg-background"
-							>
-								<option value="mkv">MKV</option>
-								<option value="mp4">MP4</option>
-								<option value="webm">WebM</option>
-							</select>
+								ariaLabel="Container"
+							/>
 							<p className="text-xs text-muted-foreground mt-1">
 								MKV supports all codecs and features. MP4 is
 								more compatible but limited.
@@ -1503,22 +1571,17 @@ function ProfileModal({
 							<label className="block text-sm font-medium mb-2">
 								Quality Mode
 							</label>
-							<select
+							<SelectDropdown
 								value={formData.videoQualityMode}
-								onChange={(e) =>
+								options={options.quality_modes}
+								onChange={(v) =>
 									setFormData({
 										...formData,
-										videoQualityMode: e.target.value,
+										videoQualityMode: v,
 									})
 								}
-								className="w-full px-3 py-2 border border-border rounded-lg bg-background"
-							>
-								<option value="crf">
-									CRF (Constant Rate Factor)
-								</option>
-								<option value="bitrate">Bitrate</option>
-								<option value="lossless">Lossless</option>
-							</select>
+								ariaLabel="Quality Mode"
+							/>
 							<p className="text-xs text-muted-foreground mt-1">
 								CRF maintains consistent quality (recommended).
 								Bitrate targets specific file size. Lossless
@@ -1539,52 +1602,30 @@ function ProfileModal({
 										videoQualityValue: e.target.value,
 									});
 								}}
-								disabled={
-									formData.videoQualityMode === "lossless"
-								}
-								min={
-									formData.videoQualityMode === "crf"
-										? 0
-										: 100
-								}
-								max={
-									formData.videoQualityMode === "crf"
-										? 51
-										: 100000
-								}
+								disabled={qualityRange === null}
+								min={qualityRange?.min}
+								max={qualityRange?.max}
 								step="1"
 								className={`w-full px-3 py-2 border rounded-lg bg-background disabled:opacity-50 disabled:cursor-not-allowed ${
-									!isQualityValueValid &&
-									formData.videoQualityValue !== "" &&
-									formData.videoQualityMode !== "lossless"
+									showRangeError
 										? "border-red-500"
 										: "border-border"
 								}`}
 							/>
 							<p
 								className={`text-xs mt-1 ${
-									!isQualityValueValid &&
-									formData.videoQualityValue !== "" &&
-									formData.videoQualityMode !== "lossless"
+									showRangeError
 										? "text-red-500"
 										: "text-muted-foreground"
 								}`}
 							>
-								{!isQualityValueValid &&
-								formData.videoQualityValue !== "" &&
-								formData.videoQualityMode !== "lossless"
-									? formData.videoQualityMode === "crf"
-										? "Value must be between 0-51"
-										: formData.videoQualityMode ===
-											  "bitrate"
-											? "Value must be between 100-100000"
-											: ""
-									: formData.videoQualityMode === "crf"
-										? "Range: 0-51 (lower = better quality, larger file). 0 = lossless, 18 = high quality, 23 = default balanced, 28 = lower quality, 51 = worst quality"
-										: formData.videoQualityMode ===
-											  "bitrate"
-											? "Target bitrate in kbps (e.g., 2500 for 1080p medium quality, 5000 for 1080p high quality, 8000+ for 4K)"
-											: "Not used in lossless mode"}
+								{qualityRange === null
+									? "Not used in this mode"
+									: showRangeError
+										? `Value must be between ${qualityRange.min}-${qualityRange.max}`
+										: formData.videoQualityMode === "crf"
+											? `Range: ${qualityRange.min}-${qualityRange.max} (lower = better quality, larger file). ${qualityRange.min} = lossless, 18 = high quality, ${defaults.video_quality_value} = default balanced, 28 = lower quality, ${qualityRange.max} = worst quality`
+											: `Range: ${qualityRange.min}-${qualityRange.max}. Target bitrate in kbps (e.g., 2500 for 1080p medium quality, 5000 for 1080p high quality, 8000+ for 4K)`}
 							</p>
 						</div>
 
@@ -1592,23 +1633,17 @@ function ProfileModal({
 							<label className="block text-sm font-medium mb-2">
 								Audio Codec
 							</label>
-							<select
+							<SelectDropdown
 								value={formData.audioCodec}
-								onChange={(e) =>
+								options={options.audio_codecs}
+								onChange={(v) =>
 									setFormData({
 										...formData,
-										audioCodec: e.target.value,
+										audioCodec: v,
 									})
 								}
-								className="w-full px-3 py-2 border border-border rounded-lg bg-background"
-							>
-								<option value="aac">AAC</option>
-								<option value="opus">Opus</option>
-								<option value="flac">FLAC</option>
-								<option value="copy">
-									Copy (no re-encode)
-								</option>
-							</select>
+								ariaLabel="Audio Codec"
+							/>
 							<p className="text-xs text-muted-foreground mt-1">
 								AAC is widely compatible. Opus has best
 								quality/size ratio. FLAC is lossless. Copy keeps
@@ -1620,22 +1655,17 @@ function ProfileModal({
 							<label className="block text-sm font-medium mb-2">
 								Resolution
 							</label>
-							<select
+							<SelectDropdown
 								value={formData.resolution}
-								onChange={(e) =>
+								options={options.resolutions}
+								onChange={(v) =>
 									setFormData({
 										...formData,
-										resolution: e.target.value,
+										resolution: v,
 									})
 								}
-								className="w-full px-3 py-2 border border-border rounded-lg bg-background"
-							>
-								<option value="original">Original</option>
-								<option value="2160p">4K (2160p)</option>
-								<option value="1080p">1080p</option>
-								<option value="720p">720p</option>
-								<option value="480p">480p</option>
-							</select>
+								ariaLabel="Resolution"
+							/>
 							<p className="text-xs text-muted-foreground mt-1">
 								Downscale video to reduce file size. Original
 								keeps source resolution.
@@ -1677,11 +1707,13 @@ function ProfileModal({
 
 // Rule Modal - Simplified
 function RuleModal({
+	options,
 	onClose,
 	rule,
 	profiles,
 	onSuccess,
 }: {
+	options: TranscodingOptions;
 	onClose: () => void;
 	rule: TranscodingRule | null;
 	profiles: TranscodingProfile[];
@@ -1691,10 +1723,10 @@ function RuleModal({
 		name: rule?.name || "",
 		enabled: rule?.enabled ?? true,
 		priority: rule?.priority || 0,
-		triggerType: rule?.triggerType || "on_download",
+		triggerType: rule?.triggerType || options.rule_defaults.trigger_type,
 		profileId: rule?.profileId || "",
-		outputAction: rule?.outputAction || "replace",
-		mediaTypes: rule?.mediaTypes || ["movie", "show", "anime"],
+		outputAction: rule?.outputAction || options.rule_defaults.output_action,
+		mediaTypes: rule?.mediaTypes || options.rule_defaults.media_types,
 	});
 
 	const createRuleMutation = useMutation({
@@ -1720,6 +1752,8 @@ function RuleModal({
 
 	const handleSubmit = (e: React.FormEvent) => {
 		e.preventDefault();
+		// The profile field is required. The dropdown has no native required check.
+		if (!formData.profileId) return;
 		createRuleMutation.mutate(formData);
 	};
 
@@ -1761,20 +1795,17 @@ function RuleModal({
 							<label className="block text-sm font-medium mb-2">
 								Trigger
 							</label>
-							<select
+							<SelectDropdown
 								value={formData.triggerType}
-								onChange={(e) =>
+								options={options.trigger_types}
+								onChange={(v) =>
 									setFormData({
 										...formData,
-										triggerType: e.target.value,
+										triggerType: v,
 									})
 								}
-								className="w-full px-3 py-2 border border-border rounded-lg bg-background"
-							>
-								<option value="on_download">On Download</option>
-								<option value="on_import">On Import</option>
-								<option value="scheduled">Scheduled</option>
-							</select>
+								ariaLabel="Trigger"
+							/>
 						</div>
 
 						<div>
@@ -1799,43 +1830,40 @@ function RuleModal({
 						<label className="block text-sm font-medium mb-2">
 							Profile <span className="text-destructive">*</span>
 						</label>
-						<select
+						<SelectDropdown<number | string>
 							value={formData.profileId}
-							onChange={(e) =>
+							options={[
+								{ value: "", label: "Select a profile" },
+								...profiles.map((profile) => ({
+									value: profile.id,
+									label: profile.name,
+								})),
+							]}
+							onChange={(v) =>
 								setFormData({
 									...formData,
-									profileId: Number(e.target.value),
+									profileId: v === "" ? "" : Number(v),
 								})
 							}
-							className="w-full px-3 py-2 border border-border rounded-lg bg-background"
-							required
-						>
-							<option value="">Select a profile</option>
-							{profiles.map((profile) => (
-								<option key={profile.id} value={profile.id}>
-									{profile.name}
-								</option>
-							))}
-						</select>
+							ariaLabel="Profile"
+						/>
 					</div>
 
 					<div>
 						<label className="block text-sm font-medium mb-2">
 							Output Action
 						</label>
-						<select
+						<SelectDropdown
 							value={formData.outputAction}
-							onChange={(e) =>
+							options={options.output_actions}
+							onChange={(v) =>
 								setFormData({
 									...formData,
-									outputAction: e.target.value,
+									outputAction: v,
 								})
 							}
-							className="w-full px-3 py-2 border border-border rounded-lg bg-background"
-						>
-							<option value="replace">Replace original</option>
-							<option value="new_file">Create new file</option>
-						</select>
+							ariaLabel="Output Action"
+						/>
 					</div>
 
 					<div>
@@ -1843,7 +1871,7 @@ function RuleModal({
 							Media Types
 						</label>
 						<div className="flex flex-wrap gap-2">
-							{["movie", "show", "anime"].map((type) => (
+							{options.media_types.map((type) => (
 								<button
 									key={type}
 									type="button"

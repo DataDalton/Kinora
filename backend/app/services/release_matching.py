@@ -20,7 +20,7 @@ from typing import Callable, Iterable, List, Optional
 
 _stopWords = {"the", "a", "an", "of", "and", "&"}
 _yearPattern = re.compile(r"(?<!\d)(19\d{2}|20\d{2})(?!\d)")
-_episodePattern = re.compile(r"\bs(\d{1,2})[ ._-]?e(\d{1,3})(?:[ ._-]?e?(\d{1,3}))?\b", re.IGNORECASE)
+_episodePattern = re.compile(r"\bs(\d{1,2})[ ._-]?e(\d{1,4})(?:[ ._-]?e?(\d{1,4}))?\b", re.IGNORECASE)
 _seasonRangePattern = re.compile(
     r"\bs(?:eason)?[ ._-]?(\d{1,2})[ ._]*(?:-|to|~)[ ._]*s?(?:eason)?[ ._-]?(\d{1,2})\b", re.IGNORECASE
 )
@@ -51,11 +51,16 @@ class MatchTarget:
     # used to count the episodes a pack holds. None when not loaded.
     episodes: Optional[List[dict]] = None
     artist: Optional[str] = None
+    # The item as the mesh names it, such as movie:tmdb:603, for release confirmations.
+    mediaKey: Optional[str] = None
 
 
 def normalize(text: Optional[str]) -> str:
-    """Lowercase words separated by single spaces, with & read as and and apostrophes dropped."""
-    text = (text or "").lower().replace("&", " and ")
+    """
+    Lowercase words separated by single spaces, with & read as and and apostrophes dropped.
+    A comma between digits is a thousands separator, so "10,000" and "10000" read the same.
+    """
+    text = re.sub(r"(\d),(\d)", r"\1\2", (text or "").lower()).replace("&", " and ")
     text = re.sub(r"['’`]", "", text)
     return re.sub(r"[^a-z0-9]+", " ", text).strip()
 
@@ -83,6 +88,29 @@ def titleMatches(releaseTitle: str, title: str) -> bool:
 
 def anyTitleMatches(releaseTitle: str, titles: Iterable[str]) -> bool:
     return any(titleMatches(releaseTitle, title) for title in titles if title)
+
+
+def namesOtherTitle(fileName: str, target: Optional[MatchTarget]) -> bool:
+    """
+    True when a file name clearly names a different movie or series than the target. The
+    name needs at least two significant words before a year, or before an SxxEyy marker for
+    a series, and none of those words may belong to any title the item is known by. A name
+    without such a marker, such as a bare episode number or a scene abbreviation, never counts.
+    """
+    if target is None or not target.titles or target.kind not in ("movie", "show", "anime"):
+        return False
+    stem = re.sub(r"\.[A-Za-z0-9]{2,4}$", "", re.split(r"[\\/]", fileName or "")[-1])
+    markers = [_yearPattern.search(stem)]
+    if target.kind in ("show", "anime"):
+        markers.append(_episodePattern.search(stem))
+    starts = [m.start() for m in markers if m]
+    if not starts:
+        return False
+    words = significantWords(stem[: min(starts)])
+    if len(words) < 2 or anyTitleMatches(stem, target.titles):
+        return False
+    targetWords = {word for title in target.titles for word in significantWords(title)}
+    return not set(words) & targetWords
 
 
 def _yearsIn(releaseTitle: str) -> List[int]:

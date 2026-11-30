@@ -1,11 +1,41 @@
 from celery import Celery
 import asyncio
+import secrets
+from typing import Any, Optional
 
 from app.core.config import settings
+from app.tasks.jobs import beatSchedule
 
 # Queue carrying media encodes, consumed by a dedicated worker so long encodes cannot
 # occupy the pool that the periodic monitors and the scheduler run on.
 TRANSCODE_QUEUE = "transcode"
+
+# Time limits of the mesh passes, in seconds. A pass lock lives as long as the hard limit, so
+# a pass still running always holds its lock, and a worker killed mid pass frees it by then.
+MESH_TASK_TIME_LIMIT = 10 * 60
+MESH_TASK_SOFT_TIME_LIMIT = 9 * 60
+
+# Deletes a lock only while it still holds the token of the pass that took it.
+_RELEASE_LOCK_SCRIPT = """
+if redis.call('get', KEYS[1]) == ARGV[1] then
+    return redis.call('del', KEYS[1])
+end
+return 0
+"""
+
+
+async def acquirePassLock(cache: Any, key: str, seconds: int = MESH_TASK_TIME_LIMIT) -> Optional[str]:
+    """Take a pass lock with a random token. Returns the token, or None when another pass holds the lock."""
+    token = secrets.token_hex(16)
+    if await cache.set(key, token, nx=True, ex=seconds):
+        return token
+    return None
+
+
+async def releasePassLock(cache: Any, key: str, token: str) -> bool:
+    """Delete a pass lock only when it still holds this pass's token, so a lock a later pass took stays."""
+    return bool(await cache.eval(_RELEASE_LOCK_SCRIPT, 1, key, token))
+
 
 # Persistent event loop for Celery tasks - avoids creating/destroying loops
 _celeryLoop: asyncio.AbstractEventLoop | None = None
@@ -43,6 +73,10 @@ celery_app = Celery(
         "app.tasks.yts_sync",
         "app.tasks.jellyfin",
         "app.tasks.push_delivery",
+        "app.tasks.mesh_verify",
+        "app.tasks.mesh_peers",
+        "app.tasks.mesh_partitions",
+        "app.tasks.proactive_indexing",
     ],
 )
 
@@ -74,42 +108,26 @@ celery_app.conf.update(
         "app.tasks.transcoding.transcode_media_task": {
             "time_limit": 12 * 60 * 60,  # 12 hours for transcoding tasks
             "soft_time_limit": 11 * 60 * 60,  # 11 hours soft limit
-        }
+        },
+        "app.tasks.mesh_verify.verify_malware_reports": {
+            "time_limit": MESH_TASK_TIME_LIMIT,
+            "soft_time_limit": MESH_TASK_SOFT_TIME_LIMIT,
+        },
+        "app.tasks.mesh_peers.run_mesh_peers": {
+            "time_limit": MESH_TASK_TIME_LIMIT,
+            "soft_time_limit": MESH_TASK_SOFT_TIME_LIMIT,
+        },
+        "app.tasks.mesh_partitions.keep_mesh_partitions": {
+            "time_limit": MESH_TASK_TIME_LIMIT,
+            "soft_time_limit": MESH_TASK_SOFT_TIME_LIMIT,
+        },
     },
 )
 
 
-# Celery Beat schedule. Every long-interval task (searches, RSS, prefetch, catalog
-# sync, daily refresh) is driven by the dispatcher, which re-reads app_settings on
-# every tick and fires anything whose window was missed while the stack was down.
-# Only the short-cycle monitors stay as plain beat entries, their next regular run
-# doubles as the catch-up.
-celery_app.conf.beat_schedule = {
-    "interval-dispatcher": {
-        "task": "app.tasks.dispatcher.dispatch_interval_tasks",
-        "schedule": 60.0,  # Every 60 seconds, fires whichever scheduled tasks are due
-    },
-    "download-monitor-every-minute": {
-        "task": "app.tasks.download_monitor.check_downloads",
-        "schedule": 60.0,  # Every 60 seconds
-    },
-    "validation-monitor": {
-        "task": "app.tasks.validation_monitor.check_validating_torrents",
-        "schedule": 300.0,  # Every 5 minutes - fallback for edge cases (server restarts)
-    },
-    "folder-health-check": {
-        "task": "app.tasks.folder_health.check_folder_health",
-        "schedule": 300.0,  # Every 5 minutes - check folder accessibility
-    },
-    "folder-disk-space-update": {
-        "task": "app.tasks.folder_health.update_disk_space",
-        "schedule": 60.0,  # Every 60 seconds - update cached disk space
-    },
-    "seeding-rules-monitor": {
-        "task": "app.tasks.seeding_monitor.evaluate_seeding_rules",
-        "schedule": 60.0,  # Every 60 seconds - smart seeding and reliability rules
-    },
-}
+# Celery Beat schedule, built from the job registry. Beat fires the dispatcher, which runs
+# every long-interval job, and the short-cycle monitors directly.
+celery_app.conf.beat_schedule = beatSchedule()
 
 
 @celery_app.task

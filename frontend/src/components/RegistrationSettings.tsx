@@ -6,28 +6,20 @@ import { Loader2, UserPlus, Info } from "lucide-react";
 import { api } from "@/lib/api";
 
 const settingKey = "allow_user_registration";
-const settingQueryKey = ["settings", settingKey];
+const statusQueryKey = ["auth", "registration-status"];
 
 export default function RegistrationSettings() {
 	const queryClient = useQueryClient();
 	const [error, setError] = useState<string | null>(null);
 	const [saved, setSaved] = useState(false);
 
+	// The backend resolves the stored setting to a boolean, the same value the register endpoint checks.
 	const { data: registrationEnabled = true, isPending: loading } =
 		useQuery<boolean>({
-			queryKey: settingQueryKey,
+			queryKey: statusQueryKey,
 			queryFn: async () => {
-				try {
-					const response = await api.get(`/settings/${settingKey}`);
-					// The backend reads any value other than the string "false"
-					// as enabled, so mirror that comparison here.
-					return response.data?.value !== "false";
-				} catch (err: any) {
-					// A missing row predates the seed migration. The auth endpoints
-					// also read that as registration being open.
-					if (err.response?.status === 404) return true;
-					throw new Error("Failed to load the registration setting");
-				}
+				const response = await api.get("/auth/registration-status");
+				return response.data.enabled;
 			},
 			retry: false,
 		});
@@ -42,7 +34,7 @@ export default function RegistrationSettings() {
 			setError(null);
 			setSaved(true);
 			setTimeout(() => setSaved(false), 3000);
-			queryClient.invalidateQueries({ queryKey: settingQueryKey });
+			queryClient.invalidateQueries({ queryKey: statusQueryKey });
 		},
 		onError: (err: any) => {
 			setSaved(false);

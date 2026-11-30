@@ -18,6 +18,7 @@ import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import TwoFactorSettings from "@/components/TwoFactorSettings";
 import HolographicGrid from "@/components/HolographicGrid";
+import { useAccountRules } from "@/hooks/useAccountRules";
 
 type RegistrationStep = "credentials" | "setup" | "2fa";
 
@@ -31,6 +32,7 @@ export default function RegisterPage() {
 	const [error, setError] = useState("");
 	const [loading, setLoading] = useState(false);
 	const [checking, setChecking] = useState(true);
+	const accountRules = useAccountRules();
 
 	// Inline first-run setup (shown after the security step for the first admin only).
 	const [needsSetup, setNeedsSetup] = useState(false);
@@ -88,9 +90,24 @@ export default function RegisterPage() {
 			return;
 		}
 
-		if (password.length < 8) {
-			setError("Password must be at least 8 characters long");
-			return;
+		if (accountRules) {
+			const { usernameMinLength, usernameMaxLength, passwordMinLength } =
+				accountRules;
+			if (
+				username.length < usernameMinLength ||
+				username.length > usernameMaxLength
+			) {
+				setError(
+					`Username must be ${usernameMinLength} to ${usernameMaxLength} characters long`,
+				);
+				return;
+			}
+			if (password.length < passwordMinLength) {
+				setError(
+					`Password must be at least ${passwordMinLength} characters long`,
+				);
+				return;
+			}
 		}
 
 		setLoading(true);
@@ -299,6 +316,9 @@ export default function RegisterPage() {
 												"focus:outline-none focus:border-primary focus:ring-4 focus:ring-ring/20",
 												"transition-all duration-200",
 											)}
+											maxLength={
+												accountRules?.usernameMaxLength
+											}
 											placeholder="Choose a username"
 										/>
 									</div>
@@ -326,7 +346,14 @@ export default function RegisterPage() {
 												"focus:outline-none focus:border-primary focus:ring-4 focus:ring-ring/20",
 												"transition-all duration-200",
 											)}
-											placeholder="At least 8 characters"
+											maxLength={
+												accountRules?.passwordMaxLength
+											}
+											placeholder={
+												accountRules
+													? `At least ${accountRules.passwordMinLength} characters`
+													: "Choose a password"
+											}
 										/>
 									</div>
 

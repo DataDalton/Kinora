@@ -12,10 +12,25 @@ from app.schemas.permission import (
     PermissionGroupUpdate,
     PermissionGroupSimple,
 )
-from app.core.permissions import userHasPermission
+from app.core.permissions import PERMISSIONS, impliedPermissions, unknownPermissions, userHasPermission
 from app.core.auth_cache import bumpAuthVersion
 
 router = APIRouter()
+
+
+class PermissionDefinition(Permission):
+    """A permission with every permission it grants through the hierarchy."""
+
+    implies: List[str] = []
+
+
+def rejectUnknownPermissions(names: List[str]) -> None:
+    """Raise 400 when a name is missing from the permission definitions."""
+    invalidNames = unknownPermissions(names)
+    if invalidNames:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid permission names: {', '.join(invalidNames)}"
+        )
 
 
 async def require_user_manage_permission(
@@ -33,25 +48,20 @@ async def require_user_manage_permission(
     return current_user
 
 
-@router.get("/", response_model=List[Permission])
-async def list_permissions(conn: asyncpg.Connection = Depends(get_db), current_user: User = Depends(get_current_user)):
+@router.get("/", response_model=List[PermissionDefinition])
+async def list_permissions(current_user: User = Depends(get_current_user)):
     """
-    List all available permissions in the system (authenticated)
+    List every permission sorted by category and name, each with the permissions it implies (authenticated)
     """
-    rows = await conn.fetch("""
-        SELECT name, display_name, description, category
-        FROM permissions
-        ORDER BY category, name
-        """)
-
     return [
-        Permission(
-            name=row["name"],
-            display_name=row["display_name"],
-            description=row["description"],
-            category=row["category"],
+        PermissionDefinition(
+            name=name,
+            displayName=definition["displayName"],
+            description=definition["description"],
+            category=definition["category"],
+            implies=impliedPermissions(name),
         )
-        for row in rows
+        for name, definition in sorted(PERMISSIONS.items(), key=lambda item: (item[1]["category"], item[0]))
     ]
 
 
@@ -118,18 +128,7 @@ async def create_permission_group(
             status_code=status.HTTP_400_BAD_REQUEST, detail="A permission group with this name already exists"
         )
 
-    # Validate permission names exist
-    if group_data.permissionNames:
-        validPermissions = await conn.fetch(
-            "SELECT name FROM permissions WHERE name = ANY($1)", group_data.permissionNames
-        )
-        validNames = {p["name"] for p in validPermissions}
-        invalidNames = set(group_data.permissionNames) - validNames
-
-        if invalidNames:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid permission names: {', '.join(invalidNames)}"
-            )
+    rejectUnknownPermissions(group_data.permissionNames)
 
     # Create the group
     groupRow = await conn.fetchrow(
@@ -244,20 +243,8 @@ async def update_permission_group(
                 status_code=status.HTTP_403_FORBIDDEN, detail="Cannot modify core attributes of system groups"
             )
 
-    # Validate permission names if provided
     if group_data.permissionNames is not None:
-        if group_data.permissionNames:
-            validPermissions = await conn.fetch(
-                "SELECT name FROM permissions WHERE name = ANY($1)", group_data.permissionNames
-            )
-            validNames = {p["name"] for p in validPermissions}
-            invalidNames = set(group_data.permissionNames) - validNames
-
-            if invalidNames:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=f"Invalid permission names: {', '.join(invalidNames)}",
-                )
+        rejectUnknownPermissions(group_data.permissionNames)
 
     # Build update query for non-system groups
     updateFields = []

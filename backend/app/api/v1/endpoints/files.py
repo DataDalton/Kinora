@@ -18,33 +18,15 @@ from app.schemas.files import (
 from app.api.v1.endpoints.auth import get_current_user, require_media_permission
 from app.schemas.user import User
 from app.services import media_files
+from app.services import media_types
 from app.services import music_quality
 from app.services import rename_plan
 from app.services import jellyfin
-from app.services.quality_definitions import QualityHierarchy
+from app.services import release_vocab
 from app.schemas.bulk import RenameApplyRequest, RenameApplyResult, RenamePreviewResponse
-from app.api.v1.endpoints.bulk import applyRenameEntries, previewResponse
+from app.api.v1.endpoints.bulk import applyRenameEntries, previewResponse, validateMediaType
 
 router = APIRouter()
-
-VALID_MEDIA_TYPES = ["movie", "show", "anime", "album", "artist"]
-TABLE_MAP = {
-    "movie": "movies",
-    "show": "shows",
-    "anime": "anime",
-    "album": "albums",
-    "artist": "artists",
-}
-
-
-def validate_media_type(media_type: str) -> str:
-    """Validate and return the table name for a media type"""
-    if media_type not in VALID_MEDIA_TYPES:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Invalid media type. Must be one of: {', '.join(VALID_MEDIA_TYPES)}",
-        )
-    return TABLE_MAP[media_type]
 
 
 def _list_media_paths(file_path: str, media_type: str) -> list[str]:
@@ -56,7 +38,7 @@ def _list_media_paths(file_path: str, media_type: str) -> list[str]:
     from app.services.metadata_extractor import MetadataExtractor
 
     extractor = MetadataExtractor()
-    is_audio = media_type in ("album", "artist")
+    is_audio = media_types.scopeOf(media_type) == "music"
 
     candidate_paths: list[str] = []
     base_dir = None
@@ -85,10 +67,11 @@ async def _compute_quality_cutoff(conn, media_type: str, media_id: int) -> Optio
     highest resolution the profile allows. Returns None when no profile or no cutoff
     applies (so the badge is hidden rather than misleading).
     """
-    if media_type not in ("movie", "show", "anime", "album"):
+    mediaType = media_types.BY_KEY.get(media_type)
+    if mediaType is None or mediaType.downloadAs != mediaType.key:
         return None
 
-    table = TABLE_MAP[media_type]
+    table = mediaType.table
     item = await conn.fetchrow(
         f"SELECT media_profile_id, quality_detected, upgrade_allowed FROM {table} WHERE id = $1",
         media_id,
@@ -119,15 +102,10 @@ async def _compute_quality_cutoff(conn, media_type: str, media_id: int) -> Optio
             upgrade_allowed=bool(effective_upgrade),
         )
 
-    resolution_column = {
-        "movie": "movie_resolutions",
-        "show": "show_resolutions",
-        "anime": "anime_resolutions",
-    }[media_type]
-    allowed = profile[resolution_column] or []
+    allowed = profile[media_types.profileColumn(media_type, "resolutions")] or []
     if not allowed:
         return None
-    scores = QualityHierarchy.RESOLUTION_SCORES
+    scores = release_vocab.RESOLUTION_SCORES
     top = max(allowed, key=lambda resolution: scores.get(resolution, 0))
     meets = scores.get(current, 0) >= scores.get(top, 0) if current else False
     return QualityCutoff(
@@ -148,9 +126,9 @@ async def get_media_files(
     """
     Get files associated with a media item
     """
-    table_name = validate_media_type(media_type)
+    table_name = validateMediaType(media_type)
 
-    title_column = "title" if media_type != "artist" else "name"
+    title_column = media_types.BY_KEY[media_type].titleColumn
     # root_folder is display-only. Resolve its path from the item's root_folder_id,
     # since the root_folder_path column was replaced by root_folder_id.
     row = await conn.fetchrow(
@@ -177,7 +155,7 @@ async def get_media_files(
     root_folder = row.get("root_folder_path")
 
     if file_path and os.path.exists(file_path):
-        is_audio = media_type in ("album", "artist")
+        is_audio = media_types.scopeOf(media_type) == "music"
         # Listing the folder touches disk, so run it off the event loop.
         paths = await run_in_threadpool(_list_media_paths, file_path, media_type)
         # Read persisted metadata, probing (once) only files without a stored row.
@@ -202,9 +180,9 @@ async def get_media_files(
         total_size = sum(f.file_size or 0 for f in files)
 
     # Mode of the most recent completed download for this item (drives the Manual badge).
-    grab_mode = await conn.fetchval(
+    download_mode = await conn.fetchval(
         """
-        SELECT grab_mode FROM download_history
+        SELECT download_mode FROM download_history
         WHERE media_type = $1 AND media_id = $2 AND status = 'completed'
         ORDER BY completed_at DESC NULLS LAST LIMIT 1
         """,
@@ -221,7 +199,7 @@ async def get_media_files(
         root_folder=root_folder,
         files=files,
         total_size=total_size,
-        grab_mode=grab_mode,
+        download_mode=download_mode,
         quality_cutoff=quality_cutoff,
     )
 
@@ -237,7 +215,7 @@ async def rename_file_preview(
     """
     Show where a manual rename puts the file, using the same target as the rename itself. Changes nothing.
     """
-    table_name = validate_media_type(media_type)
+    table_name = validateMediaType(media_type)
 
     row = await conn.fetchrow(
         f"SELECT * FROM {table_name} WHERE id = $1",
@@ -276,7 +254,7 @@ async def rename_file(
     """
     Rename a file associated with a media item
     """
-    table_name = validate_media_type(media_type)
+    table_name = validateMediaType(media_type)
 
     row = await conn.fetchrow(
         f"SELECT id, file_path FROM {table_name} WHERE id = $1",
@@ -338,7 +316,7 @@ async def rename_file(
 
 async def _fetch_item_with_file(conn, media_type: str, media_id: int):
     """Load an item row, raising 404 when it is missing and 400 when it has no file on disk."""
-    table_name = validate_media_type(media_type)
+    table_name = validateMediaType(media_type)
 
     row = await conn.fetchrow(
         f"SELECT * FROM {table_name} WHERE id = $1",
@@ -407,7 +385,7 @@ async def manual_import(
     """
     Manually assign a file to a media item
     """
-    table_name = validate_media_type(media_type)
+    table_name = validateMediaType(media_type)
 
     row = await conn.fetchrow(
         f"SELECT id FROM {table_name} WHERE id = $1",
@@ -462,7 +440,7 @@ async def rescan_files(
     """
     Rescan file system for changes to media item files
     """
-    table_name = validate_media_type(media_type)
+    table_name = validateMediaType(media_type)
 
     row = await conn.fetchrow(
         f"SELECT id, file_path FROM {table_name} WHERE id = $1",
@@ -508,7 +486,7 @@ async def delete_media(
     """
     Delete a media item from library, optionally deleting files from disk
     """
-    table_name = validate_media_type(media_type)
+    table_name = validateMediaType(media_type)
 
     row = await conn.fetchrow(
         f"SELECT id, file_path FROM {table_name} WHERE id = $1",
@@ -568,7 +546,7 @@ async def delete_version(
     versions. Only a file tracked for this item may be removed. When the deleted file
     was the item's primary file, the item is repointed at the largest remaining version.
     """
-    table_name = validate_media_type(media_type)
+    table_name = validateMediaType(media_type)
 
     tracked = await conn.fetchrow(
         "SELECT id FROM media_files WHERE media_type = $1 AND media_id = $2 AND file_path = $3",

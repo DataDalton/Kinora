@@ -1,28 +1,20 @@
 "use client";
 import NamingPreview from "../shared/NamingPreview";
+import AutoSizeTextarea from "../shared/AutoSizeTextarea";
+import SizeLimitFields from "../shared/SizeLimitFields";
 
 import { useState } from "react";
 import { useModalDismiss } from "@/hooks/useModalDismiss";
 import { Check, X } from "lucide-react";
-import ISO6391 from "iso-639-1";
 import { MediaProfileFormData, AnimeTab } from "../types";
-import { QualityCheckboxList } from "../shared";
 import {
-	RESOLUTIONS,
-	VIDEO_CODECS,
-	SOURCES,
-	AUDIO_CODECS,
-	AUDIO_CHANNELS,
-	HDR_FORMATS,
-	ANIME_PRESETS,
-} from "../constants";
+	type NamingPreset,
+	choicesFor,
+	useProfileOptions,
+} from "../profileOptions";
+import { QualityCheckboxList } from "../shared";
+import { LANGUAGES } from "../constants";
 import { useIndexerOptions } from "../useIndexerOptions";
-
-const LANGUAGES = ISO6391.getAllCodes().map((code) => ({
-	code,
-	name: ISO6391.getName(code),
-	nativeName: ISO6391.getNativeName(code),
-}));
 
 const SUBTITLE_OPTIONS: {
 	allowHardsub: boolean;
@@ -43,34 +35,6 @@ const SUBTITLE_OPTIONS: {
 		description:
 			"Also accept subtitles burned into the picture. They cannot be turned off. Common in .mp4 web rips.",
 		example: "[Group] Frieren - 01 [Hardsub] (1080p).mp4",
-	},
-];
-
-const AUDIO_OPTIONS: {
-	value: MediaProfileFormData["anime_audio_preference"];
-	label: string;
-	description: string;
-	example: string;
-}[] = [
-	{
-		value: "any",
-		label: "No preference",
-		description: "Single and dual audio releases rank the same.",
-		example: "Japanese audio, or Japanese and English",
-	},
-	{
-		value: "prefer_dual",
-		label: "Prefer dual audio",
-		description:
-			"Dual audio releases rank higher. Single audio is still downloaded when nothing else matches.",
-		example: "Picks [Dual Audio] over Japanese only",
-	},
-	{
-		value: "dual_only",
-		label: "Dual audio only",
-		description:
-			"Only dual audio releases are downloaded. Fewer releases match.",
-		example: "Skips Japanese only releases",
 	},
 ];
 
@@ -124,99 +88,6 @@ function OptionCard({
 	);
 }
 
-const ANIME_TOKENS = [
-	{
-		token: "{Anime Title}",
-		description: "Anime title",
-		example: "Attack on Titan",
-	},
-	{
-		token: "{Anime CleanTitle}",
-		description: "Clean title without special chars",
-		example: "Attack on Titan",
-	},
-	{
-		token: "{Movie CleanTitle}",
-		description: "Movie clean title (for films)",
-		example: "Your Name",
-	},
-	{ token: "{Release Year}", description: "Release year", example: "2013" },
-	{ token: "{TmdbId}", description: "TMDB database ID", example: "1429" },
-	{
-		token: "{AnilistId}",
-		description: "AniList database ID",
-		example: "16498",
-	},
-	{
-		token: "{MalId}",
-		description: "MyAnimeList database ID",
-		example: "16498",
-	},
-	{ token: "{Season}", description: "Season number", example: "01" },
-	{ token: "{Episode}", description: "Episode number", example: "25" },
-	{
-		token: "{Absolute Episode}",
-		description: "Absolute episode number",
-		example: "87",
-	},
-	{ token: "{Episode Title}", description: "Episode title", example: "Wall" },
-	{
-		token: "{Edition Tags}",
-		description: "Edition info",
-		example: "Uncensored",
-	},
-	{
-		token: "{Quality Full}",
-		description: "Full quality string",
-		example: "Bluray-1080p",
-	},
-	{
-		token: "{Quality Resolution}",
-		description: "Resolution",
-		example: "1080p",
-	},
-	{
-		token: "{MediaInfo VideoCodec}",
-		description: "Video codec",
-		example: "x265",
-	},
-	{
-		token: "{MediaInfo VideoBitDepth}",
-		description: "Bit depth",
-		example: "10",
-	},
-	{
-		token: "{MediaInfo VideoDynamicRangeType}",
-		description: "HDR type",
-		example: "HDR10",
-	},
-	{
-		token: "{MediaInfo AudioCodec}",
-		description: "Audio codec",
-		example: "FLAC",
-	},
-	{
-		token: "{MediaInfo AudioChannels}",
-		description: "Audio channels",
-		example: "2.0",
-	},
-	{
-		token: "{MediaInfo AudioLanguages}",
-		description: "Audio languages",
-		example: "JA",
-	},
-	{
-		token: "{MediaInfo SubtitleLanguages}",
-		description: "Subtitle languages",
-		example: "EN",
-	},
-	{
-		token: "{Release Group}",
-		description: "Release group name",
-		example: "SubsPlease",
-	},
-];
-
 interface AnimeGroupProps {
 	formData: MediaProfileFormData;
 	setFormData: (data: MediaProfileFormData) => void;
@@ -228,6 +99,7 @@ export default function AnimeGroup({
 	setFormData,
 	activeTab,
 }: AnimeGroupProps) {
+	const { options } = useProfileOptions();
 	const animeIndexerOptions = useIndexerOptions("anime");
 	const [animeAudioLanguageSearch, setAnimeAudioLanguageSearch] =
 		useState("");
@@ -255,29 +127,12 @@ export default function AnimeGroup({
 		}
 	};
 
-	const applyPreset = (preset: (typeof ANIME_PRESETS)[0]) => {
+	const applyPreset = (preset: NamingPreset) => {
 		setFormData({
 			...formData,
 			anime_folder_format: preset.folder,
 			anime_naming_format: preset.file,
 		});
-	};
-
-	const formatSize = (mb: number): string => {
-		if (mb === 0) return "0 MB";
-		if (mb >= 1024) {
-			return `${(mb / 1024).toFixed(1)} GB`;
-		}
-		return `${mb} MB`;
-	};
-
-	const parseSizeInput = (value: string): number => {
-		const match = value.match(/^(\d+(?:\.\d+)?)\s*(GB|MB)?$/i);
-		if (!match) return 0;
-		const num = parseFloat(match[1]);
-		const unit = match[2]?.toUpperCase();
-		if (unit === "GB") return Math.round(num * 1024);
-		return Math.round(num);
 	};
 
 	return (
@@ -371,7 +226,7 @@ export default function AnimeGroup({
 					{/* Resolutions */}
 					<div>
 						<QualityCheckboxList
-							items={RESOLUTIONS}
+							items={options.resolutions}
 							selected={formData.anime_resolutions}
 							onChange={(items) =>
 								setFormData({
@@ -387,7 +242,7 @@ export default function AnimeGroup({
 					{/* Video Codecs */}
 					<div>
 						<QualityCheckboxList
-							items={VIDEO_CODECS}
+							items={options.codecs}
 							selected={formData.anime_codecs}
 							onChange={(items) =>
 								setFormData({
@@ -403,7 +258,7 @@ export default function AnimeGroup({
 					{/* Sources */}
 					<div>
 						<QualityCheckboxList
-							items={SOURCES}
+							items={options.sources}
 							selected={formData.anime_sources}
 							onChange={(items) =>
 								setFormData({
@@ -419,7 +274,7 @@ export default function AnimeGroup({
 					{/* Audio Codecs */}
 					<div>
 						<QualityCheckboxList
-							items={AUDIO_CODECS}
+							items={options.audio_codecs}
 							selected={formData.anime_audio_codecs}
 							onChange={(items) =>
 								setFormData({
@@ -435,7 +290,7 @@ export default function AnimeGroup({
 					{/* Audio Channels */}
 					<div>
 						<QualityCheckboxList
-							items={AUDIO_CHANNELS}
+							items={options.audio_channels}
 							selected={formData.anime_audio_channels}
 							onChange={(items) =>
 								setFormData({
@@ -451,7 +306,7 @@ export default function AnimeGroup({
 					{/* HDR Formats */}
 					<div>
 						<QualityCheckboxList
-							items={HDR_FORMATS}
+							items={options.hdr_formats}
 							selected={formData.anime_hdr_formats}
 							onChange={(items) =>
 								setFormData({
@@ -480,108 +335,18 @@ export default function AnimeGroup({
 						</p>
 					</div>
 
-					{/* Size Limits */}
-					<div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-						<div>
-							<label className="block text-sm font-semibold mb-2">
-								Min Size:{" "}
-								{formatSize(formData.anime_min_size || 0)}
-							</label>
-							<input
-								type="range"
-								min="0"
-								max="102400"
-								step="100"
-								value={formData.anime_min_size || 0}
-								onChange={(e) => {
-									const newMin = parseInt(e.target.value);
-									setFormData({
-										...formData,
-										anime_min_size: newMin,
-										anime_max_size:
-											formData.anime_max_size &&
-											formData.anime_max_size < newMin
-												? newMin
-												: formData.anime_max_size,
-									});
-								}}
-								className="w-full h-2 bg-background rounded-lg appearance-none cursor-pointer accent-primary"
-							/>
-							<input
-								type="text"
-								value={formatSize(formData.anime_min_size || 0)}
-								onChange={(e) => {
-									const newMin = parseSizeInput(
-										e.target.value,
-									);
-									setFormData({
-										...formData,
-										anime_min_size: newMin,
-										anime_max_size:
-											formData.anime_max_size &&
-											formData.anime_max_size < newMin
-												? newMin
-												: formData.anime_max_size,
-									});
-								}}
-								className="mt-2 w-full px-3 py-1.5 text-sm border-input bg-background text-foreground border rounded"
-								placeholder="e.g., 500 MB or 2 GB"
-							/>
-							<p className="text-xs text-muted-foreground mt-1">
-								Minimum size per anime episode
-							</p>
-						</div>
-
-						<div>
-							<label className="block text-sm font-semibold mb-2">
-								Max Size:{" "}
-								{formatSize(formData.anime_max_size || 0)}
-							</label>
-							<input
-								type="range"
-								min={formData.anime_min_size || 0}
-								max="102400"
-								step="100"
-								value={
-									formData.anime_max_size ||
-									formData.anime_min_size ||
-									0
-								}
-								onChange={(e) => {
-									const newMax = parseInt(e.target.value);
-									setFormData({
-										...formData,
-										anime_max_size: Math.max(
-											newMax,
-											formData.anime_min_size || 0,
-										),
-									});
-								}}
-								className="w-full h-2 bg-background rounded-lg appearance-none cursor-pointer accent-primary"
-							/>
-							<input
-								type="text"
-								value={formatSize(formData.anime_max_size || 0)}
-								onChange={(e) => {
-									const newMax = parseSizeInput(
-										e.target.value,
-									);
-									setFormData({
-										...formData,
-										anime_max_size: Math.max(
-											newMax,
-											formData.anime_min_size || 0,
-										),
-									});
-								}}
-								className="mt-2 w-full px-3 py-1.5 text-sm border-input bg-background text-foreground border rounded"
-								placeholder="e.g., 5 GB or 5000 MB"
-							/>
-							<p className="text-xs text-muted-foreground mt-1">
-								Maximum size per anime episode
-							</p>
-						</div>
-					</div>
+					<SizeLimitFields
+						minSize={formData.anime_min_size}
+						maxSize={formData.anime_max_size}
+						onChange={(minSize, maxSize) =>
+							setFormData({
+								...formData,
+								anime_min_size: minSize,
+								anime_max_size: maxSize,
+							})
+						}
+						itemLabel="anime episode"
+					/>
 				</div>
 			)}
 
@@ -650,7 +415,7 @@ export default function AnimeGroup({
 								Open Builder
 							</button>
 						</div>
-						<textarea
+						<AutoSizeTextarea
 							value={formData.anime_naming_format}
 							onChange={(e) =>
 								setFormData({
@@ -699,18 +464,20 @@ export default function AnimeGroup({
 											Quick Presets
 										</h4>
 										<div className="flex flex-wrap gap-2">
-											{ANIME_PRESETS.map((preset) => (
-												<button
-													key={preset.name}
-													type="button"
-													onClick={() =>
-														applyPreset(preset)
-													}
-													className="px-3 py-1.5 text-xs bg-muted hover:bg-muted/80 rounded-lg cursor-pointer"
-												>
-													{preset.name}
-												</button>
-											))}
+											{options.naming_presets.anime.map(
+												(preset) => (
+													<button
+														key={preset.name}
+														type="button"
+														onClick={() =>
+															applyPreset(preset)
+														}
+														className="px-3 py-1.5 text-xs bg-muted hover:bg-muted/80 rounded-lg cursor-pointer"
+													>
+														{preset.name}
+													</button>
+												),
+											)}
 										</div>
 									</div>
 
@@ -719,7 +486,7 @@ export default function AnimeGroup({
 										<h4 className="font-semibold text-sm mb-2">
 											Current Format
 										</h4>
-										<textarea
+										<AutoSizeTextarea
 											value={
 												activeField === "folder"
 													? formData.anime_folder_format
@@ -751,26 +518,30 @@ export default function AnimeGroup({
 											Available Tokens
 										</h4>
 										<div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-											{ANIME_TOKENS.map((item) => (
-												<button
-													key={item.token}
-													type="button"
-													onClick={() =>
-														insertToken(item.token)
-													}
-													className="flex flex-col items-start p-3 bg-muted/50 hover:bg-muted rounded-lg border border-border cursor-pointer text-left"
-												>
-													<code className="text-xs font-mono text-primary">
-														{item.token}
-													</code>
-													<span className="text-xs text-muted-foreground mt-1">
-														{item.description}
-													</span>
-													<span className="text-xs text-muted-foreground/70 mt-0.5">
-														e.g., {item.example}
-													</span>
-												</button>
-											))}
+											{options.naming_tokens.anime.map(
+												(item) => (
+													<button
+														key={item.token}
+														type="button"
+														onClick={() =>
+															insertToken(
+																item.token,
+															)
+														}
+														className="flex flex-col items-start p-3 bg-muted/50 hover:bg-muted rounded-lg border border-border cursor-pointer text-left"
+													>
+														<code className="text-xs font-mono text-primary">
+															{item.token}
+														</code>
+														<span className="text-xs text-muted-foreground mt-1">
+															{item.description}
+														</span>
+														<span className="text-xs text-muted-foreground/70 mt-0.5">
+															e.g., {item.example}
+														</span>
+													</button>
+												),
+											)}
 										</div>
 									</div>
 								</div>
@@ -1108,25 +879,27 @@ export default function AnimeGroup({
 							language above and an English dub in one file.
 						</p>
 						<div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-							{AUDIO_OPTIONS.map((option) => (
-								<OptionCard
-									key={option.value}
-									label={option.label}
-									description={option.description}
-									example={option.example}
-									selected={
-										formData.anime_audio_preference ===
-										option.value
-									}
-									onSelect={() =>
-										setFormData({
-											...formData,
-											anime_audio_preference:
-												option.value,
-										})
-									}
-								/>
-							))}
+							{choicesFor(options, "anime_audio_preference").map(
+								(option) => (
+									<OptionCard
+										key={option.value}
+										label={option.label}
+										description={option.description}
+										example={option.example ?? ""}
+										selected={
+											formData.anime_audio_preference ===
+											option.value
+										}
+										onSelect={() =>
+											setFormData({
+												...formData,
+												anime_audio_preference:
+													option.value,
+											})
+										}
+									/>
+								),
+							)}
 						</div>
 					</div>
 

@@ -1,18 +1,11 @@
 "use client";
 
 import { ShieldCheck, ShieldQuestion } from "lucide-react";
-
-const CATEGORY_LABELS: Record<string, string> = {
-	kinora_list: "Kinora trusted list",
-	ext_verified: "ext.to verified",
-	nyaa_trusted: "Nyaa trusted",
-};
-
-const TEMPLATE_LABELS: Record<string, string> = {
-	trusted: "Trusted",
-	balanced: "Balanced",
-	open: "Open",
-};
+import {
+	categoryLabel,
+	templateLabel,
+	useTrustTemplates,
+} from "@/lib/trustTemplates";
 
 interface TrustBadgeProps {
 	trustCategory?: string | null;
@@ -25,12 +18,11 @@ export default function TrustBadge({
 	trustCategory,
 	safetyTemplate,
 }: TrustBadgeProps) {
+	const trust = useTrustTemplates();
 	if (!trustCategory && !safetyTemplate) return null;
-	const category = trustCategory
-		? CATEGORY_LABELS[trustCategory] || trustCategory
-		: "Unverified";
+	const category = categoryLabel(trust, trustCategory ?? null);
 	const template = safetyTemplate
-		? TEMPLATE_LABELS[safetyTemplate] || safetyTemplate
+		? templateLabel(trust, safetyTemplate)
 		: null;
 	const Icon = trustCategory ? ShieldCheck : ShieldQuestion;
 	return (

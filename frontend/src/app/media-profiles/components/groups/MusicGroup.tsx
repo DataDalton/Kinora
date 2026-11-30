@@ -1,48 +1,13 @@
 "use client";
 import NamingPreview from "../shared/NamingPreview";
+import AutoSizeTextarea from "../shared/AutoSizeTextarea";
 
 import { useState } from "react";
 import { useModalDismiss } from "@/hooks/useModalDismiss";
 import { X, Check } from "lucide-react";
 import { MediaProfileFormData, MusicTab } from "../types";
-import { MUSIC_PRESETS, MUSIC_QUALITY_GROUPS } from "../constants";
+import { useProfileOptions } from "../profileOptions";
 import { useIndexerOptions } from "../useIndexerOptions";
-
-const MUSIC_TOKENS = [
-	{ token: "{artist}", description: "Artist name", example: "Pink Floyd" },
-	{
-		token: "{album}",
-		description: "Album name",
-		example: "The Dark Side of the Moon",
-	},
-	{ token: "{year}", description: "Release year", example: "1973" },
-	{ token: "{track}", description: "Track number", example: "1" },
-	{
-		token: "{track:00}",
-		description: "Track number (2 digits)",
-		example: "01",
-	},
-	{ token: "{disc}", description: "Disc number", example: "1" },
-	{
-		token: "{disc:00}",
-		description: "Disc number (2 digits)",
-		example: "01",
-	},
-	{ token: "{title}", description: "Track title", example: "Speak to Me" },
-	{ token: "{genre}", description: "Genre", example: "Progressive Rock" },
-	{
-		token: "{albumartist}",
-		description: "Album artist",
-		example: "Pink Floyd",
-	},
-	{ token: "{bitrate}", description: "Audio bitrate", example: "320" },
-	{ token: "{format}", description: "Audio format", example: "FLAC" },
-	{
-		token: "{quality}",
-		description: "Quality descriptor",
-		example: "Lossless",
-	},
-];
 
 type FieldType = "artist" | "album" | "track" | "multiDisc";
 
@@ -59,6 +24,7 @@ export default function MusicGroup({
 }: MusicGroupProps) {
 	const musicIndexerOptions = useIndexerOptions("music");
 	const [showBuilder, setShowBuilder] = useState(false);
+	const { options } = useProfileOptions();
 	const [activeField, setActiveField] = useState<FieldType>("track");
 	const builderBackdropProps = useModalDismiss({
 		onClose: () => setShowBuilder(false),
@@ -199,62 +165,64 @@ export default function MusicGroup({
 					resolutions. FLAC bit depth and sample rate are confirmed
 					from the file after download.
 				</p>
-				{MUSIC_QUALITY_GROUPS.map((group) => (
-					<div key={group.label} className="mb-4">
+				{options.music_quality.groups.map((group) => (
+					<div key={group} className="mb-4">
 						<p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-2">
-							{group.label}
+							{group}
 						</p>
 						<div className="grid grid-cols-2 md:grid-cols-3 gap-3">
-							{group.tiers.map((tier) => {
-								const isSelected =
-									formData.music_quality_tiers.includes(
-										tier.value,
-									);
-								return (
-									<button
-										key={tier.value}
-										type="button"
-										onClick={() => {
-											if (isSelected) {
-												setFormData({
-													...formData,
-													music_quality_tiers:
-														formData.music_quality_tiers.filter(
-															(t) =>
-																t !==
-																tier.value,
-														),
-												});
-											} else {
-												setFormData({
-													...formData,
-													music_quality_tiers: [
-														...formData.music_quality_tiers,
-														tier.value,
-													],
-												});
-											}
-										}}
-										className={`relative flex flex-col items-center gap-1 p-4 rounded-xl border-2 cursor-pointer transition-all ${
-											isSelected
-												? "bg-primary/10 border-primary shadow-md"
-												: "bg-muted/30 border-border hover:border-muted-foreground/30 hover:bg-muted/50"
-										}`}
-									>
-										{isSelected && (
-											<span className="absolute top-2 left-2 w-5 h-5 rounded-full bg-primary text-primary-foreground flex items-center justify-center">
-												<Check className="w-3 h-3" />
+							{options.music_quality.tiers
+								.filter((tier) => tier.group === group)
+								.map((tier) => {
+									const isSelected =
+										formData.music_quality_tiers.includes(
+											tier.value,
+										);
+									return (
+										<button
+											key={tier.value}
+											type="button"
+											onClick={() => {
+												if (isSelected) {
+													setFormData({
+														...formData,
+														music_quality_tiers:
+															formData.music_quality_tiers.filter(
+																(t) =>
+																	t !==
+																	tier.value,
+															),
+													});
+												} else {
+													setFormData({
+														...formData,
+														music_quality_tiers: [
+															...formData.music_quality_tiers,
+															tier.value,
+														],
+													});
+												}
+											}}
+											className={`relative flex flex-col items-center gap-1 py-4 px-8 rounded-xl border-2 cursor-pointer transition-all ${
+												isSelected
+													? "bg-primary/10 border-primary shadow-md"
+													: "bg-muted/30 border-border hover:border-muted-foreground/30 hover:bg-muted/50"
+											}`}
+										>
+											{isSelected && (
+												<span className="absolute top-2 left-2 w-5 h-5 rounded-full bg-primary text-primary-foreground flex items-center justify-center">
+													<Check className="w-3 h-3" />
+												</span>
+											)}
+											<span className="font-semibold text-sm text-center">
+												{tier.label}
 											</span>
-										)}
-										<span className="font-semibold text-sm text-center">
-											{tier.label}
-										</span>
-										<span className="text-xs text-muted-foreground text-center">
-											{tier.description}
-										</span>
-									</button>
-								);
-							})}
+											<span className="text-xs text-muted-foreground text-center">
+												{tier.description}
+											</span>
+										</button>
+									);
+								})}
 						</div>
 					</div>
 				))}
@@ -395,8 +363,7 @@ export default function MusicGroup({
 				/>
 				<NamingPreview
 					mediaType="music"
-					folderFormat={formData.music_album_folder_format}
-					namingFormat={formData.music_track_naming_format}
+					folderFormat={formData.music_artist_folder_format}
 				/>
 			</div>
 
@@ -498,7 +465,7 @@ export default function MusicGroup({
 				<NamingPreview
 					mediaType="music"
 					folderFormat={formData.music_album_folder_format}
-					namingFormat={formData.music_track_naming_format}
+					namingFormat={formData.music_multi_disc_format}
 				/>
 			</div>
 
@@ -528,23 +495,23 @@ export default function MusicGroup({
 									Quick Presets
 								</h4>
 								<div className="flex flex-wrap gap-2">
-									{MUSIC_PRESETS[activeField].map(
-										(preset) => (
-											<button
-												key={preset.name}
-												type="button"
-												onClick={() =>
-													setFieldValue(
-														activeField,
-														preset.format,
-													)
-												}
-												className="px-3 py-1.5 text-xs bg-muted hover:bg-muted/80 rounded-lg cursor-pointer"
-											>
-												{preset.name}
-											</button>
-										),
-									)}
+									{options.naming_presets.music[
+										activeField
+									].map((preset) => (
+										<button
+											key={preset.name}
+											type="button"
+											onClick={() =>
+												setFieldValue(
+													activeField,
+													preset.format,
+												)
+											}
+											className="px-3 py-1.5 text-xs bg-muted hover:bg-muted/80 rounded-lg cursor-pointer"
+										>
+											{preset.name}
+										</button>
+									))}
 								</div>
 							</div>
 
@@ -552,7 +519,7 @@ export default function MusicGroup({
 								<h4 className="font-semibold text-sm mb-2">
 									Current Format
 								</h4>
-								<textarea
+								<AutoSizeTextarea
 									value={getFieldValue(activeField)}
 									onChange={(e) =>
 										setFieldValue(
@@ -570,7 +537,7 @@ export default function MusicGroup({
 									Available Tokens
 								</h4>
 								<div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-									{MUSIC_TOKENS.map((item) => (
+									{options.naming_tokens.music.map((item) => (
 										<button
 											key={item.token}
 											type="button"

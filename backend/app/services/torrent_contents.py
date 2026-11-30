@@ -13,70 +13,18 @@ from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 from typing import Any, Dict, Iterable, List, Optional
 
-VIDEO_EXTENSIONS = {".mkv", ".mp4", ".avi", ".m4v", ".mov", ".wmv", ".flv", ".webm", ".ts"}
-AUDIO_EXTENSIONS = {".flac", ".mp3", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".wma"}
-SUBTITLE_EXTENSIONS = {".srt", ".ass", ".ssa", ".sub", ".idx", ".sup", ".vtt"}
-IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"}
-MUSIC_COMPANION_EXTENSIONS = {".lrc", ".cue", ".log", ".pdf", ".m3u", ".m3u8", ".accurip"}
-
-# Executables, scripts and shortcuts. These are never imported and cannot be removed
-# from the never-import list in a profile.
-FIXED_NEVER_IMPORT = [
-    ".exe",
-    ".bat",
-    ".cmd",
-    ".sh",
-    ".msi",
-    ".dll",
-    ".scr",
-    ".com",
-    ".ps1",
-    ".vbs",
-    ".vbe",
-    ".js",
-    ".jse",
-    ".wsf",
-    ".jar",
-    ".pif",
-    ".hta",
-    ".lnk",
-    ".url",
-    ".reg",
-    ".cpl",
-    ".msc",
-    ".appx",
-    ".apk",
-    ".app",
-    ".dmg",
-    ".pkg",
-    ".deb",
-    ".rpm",
-]
-
-# Skipped by default and editable per profile. .nfo is skipped because media servers
-# read it as item metadata and a torrent's .nfo could replace the correct title and ids.
-DEFAULT_NEVER_IMPORT = [
-    ".rar",
-    ".zip",
-    ".7z",
-    ".tar",
-    ".gz",
-    ".bz2",
-    ".xz",
-    ".iso",
-    ".img",
-    ".bin",
-    ".torrent",
-    ".nfo",
-    ".txt",
-    ".sfv",
-    ".md5",
-    ".sha1",
-    ".sha256",
-    ".par2",
-    ".html",
-    ".htm",
-]
+from app.services.file_types import (
+    AUDIO_EXTENSIONS,
+    DEFAULT_NEVER_IMPORT,
+    DISGUISED_EXECUTABLES,
+    EXECUTABLE_EXTENSIONS,
+    IMAGE_EXTENSIONS,
+    MUSIC_COMPANION_EXTENSIONS,
+    SPLIT_ARCHIVE_PATTERN,
+    SUBTITLE_EXTENSIONS,
+    VIDEO_EXTENSIONS,
+    isSampleName,
+)
 
 # Folder names media servers treat as extras. A video inside one keeps the folder name.
 EXTRAS_FOLDER_NAMES = {
@@ -113,12 +61,6 @@ RESERVED_IMAGE_STEMS = {
     "artist",
 }
 
-# Executable extensions that, placed before the real extension, disguise a program as
-# media, such as movie.exe.mkv.
-_DISGUISED_EXECUTABLES = {"exe", "scr", "bat", "cmd", "com", "pif", "msi", "vbs", "js", "jar", "lnk", "hta", "ps1"}
-
-_splitArchivePattern = re.compile(r"\.(r\d{2}|\d{3}|part\d+\.rar)$", re.IGNORECASE)
-_samplePattern = re.compile(r"(^|[\W_])sample([\W_]|$)", re.IGNORECASE)
 # Advert files that sites add to torrents. Only checked for images and companion files,
 # because real videos often carry a site name at the start of the file name.
 _adNamePattern = re.compile(
@@ -174,13 +116,13 @@ def normalizeExtensions(extensions: Optional[Iterable[str]]) -> List[str]:
 def neverImportList(profileList: Optional[Iterable[str]]) -> set:
     """The profile's never-import extensions, or the defaults, always joined with the fixed list."""
     chosen = normalizeExtensions(profileList) if profileList is not None else DEFAULT_NEVER_IMPORT
-    return set(chosen) | set(FIXED_NEVER_IMPORT)
+    return set(chosen) | set(EXECUTABLE_EXTENSIONS)
 
 
 def isNeverImport(torrentFile: TorrentFile, neverImport: set) -> bool:
     """True for files that are skipped regardless of their media role."""
     name = PurePosixPath(torrentFile.relativePath).name
-    if torrentFile.extension in neverImport or _splitArchivePattern.search(name):
+    if torrentFile.extension in neverImport or SPLIT_ARCHIVE_PATTERN.search(name):
         return True
     return hasDisguisedExecutable(name)
 
@@ -192,13 +134,13 @@ def isAdvert(torrentFile: TorrentFile) -> bool:
 
 def isSample(torrentFile: TorrentFile) -> bool:
     """Sample clips, by file name or by a folder named sample."""
-    return bool(_samplePattern.search(torrentFile.stem)) or "sample" in torrentFile.parentNames
+    return isSampleName(torrentFile.stem) or "sample" in torrentFile.parentNames
 
 
 def hasDisguisedExecutable(name: str) -> bool:
     """Names such as movie.exe.mkv, where an executable extension sits just before the real one."""
     parts = name.lower().split(".")
-    return len(parts) >= 3 and parts[-2] in _DISGUISED_EXECUTABLES
+    return len(parts) >= 3 and parts[-2] in DISGUISED_EXECUTABLES
 
 
 async def getTorrentFiles(client, torrent) -> List[TorrentFile]:

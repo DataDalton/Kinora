@@ -5,10 +5,13 @@ Counts consecutive failed searches per indexer in the shared cache, so every wor
 the same state. After a run of failures a notification says the indexer is unreachable,
 at most once per window, and the next successful search clears the count. Searches keep
 trying a failing indexer, since sites recover on their own.
+
+State changes also go to the mesh, which shares them for built-in indexers that share.
 """
 
 from typing import Optional
 
+from app.services import notifications
 from app.core.cache import cacheGet, cacheSet
 
 # Consecutive failures before the indexer is reported unreachable.
@@ -22,6 +25,15 @@ def _key(name: str) -> str:
     return f"indexer:health:{name.lower()}"
 
 
+async def _noteMeshState(name: str, state: str) -> None:
+    try:
+        from app.services.mesh.publish import noteIndexerHealth
+
+        await noteIndexerHealth(name, state)
+    except Exception:
+        pass
+
+
 async def record_success(name: str) -> None:
     """Clear an indexer's failure count after a search that reached it."""
     try:
@@ -30,6 +42,7 @@ async def record_success(name: str) -> None:
             await cacheSet(_key(name), {"failures": 0, "last_error": None}, expire=HEALTH_TTL_SECONDS)
     except Exception:
         pass
+    await _noteMeshState(name, "up")
 
 
 async def record_failure(name: str, error: str) -> None:
@@ -38,11 +51,15 @@ async def record_failure(name: str, error: str) -> None:
         state = await cacheGet(_key(name)) or {}
         failures = int(state.get("failures") or 0) + 1
         await cacheSet(_key(name), {"failures": failures, "last_error": error[:300]}, expire=HEALTH_TTL_SECONDS)
+        if failures >= FAILURES_BEFORE_ALERT:
+            from app.services.mesh.publish import indexerStateFromError
+
+            await _noteMeshState(name, indexerStateFromError(error))
         if failures == FAILURES_BEFORE_ALERT:
             from app.services.notifications import create_notification
 
             await create_notification(
-                type=f"indexer_unreachable_{name.lower()}",
+                type=f"{notifications.INDEXER_UNREACHABLE_PREFIX}{name.lower()}",
                 title=f"{name} is unreachable",
                 message=(
                     f"The last {failures} searches on {name} failed ({error[:160]}). "

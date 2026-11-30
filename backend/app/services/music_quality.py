@@ -12,56 +12,48 @@ after import via tier_from_audio_info.
 
 from typing import Optional, Dict, Any, List
 
-# Tier keys in ascending quality order. A tier's rank is its index in this list.
-TIER_ORDER: List[str] = [
-    "ogg",
-    "aac",
-    "mp3_128",
-    "mp3_192",
-    "mp3_256",
-    "mp3_320",
-    "lossless_unknown",
-    "lossless_16_44",
-    "lossless_16_48",
-    "lossless_24_unknown",
-    "lossless_24_48",
-    "lossless_24_96",
-    "lossless_24_192",
-    "dsd",
-]
+from app.services import release_vocab
 
+GROUP_LOSSY = "Lossy"
+GROUP_LOSSLESS = "Lossless"
+GROUP_HI_RES = "Hi-Res"
+# Groups the profile editor shows the tiers in, lowest quality first.
+TIER_GROUPS = (GROUP_LOSSY, GROUP_LOSSLESS, GROUP_HI_RES)
+
+# Every tier in ascending quality order, as (key, label, description, group). A tier's rank
+# is its position here.
+TIERS = (
+    ("ogg", "OGG / Opus", "Lossy", GROUP_LOSSY),
+    ("aac", "AAC", "Lossy", GROUP_LOSSY),
+    ("mp3_128", "MP3 128", "128 kbps", GROUP_LOSSY),
+    ("mp3_192", "MP3 192", "192 kbps", GROUP_LOSSY),
+    ("mp3_256", "MP3 256 / V2", "256 kbps", GROUP_LOSSY),
+    ("mp3_320", "MP3 320 / V0", "320 kbps", GROUP_LOSSY),
+    (
+        "lossless_unknown",
+        "Lossless (unspecified)",
+        "FLAC/ALAC, bit depth and sample rate unknown",
+        GROUP_LOSSLESS,
+    ),
+    ("lossless_16_44", "FLAC 16-bit / 44.1kHz (CD)", "CD quality", GROUP_LOSSLESS),
+    ("lossless_16_48", "FLAC 16-bit / 48kHz", "Lossless", GROUP_LOSSLESS),
+    (
+        "lossless_24_unknown",
+        "FLAC 24-bit (Hi-Res, rate unspecified)",
+        "Hi-Res, sample rate confirmed after download",
+        GROUP_HI_RES,
+    ),
+    ("lossless_24_48", "FLAC 24-bit / 44.1-48kHz (Hi-Res)", "Hi-Res", GROUP_HI_RES),
+    ("lossless_24_96", "FLAC 24-bit / 88.2-96kHz (Hi-Res)", "Hi-Res", GROUP_HI_RES),
+    ("lossless_24_192", "FLAC 24-bit / 176.4-192kHz (Hi-Res)", "Hi-Res", GROUP_HI_RES),
+    ("dsd", "DSD / SACD", "1-bit DSD", GROUP_HI_RES),
+)
+
+TIER_ORDER: List[str] = [key for key, _, _, _ in TIERS]
 TIER_RANK: Dict[str, int] = {tier: index for index, tier in enumerate(TIER_ORDER)}
-
-TIER_LABELS: Dict[str, str] = {
-    "ogg": "OGG / Opus",
-    "aac": "AAC",
-    "mp3_128": "MP3 128",
-    "mp3_192": "MP3 192",
-    "mp3_256": "MP3 256 / V2",
-    "mp3_320": "MP3 320 / V0",
-    "lossless_unknown": "Lossless (unspecified)",
-    "lossless_16_44": "FLAC 16-bit / 44.1kHz (CD)",
-    "lossless_16_48": "FLAC 16-bit / 48kHz",
-    "lossless_24_unknown": "FLAC 24-bit (Hi-Res, rate unspecified)",
-    "lossless_24_48": "FLAC 24-bit / 44.1-48kHz (Hi-Res)",
-    "lossless_24_96": "FLAC 24-bit / 88.2-96kHz (Hi-Res)",
-    "lossless_24_192": "FLAC 24-bit / 176.4-192kHz (Hi-Res)",
-    "dsd": "DSD / SACD",
-}
-
-LOSSLESS_TIERS = {
-    "lossless_unknown",
-    "lossless_16_44",
-    "lossless_16_48",
-    "lossless_24_unknown",
-    "lossless_24_48",
-    "lossless_24_96",
-    "lossless_24_192",
-    "dsd",
-}
-
-# Uppercase format tokens considered lossless when parsed from a release title.
-LOSSLESS_FORMATS = {"FLAC", "ALAC", "WAV", "APE", "WAVPACK", "WV", "TAK", "TTA", "DSD", "DSF", "DFF"}
+TIER_LABELS: Dict[str, str] = {key: label for key, label, _, _ in TIERS}
+TIER_GROUP: Dict[str, str] = {key: group for key, _, _, group in TIERS}
+LOSSLESS_TIERS = frozenset(key for key, _, _, group in TIERS if group != GROUP_LOSSY)
 
 # Cascade search terms per tier. Lossless rungs share the FLAC search text because a
 # torrent title rarely states bit depth or sample rate, so the true rung is confirmed
@@ -105,6 +97,11 @@ def rank(tier: Optional[str]) -> int:
 def label(tier: Optional[str]) -> str:
     """Return the human label for a tier."""
     return TIER_LABELS.get(tier or "", "Unknown")
+
+
+def group(tier: Optional[str]) -> str:
+    """Return the group a tier belongs to, such as Lossless, or an empty string for an unknown tier."""
+    return TIER_GROUP.get(tier or "", "")
 
 
 def top_tier(tiers: Optional[List[str]]) -> Optional[str]:
@@ -161,6 +158,18 @@ def _lossy_tier(fmt: str, bitrate: Optional[str]) -> Optional[str]:
     return None
 
 
+def tierOptions() -> Dict[str, Any]:
+    """The tiers, their groups and the default allowed set, for the profile editor."""
+    return {
+        "tiers": [
+            {"value": key, "label": label, "description": description, "group": group}
+            for key, label, description, group in TIERS
+        ],
+        "groups": list(TIER_GROUPS),
+        "default_tiers": list(DEFAULT_TIERS),
+    }
+
+
 def tier_from_fields(
     audio_format: Optional[str],
     audio_bitrate: Optional[str] = None,
@@ -173,9 +182,9 @@ def tier_from_fields(
     cannot be identified.
     """
     fmt = (audio_format or "").upper()
-    lossless = bool(is_lossless) or fmt in LOSSLESS_FORMATS
+    lossless = bool(is_lossless) or release_vocab.isLosslessMusicFormat(fmt)
 
-    if fmt in ("DSD", "DSF", "DFF"):
+    if release_vocab.isDsdMusicFormat(fmt):
         return "dsd"
     if lossless:
         return _lossless_tier(bit_depth, sample_rate)
@@ -216,11 +225,9 @@ def tier_from_audio_info(audio_info: Dict[str, Any]) -> Optional[str]:
 
     bit_rate = audio_info.get("bit_rate") or 0
 
-    if codec.startswith("DSD") or codec in ("DSDIFF", "DSF", "DFF"):
+    if release_vocab.isDsdMusicFormat(codec):
         return "dsd"
-
-    lossless_codecs = {"FLAC", "ALAC", "APE", "WAVPACK", "TAK", "TTA", "TRUEHD", "MLP", "WAV"}
-    if codec in lossless_codecs or codec.startswith("PCM"):
+    if release_vocab.isLosslessMusicFormat(codec):
         return _lossless_tier(bit_depth, sample_rate)
 
     kbps = bit_rate / 1000.0

@@ -64,8 +64,9 @@ async def describe_templates(current_user=Depends(get_current_user)):
 
     await registry.ensureLoaded()
     return {
-        "templates": list(release_trust.TEMPLATES),
+        "templates": release_trust.templateOptions(),
         "default_for_new_profiles": release_trust.DEFAULT_TEMPLATE_FOR_NEW_PROFILES,
+        "fallback_template": release_trust.FALLBACK_TEMPLATE,
         **release_trust.describeTemplate("trusted"),
     }
 

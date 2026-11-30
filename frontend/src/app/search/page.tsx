@@ -7,16 +7,10 @@ import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import MediaDetailModal from "@/components/MediaDetailModal";
 import PageHeader from "@/components/PageHeader";
-import {
-	ArrowUpDown,
-	ChevronDown,
-	Check,
-	Film,
-	Tv,
-	Sparkles,
-	Music2,
-	Layers,
-} from "lucide-react";
+import { ArrowUpDown, ChevronDown, Check, Layers } from "lucide-react";
+import { formatClock } from "@/lib/format";
+import { SCOPE_ICONS, useMediaTypes } from "@/lib/mediaTypes";
+import { pageWidthClass, posterGridStyle } from "@/lib/pageLayout";
 
 function useDebounce<T>(value: T, delay: number): T {
 	const [debouncedValue, setDebouncedValue] = useState<T>(value);
@@ -92,12 +86,14 @@ function SearchContent() {
 
 	const isMusic = mediaType === "music";
 
+	const { data: mediaCatalog } = useMediaTypes();
 	const mediaTypeOptions = [
 		{ value: "all", label: "All", icon: Layers },
-		{ value: "movie", label: "Movies", icon: Film },
-		{ value: "show", label: "TV Shows", icon: Tv },
-		{ value: "anime", label: "Anime", icon: Sparkles },
-		{ value: "music", label: "Music", icon: Music2 },
+		...(mediaCatalog?.scopes ?? []).map((scope) => ({
+			value: scope.search_type,
+			label: scope.label,
+			icon: SCOPE_ICONS[scope.id] ?? Layers,
+		})),
 	];
 
 	const currentMediaTypeOption =
@@ -308,19 +304,13 @@ function SearchContent() {
 		return `https://image.tmdb.org/t/p/${size}${path}`;
 	};
 
-	const formatDuration = (seconds: number) => {
-		if (!seconds) return "";
-		const mins = Math.floor(seconds / 60);
-		const secs = seconds % 60;
-		return `${mins}:${secs.toString().padStart(2, "0")}`;
-	};
-
 	const isMusicType = (type?: string) =>
 		type === "artist" || type === "album" || type === "track";
 
 	return (
 		<div className="min-h-screen">
 			<PageHeader
+				width="wide"
 				title="Search"
 				description="Search and add new media to your library"
 				gradientFrom="emerald-600/10"
@@ -328,7 +318,7 @@ function SearchContent() {
 				gradientTo="teal-600/10"
 			/>
 
-			<div className="container mx-auto px-6 py-8">
+			<div className={`${pageWidthClass("wide")} py-8`}>
 				<form onSubmit={handleSearch} className="mb-8">
 					<div className="flex gap-4">
 						{/* Media type dropdown - custom styled */}
@@ -527,7 +517,7 @@ function SearchContent() {
 								</div>
 							</div>
 						</div>
-						<div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
+						<div className="grid gap-4" style={posterGridStyle}>
 							{sortedResults.map((result: SearchResult) => (
 								<div
 									key={result.id}
@@ -578,8 +568,9 @@ function SearchContent() {
 													: result.media_type ===
 														  "track"
 														? result.duration
-															? formatDuration(
+															? formatClock(
 																	result.duration,
+																	"",
 																)
 															: "Track"
 														: result.media_type ===
@@ -663,13 +654,14 @@ function LoadingFallback() {
 	return (
 		<div className="min-h-screen">
 			<PageHeader
+				width="wide"
 				title="Search"
 				description="Search and add new media to your library"
 				gradientFrom="emerald-600/10"
 				gradientVia="green-600/10"
 				gradientTo="teal-600/10"
 			/>
-			<div className="container mx-auto px-6 py-8">
+			<div className={`${pageWidthClass("wide")} py-8`}>
 				<div className="animate-pulse">
 					<div className="flex gap-4 mb-8">
 						<div className="h-12 bg-muted rounded-lg w-36"></div>

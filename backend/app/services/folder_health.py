@@ -2,17 +2,14 @@
 Folder health monitoring service for checking root folder accessibility and disk space.
 Provides health checks and status updates for all configured root folders.
 """
+
 import os
-import tempfile
 import uuid
-import shutil
 from typing import Optional, Tuple, List, Dict, Any
-from datetime import datetime
 import asyncpg
 
-from app.core.cache import cacheGet, cacheSet
 from app.services.folder_selector import folderSelector
-
+from app.core.clock import utcNowNaive
 
 HEALTH_CHECK_CACHE_TTL = 300  # 5 minutes cache for health status
 
@@ -23,10 +20,7 @@ class FolderHealthMonitor:
     Checks: accessibility, read/write permissions, disk space thresholds.
     """
 
-    async def checkFolderHealth(
-        self,
-        folder: Dict[str, Any]
-    ) -> Tuple[str, Optional[str]]:
+    async def checkFolderHealth(self, folder: Dict[str, Any]) -> Tuple[str, Optional[str]]:
         """
         Check folder accessibility and health.
         Returns (status, message) where status is 'healthy', 'warning', or 'error'.
@@ -68,21 +62,16 @@ class FolderHealthMonitor:
 
         return "healthy", None
 
-    async def checkAllFolders(
-        self,
-        conn: asyncpg.Connection
-    ) -> List[Dict[str, Any]]:
+    async def checkAllFolders(self, conn: asyncpg.Connection) -> List[Dict[str, Any]]:
         """Check health of all active folders and update their status."""
-        rows = await conn.fetch(
-            """
+        rows = await conn.fetch("""
             SELECT id, media_type, name, root_path, download_path, priority,
                    fill_threshold_percent, fill_threshold_gb, is_active, is_default,
                    total_space_bytes, free_space_bytes, last_health_check,
                    health_status, health_message
             FROM root_folders
             WHERE is_active = true
-            """
-        )
+            """)
 
         results = []
         for row in rows:
@@ -99,17 +88,13 @@ class FolderHealthMonitor:
 
             folder["health_status"] = status
             folder["health_message"] = message
-            folder["last_health_check"] = datetime.utcnow()
+            folder["last_health_check"] = utcNowNaive()
             results.append(folder)
 
         return results
 
     async def updateFolderHealth(
-        self,
-        conn: asyncpg.Connection,
-        folderId: int,
-        status: str,
-        message: Optional[str]
+        self, conn: asyncpg.Connection, folderId: int, status: str, message: Optional[str]
     ) -> None:
         """Update folder health status in database."""
         await conn.execute(
@@ -118,16 +103,14 @@ class FolderHealthMonitor:
             SET health_status = $1, health_message = $2, last_health_check = now()
             WHERE id = $3
             """,
-            status, message, folderId
+            status,
+            message,
+            folderId,
         )
 
-    async def getHealthSummary(
-        self,
-        conn: asyncpg.Connection
-    ) -> Dict[str, int]:
+    async def getHealthSummary(self, conn: asyncpg.Connection) -> Dict[str, int]:
         """Get summary counts of folder health statuses."""
-        row = await conn.fetchrow(
-            """
+        row = await conn.fetchrow("""
             SELECT
                 COUNT(*) as total,
                 COUNT(*) FILTER (WHERE health_status = 'healthy') as healthy,
@@ -136,17 +119,12 @@ class FolderHealthMonitor:
                 COUNT(*) FILTER (WHERE health_status = 'unknown') as unknown
             FROM root_folders
             WHERE is_active = true
-            """
-        )
+            """)
         return dict(row)
 
-    async def getDriveStats(
-        self,
-        conn: asyncpg.Connection
-    ) -> List[Dict[str, Any]]:
+    async def getDriveStats(self, conn: asyncpg.Connection) -> List[Dict[str, Any]]:
         """Get disk space statistics grouped by drive/mount point."""
-        rows = await conn.fetch(
-            """
+        rows = await conn.fetch("""
             SELECT id, media_type, name, root_path, download_path,
                    priority, fill_threshold_percent, fill_threshold_gb,
                    is_active, total_space_bytes, free_space_bytes,
@@ -155,8 +133,7 @@ class FolderHealthMonitor:
             FROM root_folders
             WHERE is_active = true
             ORDER BY root_path
-            """
-        )
+            """)
 
         # Group folders by drive/mount point
         driveMap: Dict[str, Dict[str, Any]] = {}
@@ -181,7 +158,7 @@ class FolderHealthMonitor:
                     "free_bytes": freeBytes or 0,
                     "used_percent": round(usedPercent, 2),
                     "folder_count": 0,
-                    "folders": []
+                    "folders": [],
                 }
 
             # Add folder to drive
@@ -190,9 +167,7 @@ class FolderHealthMonitor:
             # Add computed stats to folder
             if folder["total_space_bytes"] and folder["free_space_bytes"]:
                 folder["used_space_bytes"] = folder["total_space_bytes"] - folder["free_space_bytes"]
-                folder["used_percent"] = round(
-                    (folder["used_space_bytes"] / folder["total_space_bytes"]) * 100, 2
-                )
+                folder["used_percent"] = round((folder["used_space_bytes"] / folder["total_space_bytes"]) * 100, 2)
             else:
                 folder["used_space_bytes"] = None
                 folder["used_percent"] = None
@@ -314,7 +289,7 @@ class FolderHealthMonitor:
 
         usedBytes = totalBytes - freeBytes
         usedPercent = (usedBytes / totalBytes) * 100
-        freeGb = freeBytes / (1024 ** 3)
+        freeGb = freeBytes / (1024**3)
 
         # Check if approaching thresholds (within 10% or 50GB)
         if thresholdPercent is not None:
@@ -335,11 +310,7 @@ class FolderHealthMonitor:
 
         return None
 
-    async def testFolder(
-        self,
-        rootPath: str,
-        downloadPath: Optional[str] = None
-    ) -> Dict[str, Any]:
+    async def testFolder(self, rootPath: str, downloadPath: Optional[str] = None) -> Dict[str, Any]:
         """
         Test a folder configuration before saving.
         Returns detailed test results.
@@ -352,7 +323,7 @@ class FolderHealthMonitor:
             "download_path_writable": False,
             "same_filesystem": False,
             "hardlink_supported": False,
-            "message": None
+            "message": None,
         }
 
         # Test root path

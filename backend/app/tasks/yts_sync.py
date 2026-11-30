@@ -11,14 +11,15 @@ app_settings, so restarts and failures resume where they left off.
 import asyncio
 import json
 import time
-from datetime import datetime
 
 from app.tasks.celery_app import celery_app, runAsync
+from app.tasks.jobs import recordTaskRun
 from app.db import get_pool
-from app.core.cache import cacheSet
 from app.core.http_client import http_get
 from app.services import release_index
 from app.services.indexers.yts import yts_indexer
+from app.core.clock import utcNowIso
+from app.services.app_settings import INTERNAL_CATEGORY
 
 STATE_KEY = "yts_sync_state"
 
@@ -57,11 +58,12 @@ async def _save_state(conn, state: dict) -> None:
     await conn.execute(
         """
         INSERT INTO app_settings (key, value, value_type, is_encrypted, category, description)
-        VALUES ($1, $2, 'json', FALSE, 'system', 'YTS catalog mirror progress')
-        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
+        VALUES ($1, $2, 'json', FALSE, $3, 'YTS catalog mirror progress')
+        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, category = EXCLUDED.category, updated_at = NOW()
         """,
         STATE_KEY,
         json.dumps(state),
+        INTERNAL_CATEGORY,
     )
 
 
@@ -135,7 +137,7 @@ async def async_sync_yts_catalog():
 
                 # Persist progress every 25 pages so an interrupted run resumes nearby.
                 if pages_fetched % 25 == 0:
-                    state["last_synced_at"] = datetime.utcnow().isoformat() + "Z"
+                    state["last_synced_at"] = utcNowIso()
                     async with pool.acquire() as conn:
                         await _save_state(conn, state)
 
@@ -171,7 +173,7 @@ async def async_sync_yts_catalog():
             state["highest_movie_id"] = new_highest
             phase = "delta"
 
-        state["last_synced_at"] = datetime.utcnow().isoformat() + "Z"
+        state["last_synced_at"] = utcNowIso()
         async with pool.acquire() as conn:
             await _save_state(conn, state)
 
@@ -183,7 +185,7 @@ async def async_sync_yts_catalog():
             "full_sync_done": state.get("full_sync_done", False),
             "cursor_page": state.get("cursor_page"),
             "highest_movie_id": state.get("highest_movie_id"),
-            "timestamp": datetime.utcnow().isoformat() + "Z",
+            "timestamp": utcNowIso(),
         }
 
     except Exception as e:
@@ -192,13 +194,4 @@ async def async_sync_yts_catalog():
         return {"status": "error", "message": str(e), "pages_fetched": pages_fetched}
 
     finally:
-        elapsedMs = int((time.time() - startTime) * 1000)
-        await cacheSet(
-            f"task:last_run:{taskName}",
-            {
-                "timestamp": datetime.utcnow().isoformat() + "Z",
-                "status": status,
-                "durationMs": elapsedMs,
-            },
-            expire=86400,
-        )
+        await recordTaskRun(taskName, status, startTime)

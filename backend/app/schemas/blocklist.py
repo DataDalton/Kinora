@@ -1,6 +1,8 @@
 from datetime import datetime
 from typing import Optional, List
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, computed_field
+
+from app.services import media_types
 
 
 class BlocklistBase(BaseModel):
@@ -25,10 +27,22 @@ class BlocklistEntry(BlocklistBase):
     blocked_at: datetime
     info_hash: Optional[str] = None
     scope: str = "item"
-    # Title of the library item the entry belongs to, filled in by the list endpoint.
+    # Title of the library item the entry belongs to, filled in by the list endpoints.
     media_title: Optional[str] = None
 
     model_config = {"from_attributes": True}
+
+    @computed_field
+    @property
+    def media_label(self) -> Optional[str]:
+        """The display name of the entry's media type."""
+        return media_types.labelOf(self.media_type)
+
+    @computed_field
+    @property
+    def item_url(self) -> Optional[str]:
+        """The detail page of the library item the entry belongs to."""
+        return media_types.itemPath(self.media_type, self.media_id)
 
 
 class BulkBlocklistCreate(BaseModel):

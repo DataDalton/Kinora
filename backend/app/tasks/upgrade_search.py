@@ -1,20 +1,21 @@
 import asyncio
 import time
-from datetime import datetime
 
 from app.tasks.celery_app import celery_app, runAsync
+from app.tasks.jobs import recordTaskRun
 from app.db import get_pool
 from app.services.automation.search_engine import search_engine
 from app.services.media_profile import MediaProfile
-from app.services.media_status import ACTIVE_DOWNLOAD_STATUSES
+from app.services import media_types
+from app.services.media_status import ACTIVE_DOWNLOAD_SQL, ACTIVE_DOWNLOAD_STATUSES
 from app.services.search_backoff import eligibilityClause, recordSearchAttempt
-from app.core.cache import cacheSet
+from app.core.clock import utcNowIso
 
-# (media_type, table, category, year_column, backoff_date_column)
+# (media_type, table, year_column, backoff_date_column)
 # The backoff date column enables the fast retry window for recent releases.
 # Shows and anime keep files and quality per episode, so they are upgraded one episode at
 # a time by the episode pass below rather than here.
-_UPGRADE_TYPES = (("movie", "movies", "movies", "release_date", "release_date"),)
+_UPGRADE_TYPES = (("movie", media_types.MOVIE.table, media_types.MOVIE.dateColumn, "release_date"),)
 
 # Episodes searched per run, and per series in one run, so one long series cannot use the
 # whole run while the rest wait.
@@ -60,13 +61,10 @@ def _episodeSql(
     """
 
 
-# Per series type, the episode table, search category and selection SQL. Each row carries
+# Per series type, the episode table and selection SQL. Each row carries
 # the season and episode to match on and, for anime, the absolute episode number.
 _EPISODE_SOURCES = {
     "show": {
-        "table": "episodes",
-        "seriesTable": "shows",
-        "category": "tv",
         "librarySql": (
             "SELECT season_number AS season, episode_number AS episode, NULL::int AS absolute, "
             "quality_detected AS quality FROM episodes WHERE show_id = $1 AND has_file"
@@ -76,9 +74,6 @@ _EPISODE_SOURCES = {
         ),
     },
     "anime": {
-        "table": "anime_episodes",
-        "seriesTable": "anime",
-        "category": "anime",
         "librarySql": (
             "SELECT COALESCE(season_number, 1) AS season, COALESCE(season_episode, episode_number) AS episode, "
             "episode_number AS absolute, quality_detected AS quality FROM anime_episodes "
@@ -140,6 +135,7 @@ async def _searchEpisodeUpgrades(conn, mediaType: str) -> int:
     import or the download's removal sets it back.
     """
     source = _EPISODE_SOURCES[mediaType]
+    series = media_types.BY_KEY[mediaType]
     rows = await conn.fetch(source["sql"], list(ACTIVE_DOWNLOAD_STATUSES), EPISODES_PER_SERIES, EPISODES_PER_RUN)
     if not rows:
         return 0
@@ -170,13 +166,12 @@ async def _searchEpisodeUpgrades(conn, mediaType: str) -> int:
             torrentHash = await search_engine.search_and_download(
                 query=query,
                 profile=profile,
-                category=source["category"],
                 tags=_episodeTags(mediaType, episode),
                 media_type=mediaType,
                 history_conn=conn,
                 history_media_id=episode["series_id"],
                 current_quality=episode["quality_detected"],
-                grab_mode="upgrade",
+                download_mode="upgrade",
                 upgrade_allowed=episode["effective_upgrade"],
                 search_stats=searchStats,
                 episode_target={
@@ -188,14 +183,14 @@ async def _searchEpisodeUpgrades(conn, mediaType: str) -> int:
             )
             await recordSearchAttempt(
                 conn,
-                source["table"],
+                series.episodeTable,
                 episode["id"],
                 found=bool(torrentHash),
                 indexer_outage=searchStats.get("all_indexers_failed", False),
             )
             if torrentHash:
                 await conn.execute(
-                    f"UPDATE {source['seriesTable']} SET status = 'downloading', updated_at = NOW() WHERE id = $1",
+                    f"UPDATE {series.table} SET status = 'downloading', updated_at = NOW() WHERE id = $1",
                     episode["series_id"],
                 )
                 seriesDownloading.add(episode["series_id"])
@@ -215,11 +210,11 @@ async def async_search_upgrades():
     status = "success"
 
     try:
-        grabbed = 0
+        downloaded = 0
         pool = await get_pool()
 
         async with pool.acquire() as conn:
-            for media_type, table, category, year_col, backoff_date_col in _UPGRADE_TYPES:
+            for media_type, table, year_col, backoff_date_col in _UPGRADE_TYPES:
                 rows = await conn.fetch(f"""
                     SELECT t.id, t.title, t.media_profile_id, t.quality_detected,
                            t.{year_col} AS year_src,
@@ -227,7 +222,7 @@ async def async_search_upgrades():
                     FROM {table} t
                     INNER JOIN media_profiles mp ON t.media_profile_id = mp.id
                     WHERE t.monitored = TRUE AND t.has_file = TRUE
-                      AND t.status NOT IN ('downloading', 'processing')
+                      AND t.status NOT IN {ACTIVE_DOWNLOAD_SQL}
                       AND COALESCE(t.upgrade_allowed, mp.upgrade_allowed) = TRUE
                       AND t.quality_detected IS NOT NULL
                       AND {eligibilityClause("t", backoff_date_col)}
@@ -257,13 +252,12 @@ async def async_search_upgrades():
                         torrent_hash = await search_engine.search_and_download(
                             query=query,
                             profile=profile,
-                            category=category,
                             tags=["kinora", f"{media_type}-{item['id']}"],
                             media_type=media_type,
                             history_conn=conn,
                             history_media_id=item["id"],
                             current_quality=item["quality_detected"],
-                            grab_mode="upgrade",
+                            download_mode="upgrade",
                             upgrade_allowed=item["effective_upgrade"],
                             search_stats=searchStats,
                         )
@@ -279,7 +273,7 @@ async def async_search_upgrades():
                                 f"UPDATE {table} SET status = 'downloading', updated_at = NOW() WHERE id = $1",
                                 item["id"],
                             )
-                            grabbed += 1
+                            downloaded += 1
                     except Exception as e:
                         print(f"Upgrade search error for {query}: {e}")
 
@@ -290,7 +284,7 @@ async def async_search_upgrades():
             # Shows and anime upgrade one episode at a time.
             for episodeMediaType in ("show", "anime"):
                 try:
-                    grabbed += await _searchEpisodeUpgrades(conn, episodeMediaType)
+                    downloaded += await _searchEpisodeUpgrades(conn, episodeMediaType)
                 except Exception as e:
                     print(f"Episode upgrade search error for {episodeMediaType}: {e}")
 
@@ -303,7 +297,7 @@ async def async_search_upgrades():
                 INNER JOIN media_profiles mp ON al.media_profile_id = mp.id
                 LEFT JOIN artists ar ON al.artist_id = ar.id
                 WHERE al.monitored = TRUE AND al.has_file = TRUE
-                  AND al.status NOT IN ('downloading', 'processing')
+                  AND al.status NOT IN {ACTIVE_DOWNLOAD_SQL}
                   AND COALESCE(al.upgrade_allowed, mp.upgrade_allowed) = TRUE
                   AND al.quality_detected IS NOT NULL
                   AND {eligibilityClause("al", "release_date")}
@@ -335,7 +329,7 @@ async def async_search_upgrades():
                             history_conn=conn,
                             history_media_id=item["id"],
                             current_quality=item["quality_detected"],
-                            grab_mode="upgrade",
+                            download_mode="upgrade",
                             upgrade_allowed=item["effective_upgrade"],
                             search_stats=searchStats,
                         )
@@ -351,7 +345,7 @@ async def async_search_upgrades():
                                 "UPDATE albums SET status = 'downloading', updated_at = NOW() WHERE id = $1",
                                 item["id"],
                             )
-                            grabbed += 1
+                            downloaded += 1
                     except Exception as e:
                         print(f"Album upgrade search error for {query}: {e}")
 
@@ -361,8 +355,8 @@ async def async_search_upgrades():
 
         return {
             "status": "success",
-            "upgrades_grabbed": grabbed,
-            "timestamp": datetime.utcnow().isoformat() + "Z",
+            "upgrades_downloaded": downloaded,
+            "timestamp": utcNowIso(),
         }
 
     except Exception as e:
@@ -371,13 +365,4 @@ async def async_search_upgrades():
         return {"status": "error", "message": str(e)}
 
     finally:
-        elapsedMs = int((time.time() - startTime) * 1000)
-        await cacheSet(
-            f"task:last_run:{taskName}",
-            {
-                "timestamp": datetime.utcnow().isoformat() + "Z",
-                "status": status,
-                "durationMs": elapsedMs,
-            },
-            expire=86400,
-        )
+        await recordTaskRun(taskName, status, startTime)

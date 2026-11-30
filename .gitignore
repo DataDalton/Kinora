@@ -1,107 +1,51 @@
 # Python
 __pycache__/
 *.py[cod]
-*$py.class
-*.so
-.Python
 *.egg-info/
-.installed.cfg
-*.egg
-
-# Python build artifacts. backend is the only Python root, so these are
-# anchored there. Unanchored they also match frontend source directories
-# such as frontend/src/lib and frontend/src/app/downloads.
-/backend/build/
-/backend/develop-eggs/
-/backend/dist/
-/backend/downloads/
-/backend/eggs/
-/backend/.eggs/
-/backend/lib/
-/backend/lib64/
-/backend/parts/
-/backend/sdist/
-/backend/var/
-/backend/wheels/
+.pytest_cache/
+.coverage
+htmlcov/
 
 # Virtual environments
 venv/
-env/
-ENV/
-.venv
+.venv/
 
-# Environment variables
+# Environment files hold keys and passwords. The examples are templates and stay tracked.
 .env
-.env.local
-.env.development.local
-.env.test.local
-.env.production.local
+.env.*
+!.env*.example
 
-# IDEs
+# Secret keys the backend generates when it runs outside Docker
+/backend/.secret_key
+/backend/.jwt_secret_key
+
+# Celery beat state
+celerybeat-schedule*
+celerybeat.pid
+
+# Node. The workspace lock at the root is local only. The Docker build uses frontend/package-lock.json.
+node_modules/
+npm-debug.log*
+/package-lock.json
+
+# Default data folder of the compose files (DATA), holding the library and the downloads
+/kinora/
+
+# Local compose changes
+docker-compose.override.yml
+
+# Working files of the screenshot run, including its copy of the TMDB key
+/scripts/screenshots/.work/
+
+# Logs and backups
+logs/
+*.log
+*.bak
+
+# Editors and OS files
 .vscode/
 .idea/
 *.swp
 *.swo
 *~
 .DS_Store
-
-# Node
-node_modules/
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-.pnpm-debug.log*
-
-# Next.js
-frontend/.next/
-frontend/out/
-frontend/build/
-frontend/dist/
-
-# Database
-*.db
-*.sqlite
-*.sqlite3
-postgres-data/
-
-# Dragonfly
-dragonfly-data/
-
-# Docker
-docker-compose.override.yml
-
-# Logs
-logs/
-*.log
-
-# Testing
-.coverage
-htmlcov/
-.pytest_cache/
-coverage/
-
-# Alembic
-alembic/versions/*.pyc
-
-# Media files (for development). Anchored so they do not match source
-# directories with the same names.
-/downloads/
-/media/
-/torrents/
-/kinora/downloads/
-/kinora/media/
-/kinora/torrents/
-
-# Backup files
-*.bak
-backup/
-
-# Root node_modules (workspace)
-/node_modules/
-/package-lock.json
-
-# Celery
-celerybeat-schedule
-celerybeat.pid
-/backend/celerybeat-schedule-shm
-/backend/celerybeat-schedule-wal

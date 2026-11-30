@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import PageHeader from "@/components/PageHeader";
+import FilePicker from "@/components/FilePicker";
 import { usePermissions } from "@/contexts/PermissionContext";
 import {
 	Database,
@@ -372,7 +373,9 @@ export default function DatabaseBackupSection() {
 			</div>
 			<div className="min-w-0">
 				<div className="text-xs text-muted-foreground">{label}</div>
-				<div className="text-base font-semibold truncate">{value}</div>
+				<div className="text-base font-semibold break-words">
+					{value}
+				</div>
 			</div>
 		</div>
 	);
@@ -429,8 +432,8 @@ export default function DatabaseBackupSection() {
 								<GitBranch className="w-5 h-5" />,
 								"Schema version",
 								overview ? (
-									<span className="flex items-center gap-2">
-										<span className="font-mono text-sm truncate">
+									<span className="flex flex-wrap items-center gap-2">
+										<span className="font-mono text-sm break-all">
 											{overview.alembic_current ??
 												"unknown"}
 										</span>
@@ -1001,44 +1004,26 @@ export default function DatabaseBackupSection() {
 
 							{/* Step 2: pick the file */}
 							{importKind && (
-								<label className="mt-3 flex items-center justify-between gap-3 p-4 rounded-lg border border-dashed border-border hover:border-primary/50 hover:bg-muted/30 transition cursor-pointer">
-									<span className="flex items-center gap-3 min-w-0">
-										<Upload className="w-5 h-5 text-muted-foreground shrink-0" />
-										<span className="min-w-0">
-											<span className="block text-sm font-medium truncate">
-												{importFile
-													? importFile.name
-													: importKind === "database"
-														? "Choose a .sql dump file"
-														: "Choose a settings .json file"}
-											</span>
-											<span className="block text-xs text-muted-foreground mt-0.5">
-												{importFile
-													? `${(importFile.size / (1024 * 1024)).toFixed(2)} MB`
-													: "Click to browse"}
-											</span>
-										</span>
-									</span>
-									{importFile && (
-										<Check className="w-4 h-4 text-green-500 shrink-0" />
-									)}
-									<input
-										type="file"
-										className="hidden"
+								<div className="mt-3">
+									<FilePicker
 										accept={
 											importKind === "database"
 												? ".sql"
 												: ".json"
 										}
-										onChange={(e) => {
-											setImportFile(
-												e.target.files?.[0] || null,
-											);
+										file={importFile}
+										placeholder={
+											importKind === "database"
+												? "Choose a .sql dump file"
+												: "Choose a settings .json file"
+										}
+										onFile={(file) => {
+											setImportFile(file);
 											setImportConfirm(false);
 											setImportMessage(null);
 										}}
 									/>
-								</label>
+								</div>
 							)}
 
 							{/* Step 3: confirm and run */}

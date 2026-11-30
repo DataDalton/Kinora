@@ -41,6 +41,12 @@ async def lifespan(app: FastAPI):
     """Application lifespan handler for startup and shutdown events."""
     # Initialize database connection pool (connects to PgBouncer)
     await init_pool()
+    # The system groups take their names, colors and descriptions from app.core.permissions.
+    from app.core.permissions import syncSystemGroups
+    from app.db import get_pool
+
+    async with (await get_pool()).acquire() as conn:
+        await syncSystemGroups(conn)
     # Register the bundled qBittorrent and create the root folders on first boot (Docker
     # only, never overriding a manually configured client or existing folders).
     from app.api.v1.endpoints.setup import (
@@ -58,9 +64,9 @@ async def lifespan(app: FastAPI):
     # Same reason for the WebUI hardening, which waits for qBittorrent to answer.
     hardeningTask = asyncio.create_task(harden_qbittorrent_when_ready())
     # Links the Jellyfin bundled by docker-compose.jellyfin.yml once it answers.
-    from app.services.jellyfin_setup import linkBundledJellyfinWhenReady
+    from app.services.jellyfin_setup import startLinking
 
-    jellyfinTask = asyncio.create_task(linkBundledJellyfinWhenReady())
+    jellyfinTask = startLinking()
     # Reclaim FlareSolverr browsers held by sessions whose owning process has exited.
     try:
         from app.services.cloudflare.flaresolverr import flaresolverr
@@ -72,7 +78,8 @@ async def lifespan(app: FastAPI):
     # Shutdown: stop the pending binding retry, then close the pool and HTTP client
     bindingTask.cancel()
     hardeningTask.cancel()
-    jellyfinTask.cancel()
+    if jellyfinTask:
+        jellyfinTask.cancel()
     await close_pool()
     await close_http_client()
 

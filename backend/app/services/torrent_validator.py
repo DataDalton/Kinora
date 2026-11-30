@@ -9,11 +9,12 @@ from typing import List, Dict, Any, Optional, TYPE_CHECKING
 from dataclasses import dataclass
 from enum import Enum
 import os
-import re
 import asyncio
 import logging
 
-from app.services import torrent_contents
+from app.services import notifications
+from app.services import file_types, media_types, torrent_contents
+from app.services.media_profile import PROFILE_DEFAULTS
 
 if TYPE_CHECKING:
     from app.services.download_clients.qbittorrent import QBittorrentClient
@@ -30,17 +31,6 @@ class ValidationResult(str, Enum):
     FAILED_NO_VALID = "failed_no_valid"
     FAILED_ARCHIVE = "failed_archive"
     PENDING = "pending"
-
-
-# Archives and disk images. A torrent whose largest archive is bigger than its largest
-# media file is rejected, since the media is then likely a decoy for what is packed inside.
-ARCHIVE_EXTENSIONS = {".rar", ".zip", ".7z", ".tar", ".gz", ".bz2", ".xz", ".iso", ".img", ".bin", ".cab"}
-_splitArchivePattern = re.compile(r"\.(r\d{2}|\d{3}|part\d+\.rar)$", re.IGNORECASE)
-
-
-def _isArchive(name: str) -> bool:
-    lowered = name.lower()
-    return os.path.splitext(lowered)[1] in ARCHIVE_EXTENSIONS or bool(_splitArchivePattern.search(lowered))
 
 
 @dataclass
@@ -71,55 +61,11 @@ class TorrentValidator:
        validation fails
     """
 
-    # Default forbidden extensions (security risk)
-    DEFAULT_FORBIDDEN = [
-        ".exe",
-        ".bat",
-        ".cmd",
-        ".sh",
-        ".msi",
-        ".dll",
-        ".scr",
-        ".com",
-        ".ps1",
-        ".vbs",
-        ".js",
-        ".jar",
-        ".pif",
-    ]
+    # A profile's own forbidden list starts as the executable list, which is forbidden
+    # whatever the profile holds.
+    DEFAULT_FORBIDDEN = list(file_types.EXECUTABLE_EXTENSIONS)
 
-    # Default allowed by media type
-    DEFAULT_ALLOWED = {
-        "movie": [".mkv", ".mp4", ".avi", ".m4v", ".mov", ".wmv", ".flv", ".webm", ".ts"],
-        "show": [".mkv", ".mp4", ".avi", ".m4v", ".mov", ".wmv", ".flv", ".webm", ".ts"],
-        "anime": [".mkv", ".mp4", ".avi", ".m4v"],
-        "album": [".flac", ".mp3", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".wma"],
-        "music": [".flac", ".mp3", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".wma"],
-    }
-
-    # Common non-media files to ignore (not forbidden, just not counted as valid)
-    IGNORED_EXTENSIONS = [
-        ".nfo",
-        ".txt",
-        ".srt",
-        ".sub",
-        ".idx",
-        ".ass",
-        ".ssa",
-        ".jpg",
-        ".jpeg",
-        ".png",
-        ".gif",
-        ".bmp",
-        ".sfv",
-        ".cue",
-        ".log",
-        ".m3u",
-        ".pls",
-        ".md5",
-        ".sha1",
-        ".sha256",
-    ]
+    DEFAULT_ALLOWED = file_types.DEFAULT_ALLOWED
 
     def validate_files(
         self,
@@ -127,7 +73,7 @@ class TorrentValidator:
         media_type: str,
         allowed_extensions: Optional[List[str]] = None,
         forbidden_extensions: Optional[List[str]] = None,
-        mode: str = "allowlist",
+        mode: str = PROFILE_DEFAULTS["validation_mode"],
     ) -> ValidationReport:
         """
         Validate torrent files against extension rules.
@@ -153,8 +99,8 @@ class TorrentValidator:
         # is always part of the forbidden set, whatever the profile holds.
         allowed = set(ext.lower() if ext.startswith(".") else f".{ext.lower()}" for ext in allowed_extensions)
         forbidden = set(ext.lower() if ext.startswith(".") else f".{ext.lower()}" for ext in forbidden_extensions)
-        forbidden |= set(torrent_contents.FIXED_NEVER_IMPORT)
-        ignored = set(self.IGNORED_EXTENSIONS)
+        forbidden |= set(file_types.EXECUTABLE_EXTENSIONS)
+        ignored = file_types.VALIDATION_IGNORED
 
         valid_files = []
         invalid_files = []
@@ -178,7 +124,7 @@ class TorrentValidator:
                 forbidden_files.append(file_name)
                 continue
 
-            if _isArchive(file_name):
+            if file_types.isArchive(file_name.lower()):
                 if file_size > largest_archive:
                     largest_archive = file_size
                     largest_archive_name = file_name
@@ -391,6 +337,8 @@ async def validate_and_resume_torrent(
         await write_validation_state(torrent_hash, STEP_PENDING, pending_report)
         return pending_report
 
+    await _recordPrivateFlag(client, torrent_hash)
+
     # Get file list and validate
     await write_validation_state(torrent_hash, STEP_DETECTING_FILES)
     files = await client.get_torrent_files(torrent_hash)
@@ -428,11 +376,25 @@ async def validate_and_resume_torrent(
     return report
 
 
+async def _recordPrivateFlag(client: "QBittorrentClient", torrent_hash: str) -> None:
+    """Mark the release private in the index when its torrent carries the private flag, so the mesh never shares it."""
+    try:
+        if await client.is_private_torrent(torrent_hash):
+            from app.db import get_pool
+            from app.services.mesh.privacy import markPrivateTorrent
+
+            pool = await get_pool()
+            async with pool.acquire() as conn:
+                await markPrivateTorrent(conn, torrent_hash)
+    except Exception as e:
+        logger.warning(f"Could not record the private flag for {torrent_hash[:8]}: {e}")
+
+
 async def profile_for_item(conn, media_type: Optional[str], media_id) -> Optional["MediaProfile"]:
     """The media profile assigned to a library item, or None when it has none."""
     from app.services.media_profile import MediaProfile
 
-    table = {"movie": "movies", "show": "shows", "anime": "anime", "album": "albums"}.get(media_type or "")
+    table = media_types.itemTable(media_type)
     if not table or not media_id:
         return None
     row = await conn.fetchrow(
@@ -526,7 +488,7 @@ async def handle_validation_failure(
     goes back to wanted (or completed when it already has a file) so a different release
     can be found.
     """
-    action = action or "pause_notify"
+    action = action or PROFILE_DEFAULTS["validation_failure_action"]
     try:
         await client.remove_tags(torrent_hash, ["validating"])
 
@@ -547,7 +509,9 @@ async def handle_validation_failure(
             await client.set_tags(torrent_hash, ["validation-failed"])
             # Torrent is already paused, just leave it
 
-        await _record_validation_failure(torrent_hash, action, report, media_type)
+        itemType, itemId = await _record_validation_failure(torrent_hash, action, report, media_type)
+        await _share_malware_report(torrent_hash, report)
+        await _share_validation_outcome(torrent_hash, report, itemType, itemId)
 
         # Notify the user of the failed validation and the action taken.
         try:
@@ -558,7 +522,7 @@ async def handle_validation_failure(
                 "quarantine": "quarantined",
             }.get(action, "paused for review")
             await create_notification(
-                type="validation_failed",
+                type=notifications.VALIDATION_FAILED,
                 title="Torrent validation failed",
                 message=f"{report.message}. Torrent was {action_label}.",
                 severity="warning",
@@ -571,16 +535,52 @@ async def handle_validation_failure(
         logger.error(f"Failed to handle validation failure for {torrent_hash[:8]}: {e}")
 
 
-async def _record_validation_failure(torrent_hash: str, action: str, report: ValidationReport, media_type) -> None:
+def builtin_executable_files(report: ValidationReport) -> List[str]:
+    """
+    The forbidden files that Kinora itself forbids, executables, scripts and shortcuts or a
+    file disguised as media. Extensions a profile adds to its forbidden list are a preference
+    and are left out.
+    """
+    if report.result != ValidationResult.FAILED_FORBIDDEN:
+        return []
+    builtin = set(file_types.EXECUTABLE_EXTENSIONS)
+    return [
+        name
+        for name in report.forbidden_files
+        if os.path.splitext(name.lower())[1] in builtin
+        or torrent_contents.hasDisguisedExecutable(os.path.basename(name))
+    ]
+
+
+async def _share_malware_report(torrent_hash: str, report: ValidationReport) -> None:
+    """Report the torrent to the mesh when it failed for files Kinora always forbids."""
+    if not builtin_executable_files(report):
+        return
+    from app.services.mesh.publish import reportMalware
+
+    await reportMalware(torrent_hash, "executable")
+
+
+async def _share_validation_outcome(torrent_hash: str, report: ValidationReport, media_type, media_id) -> None:
+    """Share with the mesh that the torrent failed validation for its item, with the reason category only."""
+    from app.services.mesh import convergence
+
+    reason = convergence.validationReason(report.result)
+    if reason:
+        await convergence.noteOutcome(torrent_hash, media_type, media_id, "failed", reason)
+
+
+async def _record_validation_failure(torrent_hash: str, action: str, report: ValidationReport, media_type):
     """
     Write the failure to download history, blocklist the hash, and move the item out of
     downloading once none of its downloads are active, to completed when it has a file
-    and to wanted otherwise.
+    and to wanted otherwise. Returns the item's media type and id, when known.
     """
     from app.db import get_pool
     from app.services import hash_blocklist, media_status
 
     status_by_action = {"quarantine": "quarantined"}
+    itemType, itemId = media_type, None
     try:
         pool = await get_pool()
         async with pool.acquire() as conn:
@@ -606,3 +606,4 @@ async def _record_validation_failure(torrent_hash: str, action: str, report: Val
                     await media_status.releaseDownloadingStatus(conn, itemType, itemId)
     except Exception as e:
         logger.error(f"Could not record validation failure for {torrent_hash[:8]}: {e}")
+    return itemType, itemId

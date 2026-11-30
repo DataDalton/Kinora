@@ -8,6 +8,10 @@ import Link from "next/link";
 import { ArrowLeft } from "lucide-react";
 import { useState, useEffect, useRef } from "react";
 import MediaDetailModal from "@/components/MediaDetailModal";
+import SelectDropdown from "@/components/SelectDropdown";
+import PosterPlaceholder from "@/components/PosterPlaceholder";
+import { genreColor, useDiscoverGenres } from "../genres";
+import { pageWidthClass, posterGridStyle } from "@/lib/pageLayout";
 
 interface Media {
 	id: number;
@@ -22,49 +26,15 @@ interface Media {
 	anilist_id?: number;
 }
 
-const genreConfig: Record<
-	string,
-	{ name: string; color: string; description: string }
-> = {
-	action: {
-		name: "Action",
-		color: "from-red-500 to-orange-600",
-		description: "High-octane thrills and intense action sequences",
-	},
-	comedy: {
-		name: "Comedy",
-		color: "from-yellow-500 to-amber-600",
-		description: "Laugh out loud with the funniest shows and movies",
-	},
-	drama: {
-		name: "Drama",
-		color: "from-purple-500 to-pink-600",
-		description: "Compelling stories and emotional narratives",
-	},
-	scifi: {
-		name: "Sci-Fi & Fantasy",
-		color: "from-blue-500 to-cyan-600",
-		description: "Explore futuristic worlds and magical realms",
-	},
-	horror: {
-		name: "Horror & Thriller",
-		color: "from-gray-700 to-gray-900",
-		description: "Spine-chilling scares and suspenseful thrillers",
-	},
-	romance: {
-		name: "Romance",
-		color: "from-pink-400 to-rose-600",
-		description: "Heartwarming love stories and romantic dramas",
-	},
-};
-
 export default function GenrePage() {
 	const params = useParams();
 	const genre = params.genre as string;
-	const config = genreConfig[genre] || {
-		name: "Unknown",
-		color: "from-gray-500 to-gray-700",
-		description: "",
+	const { data: genres = [] } = useDiscoverGenres();
+	const index = genres.findIndex((entry) => entry.key === genre);
+	const config = {
+		name: index >= 0 ? genres[index].name : "Unknown",
+		description: index >= 0 ? genres[index].description : "",
+		color: genreColor(index),
 	};
 
 	const [sortBy, setSortBy] = useState("popularity");
@@ -181,7 +151,7 @@ export default function GenrePage() {
 				<div className="absolute inset-0 bg-gradient-to-t from-black/95 via-black/80 to-black/70" />
 
 				{/* Content */}
-				<div className="relative container mx-auto px-6 py-16">
+				<div className={`relative ${pageWidthClass("wide")} py-16`}>
 					<Link
 						href="/discover"
 						className="inline-flex items-center gap-2 text-white/80 hover:text-white transition mb-6"
@@ -199,7 +169,7 @@ export default function GenrePage() {
 			</div>
 
 			{/* Content Section */}
-			<div className="container mx-auto px-6 py-8">
+			<div className={`${pageWidthClass("wide")} py-8`}>
 				{/* Filters Section */}
 				<div className="bg-card border-2 border-border rounded-lg p-6 mb-8">
 					<div className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -207,35 +177,39 @@ export default function GenrePage() {
 							<label className="block text-sm font-medium mb-2">
 								Sort By
 							</label>
-							<select
+							<SelectDropdown
 								value={sortBy}
-								onChange={(e) => setSortBy(e.target.value)}
-								className="w-full px-4 py-2 bg-background border-2 border-border rounded-lg focus:outline-none focus:border-primary"
-							>
-								<option value="popularity">Most Popular</option>
-								<option value="rating">Highest Rated</option>
-								<option value="release_date">
-									Newest First
-								</option>
-								<option value="title">Title (A-Z)</option>
-							</select>
+								options={[
+									{
+										value: "popularity",
+										label: "Most Popular",
+									},
+									{ value: "rating", label: "Highest Rated" },
+									{
+										value: "release_date",
+										label: "Newest First",
+									},
+									{ value: "title", label: "Title (A-Z)" },
+								]}
+								onChange={setSortBy}
+								ariaLabel="Sort By"
+							/>
 						</div>
 						<div>
 							<label className="block text-sm font-medium mb-2">
 								Media Type
 							</label>
-							<select
+							<SelectDropdown
 								value={mediaTypeFilter}
-								onChange={(e) =>
-									setMediaTypeFilter(e.target.value)
-								}
-								className="w-full px-4 py-2 bg-background border-2 border-border rounded-lg focus:outline-none focus:border-primary"
-							>
-								<option value="all">All Types</option>
-								<option value="movie">Movies Only</option>
-								<option value="show">TV Shows Only</option>
-								<option value="anime">Anime Only</option>
-							</select>
+								options={[
+									{ value: "all", label: "All Types" },
+									{ value: "movie", label: "Movies Only" },
+									{ value: "show", label: "TV Shows Only" },
+									{ value: "anime", label: "Anime Only" },
+								]}
+								onChange={setMediaTypeFilter}
+								ariaLabel="Media Type"
+							/>
 						</div>
 					</div>
 				</div>
@@ -245,7 +219,7 @@ export default function GenrePage() {
 					</div>
 				) : allResults.length > 0 ? (
 					<>
-						<div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
+						<div className="grid gap-4" style={posterGridStyle}>
 							{allResults.map((item: Media) => {
 								const isAnime = item.media_type === "anime";
 								return (
@@ -258,16 +232,20 @@ export default function GenrePage() {
 										className="bg-card text-card-foreground rounded-lg shadow overflow-hidden hover:shadow-lg transition cursor-pointer"
 									>
 										<div className="relative aspect-[2/3]">
-											<Image
-												src={getPosterUrl(
-													item.poster_path,
-													isAnime,
-												)}
-												alt={getTitle(item)}
-												className="w-full h-full object-cover"
-												width={500}
-												height={750}
-											/>
+											{item.poster_path ? (
+												<Image
+													src={getPosterUrl(
+														item.poster_path,
+														isAnime,
+													)}
+													alt={getTitle(item)}
+													className="w-full h-full object-cover"
+													width={500}
+													height={750}
+												/>
+											) : (
+												<PosterPlaceholder className="w-full h-full" />
+											)}
 										</div>
 										<div className="p-3">
 											<h3

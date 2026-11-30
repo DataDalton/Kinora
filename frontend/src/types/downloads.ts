@@ -37,6 +37,11 @@ export interface ValidationReport {
 	message: string;
 }
 
+// qBittorrent's per-torrent share-limit values. A torrent at SHARE_LIMIT_USE_GLOBAL follows
+// the global limits Kinora writes into qBittorrent.
+export const SHARE_LIMIT_USE_GLOBAL = -2;
+export const SHARE_LIMIT_NONE = -1;
+
 export interface Torrent {
 	hash: string;
 	name: string;
@@ -58,6 +63,8 @@ export interface Torrent {
 	added_on: number | null;
 	completion_on: number | null;
 	ratio_limit: number;
+	// Kinora's global ratio limit, which applies while ratio_limit follows the global limit. null is no limit.
+	global_ratio_limit?: number | null;
 	seeding_time: number;
 	seeding_time_limit: number;
 	inactive_seeding_time_limit: number;
@@ -151,6 +158,8 @@ export interface AddTorrentInput {
 	category?: string;
 	save_path?: string;
 	tags?: string[];
+	// Only sent after the user ticked the mesh malware confirmation in the add dialog.
+	confirmed_mesh_warning?: boolean;
 }
 
 export interface AutomationSettings {
@@ -174,6 +183,7 @@ export interface AutomationSettings {
 	vpn_kill_switch_enabled: boolean;
 	vpn_port_sync_enabled: boolean;
 	vpn_forwarded_port: number | null;
+	mesh_forwarded_port: number | null;
 	dl_limit_kbps: number;
 	up_limit_kbps: number;
 	alt_dl_limit_kbps: number;
@@ -189,7 +199,24 @@ export interface DownloadSettings {
 	allow_profile_seed_override?: boolean;
 	automation: AutomationSettings;
 	gluetun_api_key_set?: boolean;
+	automation_limits: AutomationLimits;
+	indexer_rule_defaults: IndexerRuleDefaults;
 }
+
+export type DiskFreeUnit = AutomationSettings["disk_min_free_unit"];
+
+// Accepted ranges of the automation values, as GET /downloads/settings serves them.
+export type AutomationLimits = {
+	fields: Partial<
+		Record<keyof AutomationSettings, { min?: number; max?: number }>
+	>;
+	disk_min_free_by_unit: Record<
+		DiskFreeUnit,
+		{ min: number; max: number; step: number; default: number }
+	>;
+};
+
+export type IndexerRuleDefaults = Omit<IndexerSeedRule, "id" | "indexer">;
 
 export interface DownloadSettingsUpdate {
 	seed_ratio_limit: number | null;

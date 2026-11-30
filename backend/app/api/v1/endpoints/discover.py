@@ -271,6 +271,70 @@ async def get_top_rated(
         return {"results": []}
 
 
+# The genres Discover offers, in the order it shows them, with the TMDB movie and TV genre ids
+# and the AniList genre each one searches, the short label for its row and the title and text
+# of its own page.
+GENRES = {
+    "action": {
+        "tmdb_movie": [28],
+        "tmdb_tv": [10759],
+        "anilist": "Action",
+        "label": "Action",
+        "name": "Action",
+        "description": "High-octane thrills and intense action sequences",
+    },
+    "comedy": {
+        "tmdb_movie": [35],
+        "tmdb_tv": [35],
+        "anilist": "Comedy",
+        "label": "Comedy",
+        "name": "Comedy",
+        "description": "Laugh out loud with the funniest shows and movies",
+    },
+    "drama": {
+        "tmdb_movie": [18],
+        "tmdb_tv": [18],
+        "anilist": "Drama",
+        "label": "Drama",
+        "name": "Drama",
+        "description": "Compelling stories and emotional narratives",
+    },
+    "scifi": {
+        "tmdb_movie": [878],
+        "tmdb_tv": [10765],
+        "anilist": "Sci-Fi",
+        "label": "Sci-Fi",
+        "name": "Sci-Fi & Fantasy",
+        "description": "Explore futuristic worlds and magical realms",
+    },
+    "horror": {
+        "tmdb_movie": [27],
+        "tmdb_tv": [9648, 80],
+        "anilist": "Horror",
+        "label": "Horror",
+        "name": "Horror & Thriller",
+        "description": "Spine-chilling scares and suspenseful thrillers",
+    },
+    "romance": {
+        "tmdb_movie": [10749],
+        "tmdb_tv": [10749],
+        "anilist": "Romance",
+        "label": "Romance",
+        "name": "Romance",
+        "description": "Heartwarming love stories and romantic dramas",
+    },
+}
+
+
+@router.get("/genres")
+async def list_genres(current_user: User = Depends(get_current_user)) -> List[Dict[str, str]]:
+    """The genres Discover offers, in display order, with the label and page text of each."""
+    return [
+        {"key": key, "label": info["label"], "name": info["name"], "description": info["description"]}
+        for key, info in GENRES.items()
+    ]
+
+
 @router.get("/genre")
 async def get_by_genre(
     genre: str,
@@ -282,15 +346,6 @@ async def get_by_genre(
     """
     Get content by genre from TMDB and Anilist with pagination and sorting
     """
-    genre_mapping = {
-        "action": {"tmdb_movie": [28], "tmdb_tv": [10759], "anilist": "Action"},
-        "comedy": {"tmdb_movie": [35], "tmdb_tv": [35], "anilist": "Comedy"},
-        "drama": {"tmdb_movie": [18], "tmdb_tv": [18], "anilist": "Drama"},
-        "scifi": {"tmdb_movie": [878], "tmdb_tv": [10765], "anilist": "Sci-Fi"},
-        "horror": {"tmdb_movie": [27], "tmdb_tv": [9648, 80], "anilist": "Horror"},
-        "romance": {"tmdb_movie": [10749], "tmdb_tv": [10749], "anilist": "Romance"},
-    }
-
     sort_mapping = {
         "popularity": "popularity.desc",
         "rating": "vote_average.desc",
@@ -300,7 +355,7 @@ async def get_by_genre(
 
     try:
         all_results = []
-        genre_info = genre_mapping.get(genre.lower())
+        genre_info = GENRES.get(genre.lower())
 
         if not genre_info:
             return {"results": []}

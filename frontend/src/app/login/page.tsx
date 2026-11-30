@@ -7,6 +7,11 @@ import { LogIn, Loader2, Film, Globe } from "lucide-react";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import HolographicGrid from "@/components/HolographicGrid";
+import {
+	isCompleteTwoFactorCode,
+	normalizeTwoFactorInput,
+	type TwoFactorCodeLengths,
+} from "@/lib/twoFactorCode";
 
 interface OIDCProvider {
 	id: number;
@@ -44,6 +49,10 @@ export default function LoginPage() {
 	const [webauthnEnabled, setWebauthnEnabled] = useState(false);
 	const [challenge, setChallenge] = useState("");
 	const [totpCode, setTotpCode] = useState("");
+	const [codeLengths, setCodeLengths] = useState<TwoFactorCodeLengths>({
+		totpCodeLength: 0,
+		backupCodeLength: 0,
+	});
 
 	useEffect(() => {
 		const checkForwardAuth = async () => {
@@ -117,6 +126,10 @@ export default function LoginPage() {
 				setTotpEnabled(data.totp_enabled);
 				setWebauthnEnabled(data.webauthn_enabled);
 				setChallenge(data.challenge);
+				setCodeLengths({
+					totpCodeLength: data.totp_code_length,
+					backupCodeLength: data.backup_code_length,
+				});
 				setLoading(false);
 				return;
 			}
@@ -474,21 +487,20 @@ export default function LoginPage() {
 											htmlFor="totp-code"
 											className="block text-sm font-semibold text-foreground mb-2"
 										>
-											Authenticator Code
+											Authenticator or Backup Code
 										</label>
 										<input
 											id="totp-code"
 											name="totp-code"
 											type="text"
-											inputMode="numeric"
-											pattern="[0-9]*"
-											maxLength={6}
+											autoComplete="one-time-code"
+											autoCapitalize="characters"
 											value={totpCode}
 											onChange={(e) =>
 												setTotpCode(
-													e.target.value.replace(
-														/[^0-9]/g,
-														"",
+													normalizeTwoFactorInput(
+														e.target.value,
+														codeLengths,
 													),
 												)
 											}
@@ -499,15 +511,26 @@ export default function LoginPage() {
 												"focus:outline-none focus:border-primary focus:ring-4 focus:ring-ring/20",
 												"transition-all duration-200",
 											)}
-											placeholder="000000"
+											placeholder={"0".repeat(
+												codeLengths.totpCodeLength,
+											)}
 											autoFocus
 										/>
+										<p className="mt-2 text-xs text-muted-foreground">
+											Enter the code from your
+											authenticator app, or one of your
+											backup codes.
+										</p>
 									</div>
 									<button
 										type="button"
 										onClick={handleVerify2FA}
 										disabled={
-											loading || totpCode.length !== 6
+											loading ||
+											!isCompleteTwoFactorCode(
+												totpCode,
+												codeLengths,
+											)
 										}
 										className={cn(
 											"w-full flex items-center justify-center gap-2 py-3 px-4 rounded-lg",

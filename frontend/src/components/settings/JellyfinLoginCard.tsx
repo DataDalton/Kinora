@@ -1,19 +1,18 @@
 "use client";
 
-import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
 	CheckCircle,
 	Copy,
 	ExternalLink,
-	Eye,
-	EyeOff,
 	KeyRound,
 	Loader2,
+	RotateCw,
 	XCircle,
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { useToast } from "@/components/toast/ToastProvider";
+import MaskedValue from "@/components/MaskedValue";
 
 interface JellyfinLogin {
 	username: string;
@@ -22,7 +21,7 @@ interface JellyfinLogin {
 }
 
 export interface JellyfinSetupStatus {
-	state: "waiting" | "linked" | "manual" | "error" | string;
+	state: "waiting" | "linked" | "manual" | "error" | "unreachable" | string;
 	message: string;
 }
 
@@ -31,12 +30,16 @@ export interface JellyfinSetupStatus {
 export default function JellyfinLoginCard({
 	status,
 	linked,
+	onRetry,
+	retrying,
 }: {
 	status: JellyfinSetupStatus | null;
 	linked: boolean;
+	// Starts linking again after Jellyfin did not answer or linking failed.
+	onRetry: () => void;
+	retrying: boolean;
 }) {
 	const toast = useToast();
-	const [revealed, setRevealed] = useState(false);
 
 	const { data: login } = useQuery({
 		queryKey: ["jellyfin-login"],
@@ -71,7 +74,7 @@ export default function JellyfinLoginCard({
 					icon: <CheckCircle className="w-4 h-4 text-green-500" />,
 					text: "Linked automatically. Library updates are on.",
 				}
-			: state === "manual" || state === "error"
+			: state === "manual" || state === "error" || state === "unreachable"
 				? {
 						icon: <XCircle className="w-4 h-4 text-destructive" />,
 						text: status?.message ?? "Linking did not finish",
@@ -107,9 +110,22 @@ export default function JellyfinLoginCard({
 				library, and adding, moving or removing a root folder updates
 				the libraries to match.
 			</p>
-			<div className="flex items-center gap-2 text-sm mb-3">
+			<div className="flex flex-wrap items-center gap-2 text-sm mb-3">
 				{stateLine.icon}
 				<span>{stateLine.text}</span>
+				{(state === "unreachable" || state === "error") && (
+					<button
+						type="button"
+						onClick={onRetry}
+						disabled={retrying}
+						className="flex items-center gap-1 px-2 py-1 text-xs rounded bg-muted hover:bg-muted/80 transition cursor-pointer disabled:opacity-50"
+					>
+						<RotateCw
+							className={`w-3.5 h-3.5 ${retrying ? "animate-spin" : ""}`}
+						/>
+						Try again
+					</button>
+				)}
 			</div>
 			<div className="flex flex-wrap items-center gap-3 text-sm">
 				<span>
@@ -118,21 +134,7 @@ export default function JellyfinLoginCard({
 				</span>
 				<span className="flex items-center gap-2">
 					<span className="text-muted-foreground">Password </span>
-					<span className="font-mono">
-						{revealed ? login.password : "••••••••••••"}
-					</span>
-					<button
-						type="button"
-						onClick={() => setRevealed(!revealed)}
-						className="p-1.5 bg-muted rounded hover:bg-muted/80 transition cursor-pointer"
-						title={revealed ? "Hide password" : "Show password"}
-					>
-						{revealed ? (
-							<EyeOff className="w-3.5 h-3.5" />
-						) : (
-							<Eye className="w-3.5 h-3.5" />
-						)}
-					</button>
+					<MaskedValue value={login.password} label="password" />
 					<button
 						type="button"
 						onClick={copyPassword}

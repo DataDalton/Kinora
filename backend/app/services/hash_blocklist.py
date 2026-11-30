@@ -11,6 +11,8 @@ import base64
 import re
 from typing import Optional
 
+from app.services import media_types
+
 SCOPE_ITEM = "item"
 SCOPE_ALL = "all"
 
@@ -76,7 +78,7 @@ async def blockHash(conn, infoHash, releaseTitle, reason, mediaType, mediaId, sc
         INSERT INTO blocklist (media_type, media_id, release_title, reason, info_hash, scope)
         VALUES ($1, $2, $3, $4, $5, $6)
         """,
-        mediaType or "manual",
+        mediaType or media_types.UNMAPPED_KEY,
         mediaId or 0,
         releaseTitle or infoHash,
         reason,

@@ -3,18 +3,166 @@ from dataclasses import dataclass, fields as dataclass_fields
 import logging
 import re
 import math
+from functools import lru_cache
 
+from app.services import file_types, media_types, release_trust, release_vocab, repacks
 from app.services.indexers.base import TorrentRelease
-from app.services.quality_definitions import QualityHierarchy
 from app.services.release_language import MULTI_LANGUAGE, detectLanguage, languageAllowed
+from app.core.clock import utcNow
 
 logger = logging.getLogger(__name__)
+
+
+@lru_cache(maxsize=4096)
+def _parsedTitle(title: str) -> dict:
+    """Quality fields of a release name, cached since one search scores each name several times."""
+    return release_vocab.parseVideoTitle(title)
+
 
 # Language priority points. The first profile language earns the maximum, each later
 # position earns one step less, and no listed language drops below the floor.
 LANGUAGE_SCORE_MAX = 30
 LANGUAGE_SCORE_STEP = 10
 LANGUAGE_SCORE_FLOOR = 5
+
+# Weighted sort shares for seeders, size and recency in a new profile, in percent.
+DEFAULT_SORT_WEIGHTS = {"seeder_weight": 40, "size_weight": 40, "recency_weight": 20}
+
+
+def _choice(value: str, label: str, description: str, example: Optional[str] = None) -> dict:
+    entry = {"value": value, "label": label, "description": description}
+    if example is not None:
+        entry["example"] = example
+    return entry
+
+
+_REPACK_CHOICES = {
+    "download": _choice(
+        "download",
+        "Download Fixed Versions",
+        "When the group that made a file releases a REPACK or PROPER of it at the same resolution, download it "
+        "and replace the file. Works with or without Auto Upgrade",
+    ),
+    "prefer": _choice(
+        "prefer",
+        "Prefer Only",
+        "Rank a REPACK or PROPER above the original when choosing a release. A file already downloaded is kept",
+    ),
+    "ignore": _choice("ignore", "Ignore", "Treat a REPACK or PROPER like any other release"),
+}
+
+# The values each single choice profile setting accepts, in the order the profile editor
+# shows them, with the label and description it prints for each.
+PROFILE_CHOICES = {
+    "release_group_mode": (
+        _choice(
+            "prefer",
+            "Prefer",
+            "Releases from these groups rank higher, earlier groups first. Other groups are still allowed.",
+        ),
+        _choice(
+            "require",
+            "Require",
+            "Only releases from these groups are downloaded. A release whose group cannot be read is skipped.",
+        ),
+    ),
+    "regex_mode": (
+        _choice("exclude", "Must not match", "Releases whose title matches the pattern are skipped."),
+        _choice("include", "Must match", "Only releases whose title matches the pattern are kept."),
+    ),
+    "anime_audio_preference": (
+        _choice(
+            "any",
+            "No preference",
+            "Single and dual audio releases rank the same.",
+            "Japanese audio, or Japanese and English",
+        ),
+        _choice(
+            "prefer_dual",
+            "Prefer dual audio",
+            "Dual audio releases rank higher. Single audio is still downloaded when nothing else matches.",
+            "Picks [Dual Audio] over Japanese only",
+        ),
+        _choice(
+            "dual_only",
+            "Dual audio only",
+            "Only dual audio releases are downloaded. Fewer releases match.",
+            "Skips Japanese only releases",
+        ),
+    ),
+    "repack_policy": tuple(_REPACK_CHOICES[policy] for policy in repacks.REPACK_POLICIES),
+    "upgrade_replace_policy": (
+        _choice("keep_old", "Keep Old", "Keep the old file in place (no automatic deletion)"),
+        _choice(
+            "delete_old",
+            "Delete Old",
+            "Delete the previous file and its subtitles after importing the upgrade. Only files inside the "
+            "item's own library folder are deleted, never anything in the download folder",
+        ),
+        _choice("keep_versions", "Keep Versions", "Keep every quality version in the media folder (Jellyfin-style)"),
+    ),
+    "search_sort_preference": (
+        _choice(
+            "weighted", "Best Overall", "Weighted score combining seeders, size, and recency for best overall result"
+        ),
+        _choice("seeders", "Highest Seeders", "Prioritize torrents with the most seeders for faster downloads"),
+        _choice("size", "File Size", "Sort by file size (preferring sizes within your min/max range)"),
+        _choice("date", "Most Recent", "Prioritize the most recently uploaded torrents"),
+    ),
+    "season_pack_preference": (
+        _choice(
+            "prefer", "Prefer Season Packs", "Try season packs first, fall back to individual episodes if not found"
+        ),
+        _choice("only", "Season Packs Only", "Only download complete season packs, reject individual episodes"),
+        _choice("avoid", "Individual Episodes", "Only download individual episodes, reject season packs"),
+    ),
+    "validation_mode": (
+        _choice("allowlist", "Allowlist", "Only allow specific file extensions per media type"),
+        _choice("blocklist", "Blocklist", "Block specific file extensions, allow everything else"),
+    ),
+    "validation_failure_action": (
+        _choice("pause_notify", "Pause & Notify", "Keep torrent paused and notify user for manual review"),
+        _choice("delete", "Delete", "Automatically delete torrent and downloaded files"),
+        _choice("quarantine", "Quarantine", "Move to quarantine category for later review"),
+    ),
+}
+
+
+def choiceValues(setting: str) -> tuple:
+    """The values a single choice profile setting accepts, in editor order."""
+    return tuple(entry["value"] for entry in PROFILE_CHOICES[setting])
+
+
+# Single value settings a new profile starts with. The profile dataclass, the create
+# request and the profile editor all take their defaults from here.
+PROFILE_DEFAULTS = {
+    "upgrade_allowed": True,
+    "upgrade_replace_policy": "keep_old",
+    "repack_policy": repacks.DEFAULT_REPACK_POLICY,
+    "release_group_mode": "prefer",
+    "regex_mode": "exclude",
+    **DEFAULT_SORT_WEIGHTS,
+    "search_sort_preference": "weighted",
+    "season_pack_preference": "prefer",
+    "search_timeout": 30,
+    "max_retries": 3,
+    "max_results": 100,
+    "min_seeds": 1,
+    "anime_allow_hardsub": False,
+    "anime_audio_preference": "any",
+    "anime_audio_language": "ja",
+    "anime_subtitle_language": "en",
+    "music_embed_lyrics": True,
+    "music_embed_artwork": True,
+    "media_server": "jellyfin",
+    "use_hardlinks": True,
+    "import_extra_files": True,
+    "safety_template": release_trust.DEFAULT_TEMPLATE_FOR_NEW_PROFILES,
+    "validation_enabled": True,
+    "validation_mode": "allowlist",
+    "validation_failure_action": "pause_notify",
+    "seed_then_cleanup": False,
+}
 
 
 @dataclass
@@ -74,46 +222,48 @@ class MediaProfile:
     # Common settings
     languages: Optional[List[str]] = None
     subtitle_languages: Optional[List[str]] = None
-    upgrade_allowed: bool = True
+    upgrade_allowed: bool = PROFILE_DEFAULTS["upgrade_allowed"]
     release_groups: Optional[List[str]] = None
-    release_group_mode: str = "prefer"
+    release_group_mode: str = PROFILE_DEFAULTS["release_group_mode"]
     regex_filters: Optional[List[str]] = None
-    regex_mode: str = "exclude"
+    regex_mode: str = PROFILE_DEFAULTS["regex_mode"]
     # Anime release rules. Subtitle and audio types are read from Nyaa titles.
-    anime_allow_hardsub: bool = False
-    anime_audio_preference: str = "any"
-    anime_audio_language: str = "ja"
-    anime_subtitle_language: str = "en"
-    seeder_weight: int = 34
-    size_weight: int = 33
-    recency_weight: int = 33
-    search_sort_preference: str = "weighted"
-    season_pack_preference: str = "prefer"
-    search_timeout: int = 30
-    max_retries: int = 3
-    max_results: int = 100
-    min_seeds: int = 1
-    media_server: str = "jellyfin"
-    upgrade_replace_policy: str = "keep_old"
+    anime_allow_hardsub: bool = PROFILE_DEFAULTS["anime_allow_hardsub"]
+    anime_audio_preference: str = PROFILE_DEFAULTS["anime_audio_preference"]
+    anime_audio_language: str = PROFILE_DEFAULTS["anime_audio_language"]
+    anime_subtitle_language: str = PROFILE_DEFAULTS["anime_subtitle_language"]
+    seeder_weight: int = PROFILE_DEFAULTS["seeder_weight"]
+    size_weight: int = PROFILE_DEFAULTS["size_weight"]
+    recency_weight: int = PROFILE_DEFAULTS["recency_weight"]
+    search_sort_preference: str = PROFILE_DEFAULTS["search_sort_preference"]
+    season_pack_preference: str = PROFILE_DEFAULTS["season_pack_preference"]
+    search_timeout: int = PROFILE_DEFAULTS["search_timeout"]
+    max_retries: int = PROFILE_DEFAULTS["max_retries"]
+    max_results: int = PROFILE_DEFAULTS["max_results"]
+    min_seeds: int = PROFILE_DEFAULTS["min_seeds"]
+    media_server: str = PROFILE_DEFAULTS["media_server"]
+    upgrade_replace_policy: str = PROFILE_DEFAULTS["upgrade_replace_policy"]
+    repack_policy: str = PROFILE_DEFAULTS["repack_policy"]
     # Torrent validation settings
-    validation_enabled: bool = True
-    validation_mode: str = "allowlist"
+    validation_enabled: bool = PROFILE_DEFAULTS["validation_enabled"]
+    validation_mode: str = PROFILE_DEFAULTS["validation_mode"]
     forbidden_extensions: Optional[List[str]] = None
-    validation_failure_action: str = "pause_notify"
+    validation_failure_action: str = PROFILE_DEFAULTS["validation_failure_action"]
     movie_allowed_extensions: Optional[List[str]] = None
     show_allowed_extensions: Optional[List[str]] = None
     anime_allowed_extensions: Optional[List[str]] = None
     music_allowed_extensions: Optional[List[str]] = None
     # Extra files imported from a torrent. None for never_import_extensions means the default list.
-    import_extra_files: bool = True
+    import_extra_files: bool = PROFILE_DEFAULTS["import_extra_files"]
     never_import_extensions: Optional[List[str]] = None
     # Which releases the profile may download: trusted, balanced or open (see release_trust).
-    safety_template: str = "open"
+    # A row without one is read as the fallback template, the way release_trust treats it.
+    safety_template: str = release_trust.FALLBACK_TEMPLATE
     # Seeding cascade overrides (None = inherit global download-client default)
     seed_ratio_limit: Optional[float] = None
     seed_time_limit: Optional[int] = None
     inactive_seed_time_limit: Optional[int] = None
-    seed_then_cleanup: bool = False
+    seed_then_cleanup: bool = PROFILE_DEFAULTS["seed_then_cleanup"]
     auto_recovery: Optional[bool] = None
 
     @classmethod
@@ -146,122 +296,42 @@ class MediaProfile:
         Returns:
             List of allowed file extensions (with leading dot)
         """
-        # Map media type to attribute name
-        type_map = {
-            "movie": "movie_allowed_extensions",
-            "show": "show_allowed_extensions",
-            "anime": "anime_allowed_extensions",
-            "album": "music_allowed_extensions",
-            "music": "music_allowed_extensions",
-        }
+        type_specific = self._typeSetting(media_type, "allowed_extensions")
+        if type_specific:
+            return type_specific
 
-        attr_name = type_map.get(media_type)
-        if attr_name:
-            type_specific = getattr(self, attr_name, None)
-            if type_specific:
-                return type_specific
+        # Defaults apply only when the type has no list of its own.
+        return list(file_types.DEFAULT_ALLOWED.get(media_types.profilePrefix(media_type) or "", []))
 
-        # Default extensions by media type (only used if type-specific not configured)
-        defaults = {
-            "movie": [".mkv", ".mp4", ".avi", ".m4v", ".mov", ".wmv", ".flv", ".webm", ".ts"],
-            "show": [".mkv", ".mp4", ".avi", ".m4v", ".mov", ".wmv", ".flv", ".webm", ".ts"],
-            "anime": [".mkv", ".mp4", ".avi", ".m4v"],
-            "album": [".flac", ".mp3", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".wma"],
-            "music": [".flac", ".mp3", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".wma"],
-        }
-        return defaults.get(media_type, [])
+    def _typeSetting(self, media_type: Optional[str], field: str):
+        """A per-type setting such as show_resolutions, or None when the type has no such column."""
+        column = media_types.profileColumn(media_type, field)
+        return getattr(self, column, None) if column else None
 
     def get_resolutions_for_type(self, media_type: str) -> List[str]:
-        """Get resolutions for specific media type."""
-        type_map = {
-            "movie": "movie_resolutions",
-            "show": "show_resolutions",
-            "anime": "anime_resolutions",
-        }
-        attr = type_map.get(media_type)
-        if attr:
-            return getattr(self, attr, None) or []
-        return []
+        return self._typeSetting(media_type, "resolutions") or []
 
     def get_codecs_for_type(self, media_type: str) -> List[str]:
-        """Get codecs for specific media type."""
-        type_map = {
-            "movie": "movie_codecs",
-            "show": "show_codecs",
-            "anime": "anime_codecs",
-        }
-        attr = type_map.get(media_type)
-        if attr:
-            return getattr(self, attr, None) or []
-        return []
+        return self._typeSetting(media_type, "codecs") or []
 
     def get_sources_for_type(self, media_type: str) -> List[str]:
-        """Get sources for specific media type."""
-        type_map = {
-            "movie": "movie_sources",
-            "show": "show_sources",
-            "anime": "anime_sources",
-        }
-        attr = type_map.get(media_type)
-        if attr:
-            return getattr(self, attr, None) or []
-        return []
+        return self._typeSetting(media_type, "sources") or []
 
     def get_audio_codecs_for_type(self, media_type: str) -> List[str]:
-        """Get audio codecs for specific media type."""
-        type_map = {
-            "movie": "movie_audio_codecs",
-            "show": "show_audio_codecs",
-            "anime": "anime_audio_codecs",
-        }
-        attr = type_map.get(media_type)
-        if attr:
-            return getattr(self, attr, None) or []
-        return []
+        return self._typeSetting(media_type, "audio_codecs") or []
 
     def get_audio_channels_for_type(self, media_type: str) -> List[str]:
-        """Get audio channels for specific media type."""
-        type_map = {
-            "movie": "movie_audio_channels",
-            "show": "show_audio_channels",
-            "anime": "anime_audio_channels",
-        }
-        attr = type_map.get(media_type)
-        if attr:
-            return getattr(self, attr, None) or []
-        return []
+        return self._typeSetting(media_type, "audio_channels") or []
 
     def get_hdr_formats_for_type(self, media_type: str) -> List[str]:
-        """Get HDR formats for specific media type."""
-        type_map = {
-            "movie": "movie_hdr_formats",
-            "show": "show_hdr_formats",
-            "anime": "anime_hdr_formats",
-        }
-        attr = type_map.get(media_type)
-        if attr:
-            return getattr(self, attr, None) or []
-        return []
+        return self._typeSetting(media_type, "hdr_formats") or []
 
     def get_editions_for_type(self, media_type: str) -> List[str]:
-        """Get editions for specific media type (movies only)."""
-        if media_type == "movie":
-            return self.movie_editions or []
-        return []
+        """Editions exist for movies only, so other types have no column and get an empty list."""
+        return self._typeSetting(media_type, "editions") or []
 
     def get_indexers_for_type(self, media_type: str) -> Optional[List[str]]:
-        """Get indexers for specific media type."""
-        type_map = {
-            "movie": "movie_indexers",
-            "show": "show_indexers",
-            "anime": "anime_indexers",
-            "album": "music_indexers",
-            "music": "music_indexers",
-        }
-        attr = type_map.get(media_type)
-        if attr:
-            return getattr(self, attr, None)
-        return None
+        return self._typeSetting(media_type, "indexers")
 
     def get_size_limits_for_type(self, media_type: str) -> tuple[Optional[int], Optional[int]]:
         """
@@ -269,20 +339,12 @@ class MediaProfile:
         MB (1024-based, as the profile editor enters them) and releases carry bytes, so
         the stored values are converted here for every comparison.
         """
-        type_map = {
-            "movie": ("movie_min_size", "movie_max_size"),
-            "show": ("show_min_size", "show_max_size"),
-            "anime": ("anime_min_size", "anime_max_size"),
-        }
-        attrs = type_map.get(media_type)
-        if attrs:
-            min_mb = getattr(self, attrs[0], None)
-            max_mb = getattr(self, attrs[1], None)
-            return (
-                min_mb * 1024 * 1024 if min_mb else None,
-                max_mb * 1024 * 1024 if max_mb else None,
-            )
-        return (None, None)
+        min_mb = self._typeSetting(media_type, "min_size")
+        max_mb = self._typeSetting(media_type, "max_size")
+        return (
+            min_mb * 1024 * 1024 if min_mb else None,
+            max_mb * 1024 * 1024 if max_mb else None,
+        )
 
 
 class MediaProfileService:
@@ -291,13 +353,12 @@ class MediaProfileService:
     Uses comprehensive quality definitions for detailed scoring
     """
 
-    # Use QualityHierarchy from quality_definitions for scoring
-    QUALITY_HIERARCHY = QualityHierarchy.RESOLUTION_SCORES
-    CODEC_HIERARCHY = QualityHierarchy.CODEC_SCORES
-    SOURCE_HIERARCHY = QualityHierarchy.SOURCE_SCORES
-    AUDIO_HIERARCHY = QualityHierarchy.AUDIO_CODEC_SCORES
-    HDR_HIERARCHY = QualityHierarchy.HDR_SCORES
-    EDITION_HIERARCHY = QualityHierarchy.EDITION_SCORES
+    QUALITY_HIERARCHY = release_vocab.RESOLUTION_SCORES
+    CODEC_HIERARCHY = release_vocab.CODEC_SCORES
+    SOURCE_HIERARCHY = release_vocab.SOURCE_SCORES
+    AUDIO_HIERARCHY = release_vocab.AUDIO_SCORES
+    HDR_HIERARCHY = release_vocab.HDR_SCORES
+    EDITION_HIERARCHY = release_vocab.EDITION_SCORES
 
     async def get_profile(self, profile_id: int, conn=None) -> Optional[MediaProfile]:
         """
@@ -342,14 +403,23 @@ class MediaProfileService:
         if blocked_uploaders and release.uploader in blocked_uploaders:
             return -1.0
 
-        # Quality score (0-100 points)
+        # Quality score (0-100 points). The rejection reads the title, like every hard filter.
         quality_score = self._score_quality(release.quality, profile, media_type)
         if quality_score < 0:
             return -1.0
+
+        # What mesh members agree the files really hold replaces what the title claims, for
+        # scoring only. A measured value outside the profile's lists scores nothing rather
+        # than rejecting the release, so mesh data never acts as a filter.
+        from app.services.mesh.truth import scoringView
+
+        scored = scoringView(release, profile, media_type)
+        if scored is not release:
+            quality_score = max(0.0, self._score_quality(scored.quality, profile, media_type))
         score += quality_score
 
         # Codec score (0-30 points)
-        codec_score = self._score_codec(release.codec, profile, media_type)
+        codec_score = self._score_codec(scored.codec, profile, media_type)
         score += codec_score
 
         # Source score (0-30 points)
@@ -357,19 +427,19 @@ class MediaProfileService:
         score += source_score
 
         # Audio score (0-20 points)
-        audio_score = self._score_audio(release.audio, profile, media_type)
+        audio_score = self._score_audio(scored.audio, profile, media_type)
         score += audio_score
 
         # Resolution score (0-15 points)
-        resolution_score = self._score_resolution(release, profile, media_type)
+        resolution_score = self._score_resolution(scored, profile, media_type)
         score += resolution_score
 
         # Audio channels score (0-10 points)
-        channels_score = self._score_audio_channels(release, profile, media_type)
+        channels_score = self._score_audio_channels(scored, profile, media_type)
         score += channels_score
 
         # HDR score (0-20 points)
-        hdr_score = self._score_hdr(release, profile, media_type)
+        hdr_score = self._score_hdr(scored, profile, media_type)
         score += hdr_score
 
         # Edition score (0-10 points)
@@ -377,7 +447,7 @@ class MediaProfileService:
         score += edition_score
 
         # Language priority score (earlier in the profile's language list scores higher)
-        score += self._score_language(release, profile)
+        score += self._score_language(scored, profile)
 
         # Weighted scoring based on profile preferences
         if profile.search_sort_preference == "weighted":
@@ -429,8 +499,9 @@ class MediaProfileService:
             if (release.raw_data or {}).get("subtitle_type") == "dual_audio":
                 score += 50
 
-        # PROPER/REPACK bonus (20 points)
-        if release.is_proper or release.is_repack:
+        # A REPACK or PROPER fixes a broken release, so it ranks above the original unless
+        # the profile ignores them.
+        if (release.is_proper or release.is_repack) and repacks.prefersRepacks(profile):
             score += 20
 
         # Season pack bonus/penalty based on preference
@@ -462,51 +533,25 @@ class MediaProfileService:
         editions = profile.get_editions_for_type(media_type) if media_type else []
         min_size, max_size = profile.get_size_limits_for_type(media_type) if media_type else (None, None)
 
-        # Resolution must be in list (if specified)
-        if resolutions:
-            resolution = release.quality or self._extract_resolution(release.title)
-            if resolution and resolution not in resolutions:
-                return False
-
-        # Codec must be in list (if specified)
-        if codecs:
-            codec = release.codec or self._extract_codec(release.title)
-            if codec and codec not in codecs:
-                return False
-
-        # Source must be in list (if specified)
-        if sources:
-            source = release.source or self._extract_source(release.title)
-            if source and source not in sources:
-                return False
-
-        # Audio codec must be in list (if specified)
-        if audio_codecs:
-            audio = release.audio or self._extract_audio(release.title)
-            if audio and audio not in audio_codecs:
-                return False
-
-        # Audio channels must be in list (if specified)
-        if audio_channels:
-            channels = release.audio_channels or self._extract_audio_channels(release.title)
-            if channels and channels not in audio_channels:
-                return False
-
-        # HDR format must be in list (if specified)
-        if hdr_formats:
-            hdr = release.hdr or self._extract_hdr(release.title)
-            if hdr and hdr not in hdr_formats:
-                return False
-
-        # Edition must be in list (if specified)
-        if editions:
-            edition = release.edition or self._extract_edition(release.title)
-            if edition and edition not in editions:
+        # Each list, when set, must accept the release value. A value the name does not
+        # carry passes, since nothing says the release breaks the rule.
+        checks = (
+            ("quality", resolutions),
+            ("codec", codecs),
+            ("source", sources),
+            ("audio", audio_codecs),
+            ("audio_channels", audio_channels),
+            ("hdr", hdr_formats),
+            ("edition", editions),
+        )
+        for field, allowed in checks:
+            value = self._field(release, field)
+            if allowed and value and release_vocab.profilePosition(field, value, allowed) is None:
                 return False
 
         # Language must be in list (if specified). Multi releases pass when the list allows several languages.
         if profile.languages:
-            language = release.language or self._extract_language(release.title)
+            language = release.language or detectLanguage(release.title)
             if not languageAllowed(language, profile.languages):
                 return False
 
@@ -543,163 +588,58 @@ class MediaProfileService:
 
         return True
 
+    def _listScore(
+        self,
+        field: str,
+        value: Optional[str],
+        values: List[str],
+        hierarchy: dict,
+        weight: float,
+        top: float,
+        step: float,
+    ) -> float:
+        """
+        Points for a value a profile list accepts. Earlier list positions earn more, from
+        top down by step each, plus the value's hierarchy score times weight. A value the
+        list does not accept earns nothing.
+        """
+        position = release_vocab.profilePosition(field, value, values)
+        if position is None:
+            return 0.0
+        return hierarchy.get(value, 0) * weight + max(0, top - position * step)
+
     def _score_quality(self, quality: Optional[str], profile: MediaProfile, media_type: Optional[str] = None) -> float:
-        """
-        Score quality (resolution) based on position in list
-        Earlier in list = higher score
-        """
+        """Resolution points from its hierarchy and list position, or -1 when the list rejects it."""
         resolutions = profile.get_resolutions_for_type(media_type) if media_type else []
         if not quality or not resolutions:
             return 0.0
-
-        if quality not in resolutions:
+        if release_vocab.profilePosition("quality", quality, resolutions) is None:
             return -1.0
-
-        # Base score from hierarchy
-        base_score = self.QUALITY_HIERARCHY.get(quality, 0) * 25
-
-        # Bonus based on position in list (earlier = better)
-        try:
-            position = resolutions.index(quality)
-            position_bonus = max(0, 25 - (position * 5))  # First item gets 25, decreases by 5 per position
-            base_score += position_bonus
-        except ValueError:
-            pass
-
-        return base_score
+        return self._listScore("quality", quality, resolutions, self.QUALITY_HIERARCHY, 25, 25, 5)
 
     def _score_codec(self, codec: Optional[str], profile: MediaProfile, media_type: Optional[str] = None) -> float:
-        """
-        Score codec based on position in list
-        Earlier in list = higher score
-        """
         codecs = profile.get_codecs_for_type(media_type) if media_type else []
-        if not codec or not codecs:
-            return 0.0
-
-        if codec not in codecs:
-            return 0.0
-
-        base_score = self.CODEC_HIERARCHY.get(codec, 0) * 10
-
-        # Bonus based on position in list
-        try:
-            position = codecs.index(codec)
-            position_bonus = max(0, 15 - (position * 3))
-            base_score += position_bonus
-        except ValueError:
-            pass
-
-        return base_score
+        return self._listScore("codec", codec, codecs, self.CODEC_HIERARCHY, 10, 15, 3)
 
     def _score_source(self, source: Optional[str], profile: MediaProfile, media_type: Optional[str] = None) -> float:
-        """
-        Score source based on position in list
-        Earlier in list = higher score
-        """
         sources = profile.get_sources_for_type(media_type) if media_type else []
-        if not source or not sources:
-            return 0.0
-
-        if source not in sources:
-            return 0.0
-
-        base_score = self.SOURCE_HIERARCHY.get(source, 0) * 5
-
-        # Bonus based on position in list
-        try:
-            position = sources.index(source)
-            position_bonus = max(0, 15 - (position * 3))
-            base_score += position_bonus
-        except ValueError:
-            pass
-
-        return base_score
+        return self._listScore("source", source, sources, self.SOURCE_HIERARCHY, 5, 15, 3)
 
     def _score_audio(self, audio: Optional[str], profile: MediaProfile, media_type: Optional[str] = None) -> float:
-        """
-        Score audio codec based on position in list
-        Earlier in list = higher score
-        """
         audio_codecs = profile.get_audio_codecs_for_type(media_type) if media_type else []
-        if not audio or not audio_codecs:
-            return 0.0
-
-        if audio not in audio_codecs:
-            return 0.0
-
-        # Use comprehensive audio hierarchy
-        base_score = self.AUDIO_HIERARCHY.get(audio, 0) * 0.2
-
-        # Bonus based on position in list
-        try:
-            position = audio_codecs.index(audio)
-            position_bonus = max(0, 20 - (position * 4))
-            base_score += position_bonus
-        except ValueError:
-            pass
-
-        return base_score
+        return self._listScore("audio", audio, audio_codecs, self.AUDIO_HIERARCHY, 0.2, 20, 4)
 
     def _score_hdr(self, release: TorrentRelease, profile: MediaProfile, media_type: Optional[str] = None) -> float:
-        """
-        Score HDR format based on position in list
-        Earlier in list = higher score
-        """
         hdr_formats = profile.get_hdr_formats_for_type(media_type) if media_type else []
-        if not hdr_formats:
-            return 0.0
-
-        hdr_detected = release.hdr or self._extract_hdr(release.title)
-        if not hdr_detected:
-            return 0.0
-
-        if hdr_detected not in hdr_formats:
-            return 0.0
-
-        # Base score from hierarchy
-        score = self.HDR_HIERARCHY.get(hdr_detected, 0) * 0.1
-
-        # Bonus based on position in list
-        try:
-            position = hdr_formats.index(hdr_detected)
-            position_bonus = max(0, 20 - (position * 5))
-            score += position_bonus
-        except ValueError:
-            pass
-
-        return score
+        hdr = self._field(release, "hdr")
+        return self._listScore("hdr", hdr, hdr_formats, self.HDR_HIERARCHY, 0.1, 20, 5)
 
     def _score_edition(
         self, release: TorrentRelease, profile: MediaProfile, media_type: Optional[str] = None
     ) -> float:
-        """
-        Score edition type based on position in list
-        Earlier in list = higher score
-        """
         editions = profile.get_editions_for_type(media_type) if media_type else []
-        if not editions:
-            return 0.0
-
-        edition_detected = release.edition or self._extract_edition(release.title)
-        if not edition_detected:
-            return 0.0
-
-        if edition_detected not in editions:
-            return 0.0
-
-        # Base score from hierarchy
-        score = self.EDITION_HIERARCHY.get(edition_detected, 0) * 0.1
-
-        # Bonus based on position in list
-        try:
-            position = editions.index(edition_detected)
-            position_bonus = max(0, 10 - (position * 2))
-            score += position_bonus
-        except ValueError:
-            pass
-
-        return score
+        edition = self._field(release, "edition")
+        return self._listScore("edition", edition, editions, self.EDITION_HIERARCHY, 0.1, 10, 2)
 
     def _score_recency(self, release: TorrentRelease) -> float:
         """
@@ -709,13 +649,13 @@ class MediaProfileService:
         if not release.upload_date:
             return 0.0
 
-        from datetime import datetime, timezone
+        from datetime import timezone
 
         upload = release.upload_date
         if upload.tzinfo is None:
             upload = upload.replace(tzinfo=timezone.utc)
 
-        age_days = max(0.0, (datetime.now(timezone.utc) - upload).total_seconds() / 86400.0)
+        age_days = max(0.0, (utcNow() - upload).total_seconds() / 86400.0)
         return 50.0 * math.exp(-age_days / 30.0)
 
     @staticmethod
@@ -754,8 +694,8 @@ class MediaProfileService:
             r"S\d{1,2}\s*COMPLETE",
             r"SEASON\s*\d{1,2}\s*COMPLETE",
             r"COMPLETE\s*SEASON",
-            r"SEASON\s*\d{1,2}(?!\s*E\d{1,2})",  # S01 without E01
-            r"S\d{1,2}(?!\s*E\d{1,2})",  # S01 without episode number
+            r"SEASON\s*\d{1,2}(?!\s*E\d{1,4})",  # S01 without E01
+            r"S\d{1,2}(?!\s*E\d{1,4})",  # S01 without episode number
         ]
 
         import re
@@ -763,166 +703,15 @@ class MediaProfileService:
         for pattern in season_pack_patterns:
             if re.search(pattern, title_upper):
                 # Make sure it's not a single episode (S01E01)
-                if not re.search(r"S\d{1,2}E\d{1,2}", title_upper):
+                if not re.search(r"S\d{1,2}E\d{1,4}", title_upper):
                     return True
 
         return False
 
-    def _extract_resolution(self, title: str) -> Optional[str]:
-        """Extract resolution from title"""
-        title_upper = title.upper()
-        resolutions = ["4320P", "2160P", "1080P", "720P", "576P", "480P", "360P", "240P"]
-        for res in resolutions:
-            if res in title_upper:
-                return res.lower()
-        return None
-
-    def _extract_codec(self, title: str) -> Optional[str]:
-        """Extract codec from title"""
-        title_upper = title.upper()
-
-        if "AV1" in title_upper:
-            return "AV1"
-        elif "HEVC" in title_upper:
-            return "HEVC"
-        elif "X265" in title_upper:
-            return "x265"
-        elif "H.265" in title_upper or "H265" in title_upper:
-            return "H265"
-        elif "X264" in title_upper:
-            return "x264"
-        elif "H.264" in title_upper or "H264" in title_upper:
-            return "H264"
-        elif "XVID" in title_upper:
-            return "XVID"
-
-        return None
-
-    def _extract_source(self, title: str) -> Optional[str]:
-        """Extract source from title. Theater recordings and screeners are matched first, as whole words."""
-        from app.services.indexers.base import detect_theater_source
-
-        title_upper = title.upper()
-        theater = detect_theater_source(title_upper)
-        if theater:
-            return theater
-        if "REMUX" in title_upper:
-            return "REMUX"
-        elif "DVD-SCR" in title_upper:
-            return "DVDSCR"
-        elif "BLURAY" in title_upper or "BLU-RAY" in title_upper or "BDRIP" in title_upper:
-            return "BluRay"
-        elif "WEB-DL" in title_upper or "WEBDL" in title_upper:
-            return "WEB-DL"
-        elif "WEBRIP" in title_upper or "WEB-RIP" in title_upper:
-            return "WEBRip"
-        elif "DVD" in title_upper:
-            return "DVD"
-        elif "HDTV" in title_upper:
-            return "HDTV"
-        elif "SDTV" in title_upper:
-            return "SDTV"
-
-        return None
-
-    def _extract_audio(self, title: str) -> Optional[str]:
-        """Extract audio codec from title"""
-        title_upper = title.upper()
-
-        if (
-            "DTS-HD.MA" in title_upper
-            or "DTS.HD.MA" in title_upper
-            or "DTSHD.MA" in title_upper
-            or "DTS-HD MA" in title_upper
-        ):
-            return "DTS-HD MA"
-        elif "DTS" in title_upper:
-            return "DTS"
-        elif "FLAC" in title_upper:
-            return "FLAC"
-        elif "TRUEHD" in title_upper or "TRUE-HD" in title_upper:
-            return "TrueHD"
-        elif "ATMOS" in title_upper or "DOLBY ATMOS" in title_upper:
-            return "Dolby Atmos"
-        elif "AC3" in title_upper or "DD" in title_upper:
-            return "AC3"
-        elif "AAC" in title_upper:
-            return "AAC"
-        elif "MP3" in title_upper:
-            return "MP3"
-
-        return None
-
-    def _extract_audio_channels(self, title: str) -> Optional[str]:
-        """Extract audio channels from title"""
-        title_upper = title.upper()
-
-        # Check for Atmos first (most specific)
-        if "ATMOS" in title_upper or "DOLBY ATMOS" in title_upper:
-            return "Atmos"
-
-        # Check for channel configurations
-        if "7.1" in title_upper or "7 1" in title_upper:
-            return "7.1"
-        if "5.1" in title_upper or "5 1" in title_upper:
-            return "5.1"
-        if "2.0" in title_upper or "STEREO" in title_upper:
-            return "2.0"
-        if "MONO" in title_upper or "1.0" in title_upper:
-            return "Mono"
-
-        return None
-
-    def _extract_hdr(self, title: str) -> Optional[str]:
-        """Extract HDR format from title"""
-        title_upper = title.upper()
-
-        # Check for Dolby Vision with HDR fallback (DV HDR / hybrid) first
-        # These releases have HDR10 base layer for non-DV devices
-        hasDv = "DOLBY VISION" in title_upper or "DV" in title_upper or "DOVI" in title_upper
-        hasHdr = "HDR10" in title_upper or "HDR" in title_upper
-
-        if hasDv and hasHdr:
-            return "DV HDR"
-
-        # Pure Dolby Vision (no HDR fallback)
-        if hasDv:
-            return "Dolby Vision"
-
-        if "HDR10+" in title_upper or "HDR10PLUS" in title_upper:
-            return "HDR10+"
-        if hasHdr:
-            return "HDR10"
-        if "SDR" in title_upper:
-            return "SDR"
-
-        return None
-
-    def _extract_edition(self, title: str) -> Optional[str]:
-        """Extract edition from title"""
-        title_upper = title.upper()
-
-        editions = {
-            "IMAX": "IMAX",
-            "REMASTERED": "Remastered",
-            "DIRECTOR'S CUT": "Director's Cut",
-            "DIRECTORS CUT": "Director's Cut",
-            "UNRATED": "Unrated",
-            "EXTENDED": "Extended",
-            "THEATRICAL": "Theatrical",
-            "PROPER": "PROPER",
-            "REPACK": "REPACK",
-        }
-
-        for key, value in editions.items():
-            if key in title_upper:
-                return value
-
-        return None
-
-    def _extract_language(self, title: str) -> Optional[str]:
-        """Extract the audio language from the tag area of a release name."""
-        return detectLanguage(title)
+    @staticmethod
+    def _field(release: TorrentRelease, field: str) -> Optional[str]:
+        """A quality field of a release, read from its name when the release does not carry it."""
+        return getattr(release, field, None) or _parsedTitle(release.title or "")[field]
 
     def _score_language(self, release: TorrentRelease, profile: MediaProfile) -> float:
         """
@@ -934,7 +723,7 @@ class MediaProfileService:
         """
         if not profile.languages:
             return 0.0
-        language = release.language or self._extract_language(release.title)
+        language = release.language or detectLanguage(release.title)
         if language == MULTI_LANGUAGE and MULTI_LANGUAGE not in profile.languages:
             position = 1
         elif language in profile.languages:
@@ -946,54 +735,16 @@ class MediaProfileService:
     def _score_resolution(
         self, release: TorrentRelease, profile: MediaProfile, media_type: Optional[str] = None
     ) -> float:
-        """
-        Score resolution based on position in list
-        Earlier in list = higher score
-        """
         resolutions = profile.get_resolutions_for_type(media_type) if media_type else []
-        if not resolutions:
-            return 0.0
-
-        resolution = release.quality or self._extract_resolution(release.title)
-        if not resolution:
-            return 0.0
-
-        if resolution not in resolutions:
-            return 0.0
-
-        # Bonus based on position in list
-        try:
-            position = resolutions.index(resolution)
-            score = max(0, 15 - (position * 3))
-            return score
-        except ValueError:
-            return 0.0
+        resolution = self._field(release, "quality")
+        return self._listScore("quality", resolution, resolutions, {}, 0, 15, 3)
 
     def _score_audio_channels(
         self, release: TorrentRelease, profile: MediaProfile, media_type: Optional[str] = None
     ) -> float:
-        """
-        Score audio channels based on position in list
-        Earlier in list = higher score
-        """
         audio_channels = profile.get_audio_channels_for_type(media_type) if media_type else []
-        if not audio_channels:
-            return 0.0
-
-        channels = release.audio_channels or self._extract_audio_channels(release.title)
-        if not channels:
-            return 0.0
-
-        if channels not in audio_channels:
-            return 0.0
-
-        # Bonus based on position in list
-        try:
-            position = audio_channels.index(channels)
-            score = max(0, 10 - (position * 2))
-            return score
-        except ValueError:
-            return 0.0
+        channels = self._field(release, "audio_channels")
+        return self._listScore("audio_channels", channels, audio_channels, {}, 0, 10, 2)
 
     def select_best_release(
         self,
@@ -1020,8 +771,12 @@ class MediaProfileService:
         if not scored_releases:
             return None
 
-        # Sort by score (highest first)
-        scored_releases.sort(key=lambda x: x[1], reverse=True)
+        # Sort by score, highest first. Mesh confirmations, whether a member has the release
+        # and download speed only order releases with the same score, so they never lift a
+        # release over a better scored one.
+        from app.services.mesh.convergence import rankKey
+
+        scored_releases.sort(key=lambda x: (x[1], *rankKey(x[0])), reverse=True)
 
         return scored_releases[0][0]
 

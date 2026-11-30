@@ -6,8 +6,10 @@ export type IndexerKind =
 	| "torznab"
 	| "rss"
 	| "definition";
-export type IndexerScope = "movies" | "shows" | "anime" | "music";
-export type TrustTier = "open" | "balanced" | "trusted";
+// A media type id from IndexerOptions.scopes.
+export type IndexerScope = string;
+// A trust tier id from IndexerOptions.trust_tiers.
+export type TrustTier = string;
 export type IndexerHealthStatus =
 	| "ok"
 	| "warning"
@@ -66,6 +68,15 @@ export interface IndexerFieldSpec {
 	options: string[];
 }
 
+// The media types and trust tiers the indexer form offers, and the values a new indexer
+// starts with, from GET /indexers/options.
+export interface IndexerOptions {
+	scopes: { id: IndexerScope; name: string }[];
+	trust_tiers: { id: TrustTier; name: string; description: string }[];
+	defaults: { trust_tier: TrustTier; min_interval_seconds: number };
+	max_min_interval_seconds: number;
+}
+
 export interface IndexerKindInfo {
 	kind: IndexerKind;
 	label: string;
@@ -98,7 +109,8 @@ export interface IndexerWrite {
 	min_ratio: number | null;
 	min_seed_minutes: number | null;
 	requests_per_minute: number | null;
-	min_interval_seconds: number;
+	// Null uses the default from IndexerOptions.
+	min_interval_seconds: number | null;
 }
 
 export interface IndexerTestStep {

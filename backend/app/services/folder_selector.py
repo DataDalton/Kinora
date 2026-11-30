@@ -7,10 +7,10 @@ import os
 import platform
 import shutil
 from typing import Optional, Tuple, List, Dict, Any
-from datetime import datetime
 import asyncpg
 
-from app.core.cache import cacheGet, cacheSet, cacheDelete
+from app.core.cache import cacheGet, cacheSet
+from app.core.clock import utcNowNaive
 
 DISK_SPACE_CACHE_TTL = 60  # 1 minute cache for disk space
 
@@ -365,7 +365,7 @@ class FolderSelector:
                 raise ValueError("Download path must be on the same filesystem as root path for hardlinks to work.")
 
         updates.append(f"updated_at = ${paramIdx}")
-        values.append(datetime.utcnow())
+        values.append(utcNowNaive())
         paramIdx += 1
 
         values.append(folderId)

@@ -19,15 +19,23 @@ so only rule-paused torrents are auto-resumed, never user-paused ones.
 import shutil
 import logging
 from datetime import datetime, timezone
-from typing import Dict, Any, Optional, Tuple
+from typing import Dict, Any, List, Optional, Tuple
 
+from app.services import media_types, notifications
 from app.db import get_pool
 from app.core.config import settings
-from app.services.download_clients.qbittorrent import get_qbittorrent_client
-from app.services.download_clients.base import TorrentState
+from app.services.download_clients.qbittorrent import (
+    METADATA_CHECK_TAG,
+    SEED_HELP_PENDING_TAG,
+    SEED_HELP_TAG,
+    get_qbittorrent_client,
+)
+from app.services.download_clients.base import USE_GLOBAL_LIMIT, TorrentState
+from app.services.automation_settings import BYTES_PER_GB
 from app.services.seeding import (
     SEED_HOLD_TAG,
     get_global_seed_defaults,
+    syncGlobalLimits,
     hold_share_limits,
     resolve_share_limits,
 )
@@ -44,14 +52,6 @@ logger = logging.getLogger(__name__)
 AUTOPAUSE_TAG = "kinora-autopause"
 VPNKILL_TAG = "kinora-vpnkill"
 
-_MEDIA_TABLES = {
-    "movie": "movies",
-    "show": "shows",
-    "anime": "anime",
-    "album": "albums",
-    "music": "albums",
-}
-
 
 def hour_in_window(hour: int, start: int, end: int) -> bool:
     """Whether an hour falls inside a [start, end) window that may wrap midnight."""
@@ -62,17 +62,73 @@ def hour_in_window(hour: int, start: int, end: int) -> bool:
     return hour >= start or hour < end
 
 
-def goal_met(torrent) -> bool:
-    """Whether a torrent has reached its own configured ratio or seeding-time limit."""
-    if torrent.ratio_limit is not None and torrent.ratio_limit > 0 and torrent.ratio >= torrent.ratio_limit:
+def goal_met(torrent, global_defaults: Dict[str, Any]) -> bool:
+    """
+    Whether a torrent has reached its ratio or seeding-time limit. A torrent that follows
+    the global limit is measured against Kinora's global value, which qBittorrent holds.
+    """
+
+    def effective(limit, globalValue):
+        return globalValue if limit == USE_GLOBAL_LIMIT else limit
+
+    ratioLimit = effective(torrent.ratio_limit, global_defaults.get("ratio"))
+    if ratioLimit is not None and ratioLimit > 0 and torrent.ratio >= ratioLimit:
         return True
-    if (
-        torrent.seeding_time_limit is not None
-        and torrent.seeding_time_limit > 0
-        and torrent.seeding_time >= torrent.seeding_time_limit * 60
-    ):
+    timeLimit = effective(torrent.seeding_time_limit, global_defaults.get("time"))
+    if timeLimit is not None and timeLimit > 0 and torrent.seeding_time >= timeLimit * 60:
         return True
     return False
+
+
+def _auto_recovery_on(profile_auto_recovery: Optional[bool], automation: Dict[str, Any]) -> bool:
+    """The profile's auto-recovery switch when it sets one, the global switch otherwise."""
+    if profile_auto_recovery is not None:
+        return bool(profile_auto_recovery)
+    return bool(automation["auto_recovery_enabled"])
+
+
+def _stall_timeout_passed(stalled_since, automation: Dict[str, Any], now_dt) -> bool:
+    """Whether a download stalled since stalled_since has reached the auto-recovery stall timeout."""
+    elapsed_min = (now_dt - stalled_since).total_seconds() / 60.0
+    return elapsed_min >= automation["stall_timeout_minutes"]
+
+
+def hasFreeSpace(path: str, automation: Dict[str, Any], size: int = 0) -> bool:
+    """
+    Whether the filesystem holding path keeps the configured minimum free space after size
+    more bytes are written. Always True when disk-space pausing is off, or when the free
+    space cannot be read.
+    """
+    if not automation["disk_pause_enabled"]:
+        return True
+    try:
+        usage = shutil.disk_usage(path)
+    except (OSError, TypeError, ValueError) as e:
+        logger.warning(f"Could not read the free space of {path}: {e}")
+        return True
+    freeAfter = usage.free - size
+    threshold = automation["disk_min_free_gb"]
+    if automation["disk_min_free_unit"] == "percent":
+        return not usage.total or freeAfter * 100 / usage.total >= threshold
+    return freeAfter >= threshold * BYTES_PER_GB
+
+
+async def folderHasRoom(conn, folder: Optional[Dict[str, Any]], size: Optional[int]) -> bool:
+    """
+    Whether a download of size bytes fits in a root folder's download path under the
+    configured minimum free space. A download with no resolved folder is not checked.
+    """
+    if not folder or not folder.get("download_path"):
+        return True
+    from app.services.automation_settings import loadAutomation
+
+    return hasFreeSpace(folder["download_path"], await loadAutomation(conn), size or 0)
+
+
+def minFreeLabel(automation: Dict[str, Any]) -> str:
+    """The configured minimum free space as text, such as 10 GB or 10%."""
+    threshold = automation["disk_min_free_gb"]
+    return f"{threshold}%" if automation["disk_min_free_unit"] == "percent" else f"{threshold} GB"
 
 
 class SeedingRulesEngine:
@@ -87,12 +143,27 @@ class SeedingRulesEngine:
 
         defaults = await get_global_seed_defaults()
         self._defaults = defaults
-        automation = defaults.get("automation", {})
+        automation = defaults["automation"]
 
         # VPN kill switch and forwarded-port sync run first, before per-torrent rules.
         await self._apply_vpn_safety(client, automation)
 
-        torrents = await client.get_torrents()
+        # Kinora's seeding limits are qBittorrent's global limits. Writing them each cycle
+        # sets them on startup and puts back a change made in qBittorrent's own settings.
+        try:
+            await syncGlobalLimits(client, defaults)
+        except Exception as e:
+            logger.warning(f"Could not write the global seeding limits into qBittorrent: {e}")
+
+        # A metadata-only torrent of the mesh malware check has no data and is removed by
+        # that check, so no rule acts on it. A torrent mesh seed help re-added points at
+        # library files, so no rule, cleanup or recovery acts on it either. Seed help pauses
+        # and stops it by its own rule, and never deletes its files.
+        torrents = [
+            t
+            for t in await client.get_torrents()
+            if METADATA_CHECK_TAG not in (t.tags or []) and SEED_HELP_TAG not in (t.tags or [])
+        ]
         if not torrents:
             return {"status": "success", "evaluated": 0}
 
@@ -116,6 +187,17 @@ class SeedingRulesEngine:
             disk_low = self._check_disk_low(automation)
 
             actions = {"paused": 0, "resumed": 0, "cleaned": 0, "recovered": 0}
+
+            # Ask the mesh node to scrape downloads that stalled with no peers, for dead torrent
+            # reports. This runs before the rules so a torrent auto-recovery removes in this
+            # cycle has its tracker list read while it is still in qBittorrent.
+            try:
+                from app.services.mesh.publish import noteStalledTorrents
+
+                removingSoon = await self._recovery_due(conn, torrents, history_map, rule_states, automation, now_dt)
+                await noteStalledTorrents(conn, client, torrents, removingSoon)
+            except Exception as e:
+                logger.warning(f"Could not check stalled downloads for the mesh: {e}")
 
             for torrent in torrents:
                 ctx = history_map.get(torrent.hash)
@@ -148,7 +230,12 @@ class SeedingRulesEngine:
     async def _apply_vpn_safety(self, client, automation: Dict[str, Any]) -> None:
         """Open static forwarded ports, sync the forwarded port and enforce the kill switch when enabled."""
         try:
-            from app.services.gluetun import applyConfiguredPorts, get_gluetun_client, get_kinora_public_ip
+            from app.services.gluetun import (
+                applyConfiguredPorts,
+                get_gluetun_client,
+                get_kinora_public_ip,
+                qbittorrentPort,
+            )
 
             gluetun = await get_gluetun_client()
             if not gluetun:
@@ -158,10 +245,10 @@ class SeedingRulesEngine:
             # whenever the tunnel reconnects and the port is closed until they are sent again.
             openPorts = await applyConfiguredPorts(gluetun, automation)
 
-            if automation.get("vpn_port_sync_enabled"):
-                await self._sync_forwarded_port(client, gluetun, openPorts[0] if openPorts else None)
+            if automation["vpn_port_sync_enabled"]:
+                await self._sync_forwarded_port(client, gluetun, qbittorrentPort(openPorts, automation))
 
-            if automation.get("vpn_kill_switch_enabled"):
+            if automation["vpn_kill_switch_enabled"]:
                 vpn_status = await gluetun.get_vpn_status()
                 pub = await gluetun.get_public_ip()
                 client_ip = pub.get("public_ip") if pub else None
@@ -184,7 +271,7 @@ class SeedingRulesEngine:
             await client.set_preferences({"listen_port": port})
             logger.info(f"Synced qBittorrent listen port to VPN forwarded port {port}")
             await create_notification(
-                type="port_drift",
+                type=notifications.PORT_DRIFT,
                 title="VPN forwarded port changed",
                 message=f"qBittorrent's listen port was synced to {port}.",
                 severity=SEVERITY_INFO,
@@ -204,6 +291,12 @@ class SeedingRulesEngine:
         if leak:
             paused = 0
             for t in torrents:
+                if METADATA_CHECK_TAG in (t.tags or []) or SEED_HELP_PENDING_TAG in (t.tags or []):
+                    # Stopped without the kill switch tag, so a restored VPN never resumes it
+                    # into a real download. The malware check and seed help remove it after
+                    # their timeouts, without its files.
+                    await client.pause_torrent(t.hash)
+                    continue
                 if VPNKILL_TAG not in (t.tags or []) and t.state in (
                     TorrentState.DOWNLOADING,
                     TorrentState.SEEDING,
@@ -215,7 +308,7 @@ class SeedingRulesEngine:
             if paused > 0:
                 await self._vpn_alert(SEVERITY_ERROR, f"VPN unsafe: paused {paused} torrent(s)")
                 await create_notification(
-                    type="vpn_killswitch",
+                    type=notifications.VPN_KILLSWITCH,
                     title="VPN kill switch engaged",
                     message=f"The VPN tunnel is down or leaking. Paused {paused} torrent(s).",
                     severity=SEVERITY_ERROR,
@@ -228,7 +321,7 @@ class SeedingRulesEngine:
                 await client.remove_tags(t.hash, [VPNKILL_TAG])
             await self._vpn_alert(SEVERITY_SUCCESS, "VPN restored: resumed paused torrents")
             await create_notification(
-                type="vpn_restored",
+                type=notifications.VPN_RESTORED,
                 title="VPN restored",
                 message=f"The VPN tunnel is healthy again. Resumed {len(tagged)} torrent(s).",
                 severity=SEVERITY_SUCCESS,
@@ -304,7 +397,7 @@ class SeedingRulesEngine:
         if key in self._flag_cache:
             return self._flag_cache[key]
 
-        table = _MEDIA_TABLES.get(media_type)
+        table = media_types.itemTable(media_type)
         result: Tuple[bool, Optional[bool]] = (False, None)
         if table:
             row = await conn.fetchrow(
@@ -327,31 +420,18 @@ class SeedingRulesEngine:
     def _offpeak_restrict(self, automation: Dict[str, Any], hour: int, weekday: int) -> bool:
         """True when the current hour is inside the off-peak window, where the throttle
         or pause action applies. The window is defined directly by the user."""
-        if not automation.get("offpeak_enabled"):
+        if not automation["offpeak_enabled"]:
             return False
-        days = automation.get("offpeak_days") or []
+        days = automation["offpeak_days"]
         if days and weekday not in days:
             return False  # schedule does not apply today
-        return hour_in_window(hour, automation.get("offpeak_start_hour", 0), automation.get("offpeak_end_hour", 8))
+        return hour_in_window(hour, automation["offpeak_start_hour"], automation["offpeak_end_hour"])
 
     def _check_disk_low(self, automation: Dict[str, Any]) -> bool:
-        if not automation.get("disk_pause_enabled"):
-            return False
-        try:
-            downloads_root = getattr(settings, "DOWNLOADS_ROOT", "/downloads")
-            usage = shutil.disk_usage(downloads_root)
-            threshold = automation.get("disk_min_free_gb", 10)
-            if automation.get("disk_min_free_unit", "gb") == "percent":
-                free_percent = (usage.free / usage.total) * 100 if usage.total else 100
-                return free_percent < threshold
-            free_gb = usage.free / (1024**3)
-            return free_gb < threshold
-        except Exception as e:
-            logger.debug(f"Disk-space check failed: {e}")
-            return False
+        return not hasFreeSpace(settings.DOWNLOADS_ROOT, automation)
 
     async def _apply_offpeak_alt_speed(self, client, automation, hour, weekday):
-        if not automation.get("offpeak_enabled") or automation.get("offpeak_action") != "alt_speed":
+        if not automation["offpeak_enabled"] or automation["offpeak_action"] != "alt_speed":
             return
         want_alt = self._offpeak_restrict(automation, hour, weekday)
         try:
@@ -408,11 +488,7 @@ class SeedingRulesEngine:
 
         # ---- Downloading torrents: auto-recovery + disk-aware pause ----
         if not is_complete:
-            auto_recovery = (
-                profile_auto_recovery
-                if profile_auto_recovery is not None
-                else automation.get("auto_recovery_enabled", False)
-            )
+            auto_recovery = _auto_recovery_on(profile_auto_recovery, automation)
             if auto_recovery and await self._handle_stall(conn, client, torrent, ctx, automation, state, now_dt):
                 actions["recovered"] += 1
                 return
@@ -430,8 +506,8 @@ class SeedingRulesEngine:
 
         # ---- Complete torrents: preservation, cleanup, pause/resume ----
         protected = not hr_met
-        if automation.get("rare_seed_preserve_enabled"):
-            if 0 < torrent.num_complete < automation.get("rare_seed_threshold", 5):
+        if automation["rare_seed_preserve_enabled"]:
+            if 0 < torrent.num_complete < automation["rare_seed_threshold"]:
                 protected = True
 
         if protected:
@@ -443,8 +519,8 @@ class SeedingRulesEngine:
             return
 
         # Seed-then-cleanup once goals and tracker minimums are met (opt-in only).
-        cleanup_enabled = seed_then_cleanup or automation.get("seed_then_cleanup_enabled", False)
-        if cleanup_enabled and hr_met and goal_met(torrent):
+        cleanup_enabled = seed_then_cleanup or automation["seed_then_cleanup_enabled"]
+        if cleanup_enabled and hr_met and goal_met(torrent, getattr(self, "_defaults", {}) or {}):
             await client.delete_torrent(torrent.hash, delete_files=True)
             await conn.execute(
                 "UPDATE download_history SET status = 'removed', updated_at = NOW() WHERE torrent_hash = $1",
@@ -457,17 +533,17 @@ class SeedingRulesEngine:
         # Determine whether any rule wants this torrent paused now.
         wants_pause = False
 
-        if automation.get("offpeak_action") == "pause" and self._offpeak_restrict(automation, hour, weekday):
+        if automation["offpeak_action"] == "pause" and self._offpeak_restrict(automation, hour, weekday):
             wants_pause = True
 
-        if automation.get("active_peer_pause_enabled"):
+        if automation["active_peer_pause_enabled"]:
             if torrent.num_incomplete == 0:
                 since = state.get("no_peers_since")
                 if since is None:
                     await self._set_timer(conn, torrent.hash, "no_peers_since", now_dt)
                     since = now_dt
                 elapsed_min = (now_dt - since).total_seconds() / 60.0
-                if elapsed_min >= automation.get("active_peer_pause_minutes", 30):
+                if elapsed_min >= automation["active_peer_pause_minutes"]:
                     wants_pause = True
             elif state.get("no_peers_since") is not None:
                 await self._set_timer(conn, torrent.hash, "no_peers_since", None)
@@ -487,7 +563,7 @@ class SeedingRulesEngine:
 
         profile = None
         media_type = (ctx or {}).get("media_type")
-        table = _MEDIA_TABLES.get(media_type or "")
+        table = media_types.itemTable(media_type)
         if table and (ctx or {}).get("media_id"):
             row = await conn.fetchrow(
                 f"""
@@ -510,10 +586,28 @@ class SeedingRulesEngine:
         await client.remove_tags(torrent.hash, [SEED_HOLD_TAG])
         logger.info(f"Seeding minimum met for {torrent.hash[:8]}, normal share limits applied")
 
+    async def _recovery_due(self, conn, torrents, history_map, rule_states, automation, now_dt) -> List[str]:
+        """
+        Hashes of the downloads auto-recovery removes in this cycle if they are still stalled.
+        Uses the same switch and stall timer as _handle_stall.
+        """
+        due = []
+        for torrent in torrents:
+            since = rule_states.get(torrent.hash, {}).get("stalled_since")
+            if since is None or not _stall_timeout_passed(since, automation, now_dt):
+                continue
+            ctx = history_map.get(torrent.hash)
+            _, profile_auto_recovery = await self._get_media_flags(
+                conn, (ctx or {}).get("media_type"), (ctx or {}).get("media_id")
+            )
+            if _auto_recovery_on(profile_auto_recovery, automation):
+                due.append(torrent.hash)
+        return due
+
     async def _handle_stall(self, conn, client, torrent, ctx, automation, state, now_dt) -> bool:
         """
         Track a stalled/errored download and, once the timeout passes, blocklist the
-        release and reset the media item to 'wanted' so the wanted-search re-grabs it.
+        release and reset the media item to 'wanted' so the wanted-search re-downloads it.
         Auto-recovery is opt-in (per-profile or global setting). Returns True on recovery.
         """
         # Only genuinely stuck downloads count as stalled. A torrent paused by the
@@ -533,8 +627,7 @@ class SeedingRulesEngine:
             await self._set_timer(conn, torrent.hash, "stalled_since", now_dt)
             return False
 
-        elapsed_min = (now_dt - since).total_seconds() / 60.0
-        if elapsed_min < automation.get("stall_timeout_minutes", 60):
+        if not _stall_timeout_passed(since, automation, now_dt):
             return False
 
         media_type = (ctx or {}).get("media_type")
@@ -542,7 +635,7 @@ class SeedingRulesEngine:
         title = (ctx or {}).get("torrent_title") or torrent.name
 
         # Blocklist the failing release so the re-search skips it.
-        if media_type in _MEDIA_TABLES and media_id:
+        if media_types.itemTable(media_type) and media_id:
             try:
                 await conn.execute(
                     """
@@ -562,7 +655,7 @@ class SeedingRulesEngine:
                 logger.debug(f"Blocklist insert failed: {e}")
 
             # Reset the media item so the wanted-search picks it up again.
-            table = _MEDIA_TABLES[media_type]
+            table = media_types.itemTable(media_type)
             await conn.execute(
                 f"UPDATE {table} SET status = 'wanted', updated_at = NOW() WHERE id = $1",
                 media_id,
@@ -579,7 +672,7 @@ class SeedingRulesEngine:
         )
         await conn.execute("DELETE FROM torrent_rule_state WHERE torrent_hash = $1", torrent.hash)
         await create_notification(
-            type="auto_recovery",
+            type=notifications.AUTO_RECOVERY,
             title="Download auto-recovered",
             message=f"'{title}' stalled and was blocklisted and re-queued for a new release.",
             severity=SEVERITY_WARNING,

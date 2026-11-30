@@ -1,6 +1,8 @@
 from datetime import datetime
 from typing import Optional, List
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, computed_field, field_validator
+
+from app.services import media_types
 
 
 class DownloadHistoryBase(BaseModel):
@@ -46,7 +48,7 @@ class DownloadHistory(DownloadHistoryBase):
     id: int
     status: str
     progress: float
-    grab_mode: Optional[str] = None
+    download_mode: Optional[str] = None
     # Trust details recorded when the release was chosen.
     uploader: Optional[str] = None
     trust_category: Optional[str] = None
@@ -60,6 +62,12 @@ class DownloadHistory(DownloadHistoryBase):
     updated_at: datetime
 
     model_config = {"from_attributes": True}
+
+    @computed_field
+    @property
+    def item_url(self) -> Optional[str]:
+        """The detail page of the library item the download is for."""
+        return media_types.itemPath(self.media_type, self.media_id)
 
     # Both columns are nullable and several insert paths leave them unset, so NULL reads as
     # no upgrade and no progress instead of failing the whole response.

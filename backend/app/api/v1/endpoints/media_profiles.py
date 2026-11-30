@@ -5,7 +5,8 @@ import asyncpg
 
 from app.db import get_db
 from app.api.v1.endpoints.auth import get_current_user, require_permission
-from app.services import naming_tokens
+from app.services import file_types, music_quality, naming_tokens, release_trust, release_vocab
+from app.services.media_profile import PROFILE_CHOICES, PROFILE_DEFAULTS, choiceValues
 
 try:
     import iso639
@@ -29,17 +30,6 @@ def validate_language_code(code: str) -> bool:
 router = APIRouter()
 
 
-def _check_safety_template(value) -> None:
-    """Reject a safety template other than trusted, balanced or open."""
-    from app.services.release_trust import TEMPLATES
-
-    if value is not None and value not in TEMPLATES:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"safety_template must be one of {', '.join(TEMPLATES)}",
-        )
-
-
 # Indexers a new profile searches per media type, in priority order. ext.to is included
 # because the safety template, not the indexer list, decides which releases are allowed.
 DEFAULT_PROFILE_INDEXERS = {
@@ -51,12 +41,17 @@ DEFAULT_PROFILE_INDEXERS = {
 # Resolutions a new profile accepts for video, in preference order.
 DEFAULT_PROFILE_RESOLUTIONS = ["1080p", "720p"]
 
-# prefer ranks listed release groups higher, require rejects every other group.
-ReleaseGroupMode = Literal["prefer", "require"]
-# include keeps titles matching every pattern, exclude drops titles matching any.
-RegexMode = Literal["include", "exclude"]
-# any accepts every audio layout, prefer_dual ranks dual audio higher, dual_only requires it.
-AnimeAudioPreference = Literal["any", "prefer_dual", "dual_only"]
+# Values each single choice setting accepts, from the profile service's choice table.
+ReleaseGroupMode = Literal[choiceValues("release_group_mode")]
+RegexMode = Literal[choiceValues("regex_mode")]
+AnimeAudioPreference = Literal[choiceValues("anime_audio_preference")]
+RepackPolicy = Literal[choiceValues("repack_policy")]
+UpgradeReplacePolicy = Literal[choiceValues("upgrade_replace_policy")]
+SearchSortPreference = Literal[choiceValues("search_sort_preference")]
+SeasonPackPreference = Literal[choiceValues("season_pack_preference")]
+ValidationMode = Literal[choiceValues("validation_mode")]
+ValidationFailureAction = Literal[choiceValues("validation_failure_action")]
+SafetyTemplate = Literal[release_trust.TEMPLATES]
 
 
 class MediaProfileCreate(BaseModel):
@@ -101,112 +96,70 @@ class MediaProfileCreate(BaseModel):
     # Common settings
     languages: Optional[List[str]] = []
     subtitle_languages: Optional[List[str]] = []
-    upgrade_allowed: Optional[bool] = True
+    upgrade_allowed: Optional[bool] = PROFILE_DEFAULTS["upgrade_allowed"]
     release_groups: Optional[List[str]] = []
-    release_group_mode: Optional[ReleaseGroupMode] = "prefer"
+    release_group_mode: Optional[ReleaseGroupMode] = PROFILE_DEFAULTS["release_group_mode"]
     regex_filters: Optional[List[str]] = []
-    regex_mode: Optional[RegexMode] = "exclude"
-    seeder_weight: Optional[int] = 34
-    size_weight: Optional[int] = 33
-    recency_weight: Optional[int] = 33
-    search_sort_preference: Optional[str] = "weighted"
-    season_pack_preference: Optional[str] = "prefer"
-    search_timeout: Optional[int] = 30
-    max_retries: Optional[int] = 3
-    max_results: Optional[int] = 100
-    min_seeds: Optional[int] = 1
-    upgrade_replace_policy: Optional[str] = "keep_old"
+    regex_mode: Optional[RegexMode] = PROFILE_DEFAULTS["regex_mode"]
+    seeder_weight: Optional[int] = PROFILE_DEFAULTS["seeder_weight"]
+    size_weight: Optional[int] = PROFILE_DEFAULTS["size_weight"]
+    recency_weight: Optional[int] = PROFILE_DEFAULTS["recency_weight"]
+    search_sort_preference: Optional[SearchSortPreference] = PROFILE_DEFAULTS["search_sort_preference"]
+    season_pack_preference: Optional[SeasonPackPreference] = PROFILE_DEFAULTS["season_pack_preference"]
+    search_timeout: Optional[int] = PROFILE_DEFAULTS["search_timeout"]
+    max_retries: Optional[int] = PROFILE_DEFAULTS["max_retries"]
+    max_results: Optional[int] = PROFILE_DEFAULTS["max_results"]
+    min_seeds: Optional[int] = PROFILE_DEFAULTS["min_seeds"]
+    upgrade_replace_policy: Optional[UpgradeReplacePolicy] = PROFILE_DEFAULTS["upgrade_replace_policy"]
+    repack_policy: Optional[RepackPolicy] = PROFILE_DEFAULTS["repack_policy"]
     # Naming formats
-    movie_naming_format: Optional[str] = None
-    movie_folder_format: Optional[str] = None
-    show_naming_format: Optional[str] = None
-    show_folder_format: Optional[str] = None
-    anime_naming_format: Optional[str] = None
-    anime_folder_format: Optional[str] = None
+    movie_naming_format: Optional[str] = naming_tokens.NAMING_DEFAULTS["movie_naming_format"]
+    movie_folder_format: Optional[str] = naming_tokens.NAMING_DEFAULTS["movie_folder_format"]
+    show_naming_format: Optional[str] = naming_tokens.NAMING_DEFAULTS["show_naming_format"]
+    show_folder_format: Optional[str] = naming_tokens.NAMING_DEFAULTS["show_folder_format"]
+    anime_naming_format: Optional[str] = naming_tokens.NAMING_DEFAULTS["anime_naming_format"]
+    anime_folder_format: Optional[str] = naming_tokens.NAMING_DEFAULTS["anime_folder_format"]
     # Anime options
-    anime_allow_hardsub: Optional[bool] = False
-    anime_audio_preference: Optional[AnimeAudioPreference] = "any"
-    anime_audio_language: Optional[str] = "ja"
-    anime_subtitle_language: Optional[str] = "en"
+    anime_allow_hardsub: Optional[bool] = PROFILE_DEFAULTS["anime_allow_hardsub"]
+    anime_audio_preference: Optional[AnimeAudioPreference] = PROFILE_DEFAULTS["anime_audio_preference"]
+    anime_audio_language: Optional[str] = PROFILE_DEFAULTS["anime_audio_language"]
+    anime_subtitle_language: Optional[str] = PROFILE_DEFAULTS["anime_subtitle_language"]
     # Indexers per media type
     movie_indexers: Optional[List[str]] = DEFAULT_PROFILE_INDEXERS["movie"]
     show_indexers: Optional[List[str]] = DEFAULT_PROFILE_INDEXERS["show"]
     anime_indexers: Optional[List[str]] = DEFAULT_PROFILE_INDEXERS["anime"]
     music_indexers: Optional[List[str]] = DEFAULT_PROFILE_INDEXERS["music"]
     # Music settings
-    music_artist_folder_format: Optional[str] = "{artist}"
-    music_album_folder_format: Optional[str] = "{album} ({year})"
-    music_track_naming_format: Optional[str] = "{track:00} - {title}"
-    music_multi_disc_format: Optional[str] = "{disc:00}-{track:00} - {title}"
-    music_quality_tiers: Optional[List[str]] = [
-        "lossless_24_192",
-        "lossless_24_96",
-        "lossless_24_48",
-        "lossless_24_unknown",
-        "lossless_16_48",
-        "lossless_16_44",
-        "lossless_unknown",
-        "mp3_320",
-        "mp3_256",
-    ]
-    music_embed_lyrics: Optional[bool] = True
-    music_embed_artwork: Optional[bool] = True
+    music_artist_folder_format: Optional[str] = naming_tokens.NAMING_DEFAULTS["music_artist_folder_format"]
+    music_album_folder_format: Optional[str] = naming_tokens.NAMING_DEFAULTS["music_album_folder_format"]
+    music_track_naming_format: Optional[str] = naming_tokens.NAMING_DEFAULTS["music_track_naming_format"]
+    music_multi_disc_format: Optional[str] = naming_tokens.NAMING_DEFAULTS["music_multi_disc_format"]
+    music_quality_tiers: Optional[List[str]] = music_quality.DEFAULT_TIERS
+    music_embed_lyrics: Optional[bool] = PROFILE_DEFAULTS["music_embed_lyrics"]
+    music_embed_artwork: Optional[bool] = PROFILE_DEFAULTS["music_embed_artwork"]
     # File output settings
-    media_server: Optional[str] = "jellyfin"
-    use_hardlinks: Optional[bool] = True
-    illegal_char_replacement: Optional[str] = "_"
-    colon_replacement: Optional[str] = " -"
+    media_server: Optional[str] = PROFILE_DEFAULTS["media_server"]
+    use_hardlinks: Optional[bool] = PROFILE_DEFAULTS["use_hardlinks"]
+    illegal_char_replacement: Optional[str] = naming_tokens.NAMING_DEFAULTS["illegal_char_replacement"]
+    colon_replacement: Optional[str] = naming_tokens.NAMING_DEFAULTS["colon_replacement"]
     # Extra files imported from a torrent. None for never_import_extensions means the default list.
-    import_extra_files: Optional[bool] = True
+    import_extra_files: Optional[bool] = PROFILE_DEFAULTS["import_extra_files"]
     never_import_extensions: Optional[List[str]] = None
-    # trusted, balanced or open. New profiles start on trusted.
-    safety_template: Optional[str] = "trusted"
+    safety_template: Optional[SafetyTemplate] = PROFILE_DEFAULTS["safety_template"]
     # Torrent validation settings
-    validation_enabled: Optional[bool] = True
-    validation_mode: Optional[str] = "allowlist"
-    forbidden_extensions: Optional[List[str]] = [
-        ".exe",
-        ".bat",
-        ".cmd",
-        ".sh",
-        ".msi",
-        ".dll",
-        ".scr",
-        ".com",
-        ".ps1",
-        ".vbs",
-        ".jar",
-    ]
-    validation_failure_action: Optional[str] = "pause_notify"
-    movie_allowed_extensions: Optional[List[str]] = [
-        ".mkv",
-        ".mp4",
-        ".avi",
-        ".m4v",
-        ".mov",
-        ".wmv",
-        ".flv",
-        ".webm",
-        ".ts",
-    ]
-    show_allowed_extensions: Optional[List[str]] = [
-        ".mkv",
-        ".mp4",
-        ".avi",
-        ".m4v",
-        ".mov",
-        ".wmv",
-        ".flv",
-        ".webm",
-        ".ts",
-    ]
-    anime_allowed_extensions: Optional[List[str]] = [".mkv", ".mp4", ".avi", ".m4v"]
-    music_allowed_extensions: Optional[List[str]] = [".flac", ".mp3", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".wma"]
+    validation_enabled: Optional[bool] = PROFILE_DEFAULTS["validation_enabled"]
+    validation_mode: Optional[ValidationMode] = PROFILE_DEFAULTS["validation_mode"]
+    forbidden_extensions: Optional[List[str]] = list(file_types.EXECUTABLE_EXTENSIONS)
+    validation_failure_action: Optional[ValidationFailureAction] = PROFILE_DEFAULTS["validation_failure_action"]
+    movie_allowed_extensions: Optional[List[str]] = list(file_types.DEFAULT_ALLOWED["movie"])
+    show_allowed_extensions: Optional[List[str]] = list(file_types.DEFAULT_ALLOWED["show"])
+    anime_allowed_extensions: Optional[List[str]] = list(file_types.DEFAULT_ALLOWED["anime"])
+    music_allowed_extensions: Optional[List[str]] = list(file_types.DEFAULT_ALLOWED["music"])
     # Seeding overrides (None = inherit global download-client default)
     seed_ratio_limit: Optional[float] = None
     seed_time_limit: Optional[int] = None
     inactive_seed_time_limit: Optional[int] = None
-    seed_then_cleanup: Optional[bool] = False
+    seed_then_cleanup: Optional[bool] = PROFILE_DEFAULTS["seed_then_cleanup"]
     auto_recovery: Optional[bool] = None
 
     @field_validator("languages", "subtitle_languages")
@@ -271,13 +224,14 @@ class MediaProfileUpdate(BaseModel):
     seeder_weight: Optional[int] = None
     size_weight: Optional[int] = None
     recency_weight: Optional[int] = None
-    search_sort_preference: Optional[str] = None
-    season_pack_preference: Optional[str] = None
+    search_sort_preference: Optional[SearchSortPreference] = None
+    season_pack_preference: Optional[SeasonPackPreference] = None
     search_timeout: Optional[int] = None
     max_retries: Optional[int] = None
     max_results: Optional[int] = None
     min_seeds: Optional[int] = None
-    upgrade_replace_policy: Optional[str] = None
+    upgrade_replace_policy: Optional[UpgradeReplacePolicy] = None
+    repack_policy: Optional[RepackPolicy] = None
     # Naming formats
     movie_naming_format: Optional[str] = None
     movie_folder_format: Optional[str] = None
@@ -310,12 +264,12 @@ class MediaProfileUpdate(BaseModel):
     colon_replacement: Optional[str] = None
     import_extra_files: Optional[bool] = None
     never_import_extensions: Optional[List[str]] = None
-    safety_template: Optional[str] = None
+    safety_template: Optional[SafetyTemplate] = None
     # Torrent validation settings
     validation_enabled: Optional[bool] = None
-    validation_mode: Optional[str] = None
+    validation_mode: Optional[ValidationMode] = None
     forbidden_extensions: Optional[List[str]] = None
-    validation_failure_action: Optional[str] = None
+    validation_failure_action: Optional[ValidationFailureAction] = None
     movie_allowed_extensions: Optional[List[str]] = None
     show_allowed_extensions: Optional[List[str]] = None
     anime_allowed_extensions: Optional[List[str]] = None
@@ -397,6 +351,7 @@ class MediaProfileResponse(BaseModel):
     max_results: Optional[int]
     min_seeds: Optional[int]
     upgrade_replace_policy: Optional[str]
+    repack_policy: Optional[str]
     # Naming formats
     movie_naming_format: Optional[str]
     movie_folder_format: Optional[str]
@@ -429,7 +384,7 @@ class MediaProfileResponse(BaseModel):
     colon_replacement: Optional[str]
     import_extra_files: Optional[bool] = True
     never_import_extensions: Optional[List[str]] = None
-    safety_template: Optional[str] = "open"
+    safety_template: Optional[str] = release_trust.FALLBACK_TEMPLATE
     # Torrent validation settings
     validation_enabled: Optional[bool]
     validation_mode: Optional[str]
@@ -465,8 +420,8 @@ async def naming_preview(
     """Return a rendered example folder/file name plus any unrecognized tokens."""
     context = naming_tokens.sample_context(request.media_type)
     extension = ".flac" if request.media_type == "music" else ".mkv"
-    illegal = request.illegal_char_replacement or "_"
-    colon = request.colon_replacement or " -"
+    illegal = naming_tokens.namingFormat(request, "illegal_char_replacement")
+    colon = naming_tokens.namingFormat(request, "colon_replacement")
 
     folder = (
         naming_tokens.render(request.folder_format, context, illegal_replacement=illegal, colon_replacement=colon)
@@ -487,6 +442,46 @@ async def naming_preview(
         )
     )
     return {"folder": folder, "file": filename, "unknown_tokens": unknown}
+
+
+@router.get("/options")
+async def get_profile_options(current_user=Depends(get_current_user)):
+    """
+    The values the profile editor offers, taken from the release parser's own tables, and
+    the extension lists a new profile starts with.
+    """
+    return {
+        **release_vocab.PROFILE_OPTIONS,
+        "profile_defaults": PROFILE_DEFAULTS,
+        "profile_choices": PROFILE_CHOICES,
+        "fallback_safety_template": release_trust.FALLBACK_TEMPLATE,
+        "music_quality": music_quality.tierOptions(),
+        "default_resolutions": DEFAULT_PROFILE_RESOLUTIONS,
+        "default_indexers": DEFAULT_PROFILE_INDEXERS,
+        "naming_defaults": naming_tokens.NAMING_DEFAULTS,
+        "naming_presets": naming_tokens.NAMING_PRESETS,
+        "naming_tokens": naming_tokens.tokenOptions(),
+        "extensions": {
+            "fixed_never_import": list(file_types.EXECUTABLE_EXTENSIONS),
+            "default_never_import": list(file_types.DEFAULT_NEVER_IMPORT),
+            "default_forbidden": list(file_types.EXECUTABLE_EXTENSIONS),
+            "default_allowed": {
+                "movie": file_types.DEFAULT_ALLOWED["movie"],
+                "show": file_types.DEFAULT_ALLOWED["show"],
+                "anime": file_types.DEFAULT_ALLOWED["anime"],
+                "music": file_types.DEFAULT_ALLOWED["music"],
+            },
+        },
+    }
+
+
+@router.get("/parse-title")
+async def parse_release_title(title: str, current_user=Depends(get_current_user)):
+    """
+    The quality fields the release parser reads from a name, for a release the user pasted
+    as a magnet link or torrent URL.
+    """
+    return release_vocab.parseVideoTitle(title)
 
 
 @router.get("/", response_model=List[MediaProfileResponse])
@@ -545,7 +540,6 @@ async def insertMediaProfile(conn: asyncpg.Connection, profile: MediaProfileCrea
     """Insert a profile and return the stored row. Shared by the create endpoint and the setup wizard."""
     # Build the INSERT from the model so column changes need no positional bookkeeping.
     data = profile.model_dump()
-    _check_safety_template(data.get("safety_template"))
     columns = list(data.keys())
     placeholders = ", ".join(f"${i}" for i in range(1, len(columns) + 1))
     row = await conn.fetchrow(
@@ -591,7 +585,6 @@ async def update_media_profile(
         "never_import_extensions",
     }
 
-    _check_safety_template(profile.model_dump(exclude_unset=True).get("safety_template"))
     for field, value in profile.model_dump(exclude_unset=True).items():
         if value is not None or field in nullable_fields:
             update_fields.append(f"{field} = ${param_count}")

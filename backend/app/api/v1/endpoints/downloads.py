@@ -16,14 +16,24 @@ import asyncpg
 
 from app.db import get_db
 from app.services import download_episodes
+from app.services import media_types
 from app.core.cache import cacheGet, cacheSet, cacheDelete
 from app.services.media_status import releaseDownloadingStatus
 from app.services.download_clients.qbittorrent import get_qbittorrent_client
-from app.services.download_clients.base import TorrentInfo, TorrentState
+from app.services.download_clients.base import USE_GLOBAL_LIMIT, TorrentInfo, TorrentState
 from app.services import hash_blocklist
+from app.services.seeding import syncGlobalLimits
 from app.services.torrent_validator import profile_for_item, validate_and_resume_torrent
 from app.api.v1.endpoints.auth import get_current_user, require_permission
+from app.core.security import encrypt_value
 from app.schemas.user import User, UserWithPermissions
+from app.services.automation_settings import (
+    AutomationSettings,
+    automationLimits,
+    enabledClientRow,
+    mergeAutomation,
+    parseAutomation,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -55,9 +65,9 @@ class QueueActionRequest(BaseModel):
 
 
 class ShareLimitsRequest(BaseModel):
-    ratio_limit: float = -1.0
-    seeding_time_limit: int = -1
-    inactive_seeding_time_limit: int = -1
+    ratio_limit: float = USE_GLOBAL_LIMIT
+    seeding_time_limit: int = USE_GLOBAL_LIMIT
+    inactive_seeding_time_limit: int = USE_GLOBAL_LIMIT
 
 
 class SpeedLimitsRequest(BaseModel):
@@ -72,6 +82,23 @@ class AddTorrentRequest(BaseModel):
     category: Optional[str] = None
     save_path: Optional[str] = None
     tags: Optional[List[str]] = None
+    # Set when the user confirmed downloading a torrent mesh members reported as malware.
+    confirmed_mesh_warning: bool = False
+
+
+async def _manualAddHash(conn: asyncpg.Connection, url: str) -> Optional[str]:
+    """
+    The info hash of a pasted link before it is added. A magnet carries it. A .torrent URL
+    is matched against the release index, so a link copied from a result Kinora indexed is
+    checked too.
+    """
+    infoHash = hash_blocklist.infoHashFromSource(url)
+    if infoHash:
+        return infoHash
+    known = await conn.fetchval(
+        "SELECT info_hash FROM releases WHERE info_hash IS NOT NULL AND torrent_url = $1 LIMIT 1", url.strip()
+    )
+    return hash_blocklist.normalizeHash(known)
 
 
 class ValidatePreviewRequest(BaseModel):
@@ -79,15 +106,6 @@ class ValidatePreviewRequest(BaseModel):
     media_id: Optional[int] = None
     profile_id: Optional[int] = None
     files: Optional[List[Dict[str, Any]]] = None  # [{name, size}] for a dry-run report
-
-
-_PROFILE_TABLE_MAP = {
-    "movie": "movies",
-    "show": "shows",
-    "anime": "anime",
-    "album": "albums",
-    "music": "albums",
-}
 
 
 # ---------------------------------------------------------------------------
@@ -159,10 +177,15 @@ async def list_torrents(
         rows = await conn.fetch("SELECT * FROM download_history WHERE torrent_hash = ANY($1)", hashes)
         history_map = {row["torrent_hash"]: dict(row) for row in rows}
 
+    # Kinora's global ratio limit, which a torrent following the global limit is held to.
+    clientRow = await enabledClientRow(conn)
+    globalRatio = clientRow["seed_ratio_limit"] if clientRow else None
+
     result = []
     for torrent in torrents:
         entry = _serialize_torrent(torrent)
         entry["group"] = _group_for_state(entry["state"])
+        entry["global_ratio_limit"] = globalRatio
         history = history_map.get(torrent.hash)
         if history:
             entry["media_id"] = history.get("media_id")
@@ -263,7 +286,7 @@ async def validate_preview(
     if body.profile_id:
         profile_row = await conn.fetchrow("SELECT * FROM media_profiles WHERE id = $1", body.profile_id)
     elif body.media_id:
-        table = _PROFILE_TABLE_MAP.get(body.media_type)
+        table = media_types.itemTable(body.media_type)
         if table:
             media = await conn.fetchrow(f"SELECT media_profile_id FROM {table} WHERE id = $1", body.media_id)
             if media and media.get("media_profile_id"):
@@ -517,25 +540,35 @@ async def add_torrent(
 ):
     """
     Manually add a magnet or .torrent URL. Optionally maps it to a media item so
-    it is tracked in download history like an automated grab. The torrent is added
+    it is tracked in download history like an automated download. The torrent is added
     paused and validated before it downloads, using the item's profile when mapped
     and the built-in defaults otherwise.
     """
     client = await _get_client_or_503()
 
-    if await hash_blocklist.isHashBlocked(
-        conn, hash_blocklist.infoHashFromSource(body.url), body.media_type, body.media_id
-    ):
+    infoHash = await _manualAddHash(conn, body.url)
+    if await hash_blocklist.isHashBlocked(conn, infoHash, body.media_type, body.media_id):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="This torrent is blocklisted because it failed validation before",
         )
 
+    # A torrent mesh members reported as malware needs the user's confirmation.
+    from app.services.mesh import reports as mesh_reports
+
+    await mesh_reports.requireMalwareConfirmation(
+        conn,
+        infoHash,
+        body.confirmed_mesh_warning,
+        getattr(current_user, "username", None),
+        f"Pasted link for torrent {infoHash}",
+    )
+
     tags = ["kinora", "manual", "validating"] + (body.tags or [])
     torrent_hash = await client.add_torrent(
         torrent=body.url,
         save_path=body.save_path,
-        category=body.category or body.media_type,
+        category=body.category or media_types.categoryOf(body.media_type),
         tags=tags,
         paused=True,
     )
@@ -555,7 +588,7 @@ async def add_torrent(
             INSERT INTO download_history (
                 torrent_hash, media_type, media_id, torrent_title, indexer,
                 size, magnet_link, torrent_url, info_hash, status, progress,
-                source, grab_mode, download_client, created_at
+                source, download_mode, download_client, created_at
             )
             VALUES ($1, $2, $3, $4, 'manual', $5, $6, $7, $8, 'downloading', 0.0, 'manual', 'manual', 'qbittorrent', NOW())
             ON CONFLICT (torrent_hash) DO UPDATE SET
@@ -583,7 +616,7 @@ async def add_torrent(
         torrent_hash=torrent_hash,
         client=client,
         profile=profile,
-        media_type=body.media_type or "manual",
+        media_type=body.media_type or media_types.UNMAPPED_KEY,
     )
     await _invalidateSnapshots()
     return {"success": True, "hash": torrent_hash, "validation": report.message}
@@ -592,67 +625,15 @@ async def add_torrent(
 # ---------------------------------------------------------------------------
 # Download-behavior settings (seeding defaults, smart-rule automation, gluetun)
 # ---------------------------------------------------------------------------
-class AutomationSettings(BaseModel):
-    active_peer_pause_enabled: bool = False
-    active_peer_pause_minutes: int = 30
-    rare_seed_preserve_enabled: bool = False
-    rare_seed_threshold: int = 5
-    offpeak_enabled: bool = False
-    # The off-peak window is the period during which the throttle or pause action applies.
-    offpeak_start_hour: int = 0
-    offpeak_end_hour: int = 8
-    offpeak_action: str = "alt_speed"  # alt_speed | pause
-    offpeak_days: List[int] = []  # 0=Mon..6=Sun, empty = every day
-    disk_pause_enabled: bool = False
-    disk_min_free_gb: int = 10
-    disk_min_free_unit: str = "gb"  # gb or percent
-    auto_recovery_enabled: bool = False
-    stall_timeout_minutes: int = 60
-    seed_then_cleanup_enabled: bool = False
-    # gluetun ships in the default docker-compose, so integration is on by default
-    # and points at the bundled control server. Users on a custom setup can turn it off.
-    gluetun_enabled: bool = True
-    gluetun_url: str = "http://gluetun:8000"
-    vpn_kill_switch_enabled: bool = True
-    vpn_port_sync_enabled: bool = True
-    # qBittorrent's forwarded port for providers that assign static ports in their own
-    # dashboard (AirVPN). Kinora opens it in gluetun's firewall. Providers that gluetun
-    # forwards for itself (PIA, ProtonVPN) leave this empty.
-    vpn_forwarded_port: Optional[int] = Field(None, ge=1, le=65535)
-    # Global and alternative speed limits in KiB/s. 0 means unlimited.
-    dl_limit_kbps: int = 0
-    up_limit_kbps: int = 0
-    alt_dl_limit_kbps: int = 0
-    alt_up_limit_kbps: int = 0
-
-
 class DownloadSettingsUpdate(BaseModel):
-    seed_ratio_limit: Optional[float] = None
-    seed_time_limit: Optional[int] = None
-    inactive_seed_time_limit: Optional[int] = None
+    # Global seeding limits written into qBittorrent. None is no limit. Times are minutes.
+    seed_ratio_limit: Optional[float] = Field(None, ge=0)
+    seed_time_limit: Optional[int] = Field(None, ge=0)
+    inactive_seed_time_limit: Optional[int] = Field(None, ge=0)
     seed_action: str = "pause"
     allow_profile_seed_override: bool = True
     automation: AutomationSettings = AutomationSettings()
     gluetun_api_key: Optional[str] = None  # write-only, omit to keep existing
-
-
-async def _get_enabled_client_row(conn: asyncpg.Connection):
-    return await conn.fetchrow("""
-        SELECT * FROM download_clients
-        WHERE client_type = 'qbittorrent' AND is_enabled = TRUE
-        LIMIT 1
-        """)
-
-
-def _parse_automation(raw: Any) -> Dict[str, Any]:
-    if isinstance(raw, str):
-        import json as _json
-
-        try:
-            return _json.loads(raw) or {}
-        except Exception:
-            return {}
-    return raw or {}
 
 
 @router.get("/settings")
@@ -660,15 +641,23 @@ async def get_download_settings(
     current_user: UserWithPermissions = Depends(require_permission("system.downloads")),
     conn: asyncpg.Connection = Depends(get_db),
 ):
-    """Return the download client's seeding defaults and automation configuration."""
-    row = await _get_enabled_client_row(conn)
-    if not row:
-        return {"configured": False, "automation": AutomationSettings().model_dump()}
-
-    automation = _parse_automation(row["automation_settings"])
-    merged = {**AutomationSettings().model_dump(), **automation}
+    """
+    Return the download client's seeding defaults and automation configuration, with the
+    accepted ranges of the automation values and the defaults of a new indexer seed rule.
+    """
+    row = await enabledClientRow(conn)
+    automation = mergeAutomation(row["automation_settings"] if row else None)
     # Never return the encrypted gluetun key, expose only whether it is set.
-    has_key = bool(merged.pop("gluetun_api_key", None))
+    has_key = bool(automation.pop("gluetun_api_key", None))
+    shared = {
+        "automation": automation,
+        "automation_limits": automationLimits(),
+        "indexer_rule_defaults": {
+            name: field.default for name, field in IndexerSeedRule.model_fields.items() if name != "indexer"
+        },
+    }
+    if not row:
+        return {"configured": False, **shared}
 
     return {
         "configured": True,
@@ -677,8 +666,8 @@ async def get_download_settings(
         "inactive_seed_time_limit": row["inactive_seed_time_limit"],
         "seed_action": row["seed_action"] or "pause",
         "allow_profile_seed_override": row["allow_profile_seed_override"],
-        "automation": merged,
         "gluetun_api_key_set": has_key,
+        **shared,
     }
 
 
@@ -689,16 +678,14 @@ async def update_download_settings(
     conn: asyncpg.Connection = Depends(get_db),
 ):
     """Update seeding defaults and automation configuration on the enabled client."""
-    from app.api.v1.endpoints.setup import encrypt_value
-
-    row = await _get_enabled_client_row(conn)
+    row = await enabledClientRow(conn)
     if not row:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="No enabled qBittorrent client configured",
         )
 
-    existing_automation = _parse_automation(row["automation_settings"])
+    existing_automation = parseAutomation(row["automation_settings"])
     automation = body.automation.model_dump()
     # Preserve the previously stored encrypted gluetun key unless a new one is given.
     if body.gluetun_api_key:
@@ -729,9 +716,9 @@ async def update_download_settings(
         row["id"],
     )
 
-    # Push the speed limits to qBittorrent. Global limits use bytes/s, the
-    # alternative limits are preferences in KiB/s. Best effort so a client
-    # that is down does not block saving the settings.
+    # Push the speed and seeding limits to qBittorrent. Global speed limits use bytes/s,
+    # the alternative limits are preferences in KiB/s. Best effort so a client that is
+    # down does not block saving. The seeding rules cycle writes the limits again later.
     try:
         client = await get_qbittorrent_client()
         if client:
@@ -745,10 +732,13 @@ async def update_download_settings(
                     "alt_up_limit": body.automation.alt_up_limit_kbps,
                 }
             )
+            await syncGlobalLimits(client)
     except Exception as exc:
-        logger.warning("Failed to apply speed limits to qBittorrent: %s", exc)
+        logger.warning("Failed to apply speed and seeding limits to qBittorrent: %s", exc)
 
     await applyVpnPortsNow(automation)
+    # Torrent entries carry the global ratio limit, so the cached list is out of date.
+    await _invalidateSnapshots()
 
     return {"success": True}
 
@@ -764,13 +754,13 @@ async def update_vpn_port(
     conn: asyncpg.Connection = Depends(get_db),
 ):
     """Set or clear the static forwarded port alone, as first-run setup does."""
-    row = await _get_enabled_client_row(conn)
+    row = await enabledClientRow(conn)
     if not row:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="No enabled qBittorrent client configured",
         )
-    automation = {**AutomationSettings().model_dump(), **_parse_automation(row["automation_settings"])}
+    automation = mergeAutomation(row["automation_settings"])
     automation["vpn_forwarded_port"] = body.port
     await conn.execute(
         "UPDATE download_clients SET automation_settings = $1::jsonb, updated_at = NOW() WHERE id = $2",
@@ -787,17 +777,17 @@ async def applyVpnPortsNow(automation: Dict[str, Any]) -> None:
     save, rather than waiting for the next seeding-rules cycle. Best effort, since that
     cycle applies it again every minute.
     """
-    from app.services.gluetun import applyConfiguredPorts, get_gluetun_client
+    from app.services.gluetun import applyConfiguredPorts, get_gluetun_client, qbittorrentPort
 
     try:
         gluetun = await get_gluetun_client()
         if not gluetun:
             return
-        openPorts = await applyConfiguredPorts(gluetun, automation)
-        if openPorts and automation.get("vpn_port_sync_enabled", True):
+        port = qbittorrentPort(await applyConfiguredPorts(gluetun, automation), automation)
+        if port and automation["vpn_port_sync_enabled"]:
             client = await get_qbittorrent_client()
             if client:
-                await client.set_preferences({"listen_port": openPorts[0]})
+                await client.set_preferences({"listen_port": port})
     except Exception as exc:
         logger.warning("Failed to apply the VPN forwarded port: %s", exc)
 
@@ -807,8 +797,10 @@ async def applyVpnPortsNow(automation: Dict[str, Any]) -> None:
 # ---------------------------------------------------------------------------
 class IndexerSeedRule(BaseModel):
     indexer: str
-    min_ratio: float = 0.0
-    min_seed_minutes: int = 0
+    # A new rule starts at a 1x ratio and three days of seeding, which covers the
+    # minimums most private trackers set.
+    min_ratio: float = Field(1.0, ge=0)
+    min_seed_minutes: int = Field(4320, ge=0)
     enabled: bool = True
 
 
@@ -888,7 +880,7 @@ async def suggest_import_matches(
     if not item:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Import item not found")
 
-    table = _PROFILE_TABLE_MAP.get(item["media_type"] or "")
+    table = media_types.itemTable(item["media_type"])
     if not table:
         return []
 
@@ -946,6 +938,19 @@ async def resolve_import(
         body.season_number,
         body.episode_number,
         item_id,
+    )
+    # Shared with the mesh only while title matches are shared, and only for a release name
+    # Kinora's own matcher would not have matched to the item.
+    from app.services.mesh import titles as mesh_titles
+
+    await mesh_titles.noteMatch(
+        conn,
+        item_dict.get("torrent_hash"),
+        item_dict.get("torrent_name"),
+        item_dict.get("media_type"),
+        media_id,
+        body.season_number,
+        body.episode_number,
     )
     return {"success": True, "destination": destination}
 
@@ -1011,7 +1016,7 @@ async def re_add_source(
     current_user: UserWithPermissions = Depends(require_permission("system.downloads")),
     conn: asyncpg.Connection = Depends(get_db),
 ):
-    """Re-add a previously grabbed release from its stored magnet or .torrent URL."""
+    """Re-add a previously downloaded release from its stored magnet or .torrent URL."""
     from app.services.folder_selector import folderSelector
 
     row = await conn.fetchrow("SELECT * FROM download_history WHERE id = $1", history_id)
@@ -1043,7 +1048,7 @@ async def re_add_source(
     torrent_hash = await client.add_torrent(
         torrent=source,
         save_path=save_path,
-        category=row["media_type"],
+        category=media_types.categoryOf(row["media_type"]),
         tags=readd_tags,
         paused=True,
         known_hash=known_hash,
@@ -1152,7 +1157,7 @@ async def connection_safety(
 
     bound = bool(iface)
 
-    row = await _get_enabled_client_row(conn)
+    row = await enabledClientRow(conn)
     same_host = _is_private_host(row["host"]) if row else False
 
     if not bound:

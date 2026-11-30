@@ -10,14 +10,7 @@ import {
 	deleteNotification,
 	clearReadNotifications,
 } from "@/lib/api/notifications";
-import type { NotificationSeverity } from "@/types/notifications";
-
-const SEVERITY_STYLES: Record<NotificationSeverity, string> = {
-	info: "bg-blue-500",
-	success: "bg-green-500",
-	warning: "bg-amber-500",
-	error: "bg-red-500",
-};
+import { SEVERITY_DOT_CLASSES } from "@/lib/notificationSeverity";
 
 export default function NotificationsPage() {
 	const queryClient = useQueryClient();
@@ -89,7 +82,7 @@ export default function NotificationsPage() {
 								}`}
 							>
 								<span
-									className={`w-2.5 h-2.5 rounded-full mt-1.5 flex-shrink-0 ${SEVERITY_STYLES[n.severity]}`}
+									className={`w-2.5 h-2.5 rounded-full mt-1.5 flex-shrink-0 ${SEVERITY_DOT_CLASSES[n.severity]}`}
 								/>
 								<div className="flex-1 min-w-0">
 									<p className="font-medium text-sm">

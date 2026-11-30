@@ -3,6 +3,7 @@
 import { MediaProfileFormData } from "../types";
 import { SearchTab } from "../types";
 import SafetyTemplateTab from "../shared/SafetyTemplateTab";
+import { choiceFor, choicesFor, useProfileOptions } from "../profileOptions";
 
 interface SearchGroupProps {
 	formData: MediaProfileFormData;
@@ -15,6 +16,8 @@ export default function SearchGroup({
 	setFormData,
 	activeTab,
 }: SearchGroupProps) {
+	const { options } = useProfileOptions();
+	const defaults = options.profile_defaults;
 	if (activeTab === "sorting") {
 		return (
 			<div className="space-y-6">
@@ -34,80 +37,38 @@ export default function SearchGroup({
 						Sorting Method
 					</label>
 					<div className="grid grid-cols-2 md:grid-cols-4 gap-2">
-						<button
-							type="button"
-							onClick={() =>
-								setFormData({
-									...formData,
-									search_sort_preference: "weighted",
-								})
-							}
-							className={`px-4 py-2.5 rounded-lg font-medium transition-all cursor-pointer ${
-								formData.search_sort_preference === "weighted"
-									? "bg-primary text-primary-foreground shadow-md"
-									: "bg-muted text-muted-foreground hover:bg-muted/80"
-							}`}
-						>
-							Best Overall
-						</button>
-						<button
-							type="button"
-							onClick={() =>
-								setFormData({
-									...formData,
-									search_sort_preference: "seeders",
-								})
-							}
-							className={`px-4 py-2.5 rounded-lg font-medium transition-all cursor-pointer ${
-								formData.search_sort_preference === "seeders"
-									? "bg-primary text-primary-foreground shadow-md"
-									: "bg-muted text-muted-foreground hover:bg-muted/80"
-							}`}
-						>
-							Highest Seeders
-						</button>
-						<button
-							type="button"
-							onClick={() =>
-								setFormData({
-									...formData,
-									search_sort_preference: "size",
-								})
-							}
-							className={`px-4 py-2.5 rounded-lg font-medium transition-all cursor-pointer ${
-								formData.search_sort_preference === "size"
-									? "bg-primary text-primary-foreground shadow-md"
-									: "bg-muted text-muted-foreground hover:bg-muted/80"
-							}`}
-						>
-							File Size
-						</button>
-						<button
-							type="button"
-							onClick={() =>
-								setFormData({
-									...formData,
-									search_sort_preference: "date",
-								})
-							}
-							className={`px-4 py-2.5 rounded-lg font-medium transition-all cursor-pointer ${
-								formData.search_sort_preference === "date"
-									? "bg-primary text-primary-foreground shadow-md"
-									: "bg-muted text-muted-foreground hover:bg-muted/80"
-							}`}
-						>
-							Most Recent
-						</button>
+						{choicesFor(options, "search_sort_preference").map(
+							(choice) => (
+								<button
+									key={choice.value}
+									type="button"
+									onClick={() =>
+										setFormData({
+											...formData,
+											search_sort_preference:
+												choice.value,
+										})
+									}
+									className={`px-4 py-2.5 rounded-lg font-medium transition-all cursor-pointer ${
+										formData.search_sort_preference ===
+										choice.value
+											? "bg-primary text-primary-foreground shadow-md"
+											: "bg-muted text-muted-foreground hover:bg-muted/80"
+									}`}
+								>
+									{choice.label}
+								</button>
+							),
+						)}
 					</div>
 					<p className="text-xs text-muted-foreground mt-2">
-						{formData.search_sort_preference === "weighted" &&
-							"Weighted score combining seeders, size, and recency for best overall result"}
-						{formData.search_sort_preference === "seeders" &&
-							"Prioritize torrents with the most seeders for faster downloads"}
-						{formData.search_sort_preference === "size" &&
-							"Sort by file size (preferring sizes within your min/max range)"}
-						{formData.search_sort_preference === "date" &&
-							"Prioritize the most recently uploaded torrents"}
+						{
+							choiceFor(
+								options,
+								"search_sort_preference",
+								formData.search_sort_preference,
+							)?.description
+						}
 					</p>
 
 					{formData.search_sort_preference === "weighted" && (
@@ -302,7 +263,8 @@ export default function SearchGroup({
 								setFormData({
 									...formData,
 									search_timeout:
-										parseInt(e.target.value) || 30,
+										parseInt(e.target.value) ||
+										defaults.search_timeout,
 								})
 							}
 							className="w-full px-4 py-2.5 border-input bg-background text-foreground border rounded-lg focus:ring-2 focus:ring-primary"
@@ -324,7 +286,9 @@ export default function SearchGroup({
 							onChange={(e) =>
 								setFormData({
 									...formData,
-									max_retries: parseInt(e.target.value) || 3,
+									max_retries:
+										parseInt(e.target.value) ||
+										defaults.max_retries,
 								})
 							}
 							className="w-full px-4 py-2.5 border-input bg-background text-foreground border rounded-lg focus:ring-2 focus:ring-primary"
@@ -347,7 +311,8 @@ export default function SearchGroup({
 								setFormData({
 									...formData,
 									max_results:
-										parseInt(e.target.value) || 100,
+										parseInt(e.target.value) ||
+										defaults.max_results,
 								})
 							}
 							className="w-full px-4 py-2.5 border-input bg-background text-foreground border rounded-lg focus:ring-2 focus:ring-primary"

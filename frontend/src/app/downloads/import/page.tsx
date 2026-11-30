@@ -12,7 +12,8 @@ import {
 	suggestImportMatches,
 } from "@/lib/api/downloads";
 import type { ImportQueueItem, ImportSuggestion } from "@/types/downloads";
-import { formatBytes } from "../components/format";
+import { formatBytes } from "@/lib/format";
+import { pageWidthClass } from "@/lib/pageLayout";
 
 function ImportRow({
 	item,
@@ -233,7 +234,7 @@ export default function ImportQueuePage() {
 	});
 
 	return (
-		<div className="container mx-auto px-6 py-8 max-w-3xl">
+		<div className={`${pageWidthClass("wide")} py-8`}>
 			<div className="mb-6">
 				<h1 className="text-xl font-bold">Import Queue</h1>
 				<p className="text-sm text-muted-foreground">
@@ -255,8 +256,8 @@ export default function ImportQueuePage() {
 						Nothing to import
 					</h2>
 					<p className="text-muted-foreground">
-						Files that can&apos;t be automatically matched to an
-						episode will appear here.
+						Files that can&apos;t be automatically matched to a
+						movie, show episode, or anime episode will appear here.
 					</p>
 				</div>
 			) : (

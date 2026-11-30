@@ -1,9 +1,10 @@
 "use client";
 
-import { Suspense, useMemo, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
+import { countLabel } from "@/lib/format";
 import PageHeader from "@/components/PageHeader";
 import { useToast } from "@/components/toast/ToastProvider";
 import ConfirmModal from "@/components/ConfirmModal";
@@ -21,18 +22,22 @@ import QbittorrentLoginCard from "@/components/settings/QbittorrentLoginCard";
 import TrustedUploadersSection from "@/components/settings/TrustedUploadersSection";
 import IndexersSection from "@/components/settings/indexers/IndexersSection";
 import JellyfinSection from "@/components/settings/JellyfinSection";
+import MeshSection from "@/components/settings/mesh/MeshSection";
 import ReleaseRegionSetting from "@/components/settings/ReleaseRegionSetting";
 import { usePermissions } from "@/contexts/PermissionContext";
 import { useModalDismiss } from "@/hooks/useModalDismiss";
+import { useAccountRules } from "@/hooks/useAccountRules";
 import {
-	getPermissions,
+	grantedPermissions,
+	type PermissionDefinition,
+} from "@/lib/permissionGrants";
+import {
 	getPermissionGroups,
 	createPermissionGroup,
 	updatePermissionGroup,
 	deletePermissionGroup,
 } from "@/lib/api/permissions";
 import {
-	Permission,
 	PermissionGroup,
 	PermissionGroupCreate,
 	PermissionGroupUpdate,
@@ -40,6 +45,8 @@ import {
 
 interface Setting {
 	key: string;
+	// Display name, from the backend's label rule.
+	label: string;
 	value: string | null;
 	category: string;
 	description: string | null;
@@ -80,48 +87,6 @@ interface AppUser {
 	updatedAt: string;
 }
 
-// Permission categories with their permissions for display
-const permissionCategories = {
-	system: [
-		"system.admin",
-		"system.settings",
-		"system.users",
-		"system.groups",
-		"system.logs",
-		"requests.view",
-		"requests.manage",
-	],
-	users: ["users.password.self", "users.password.reset"],
-	movies: [
-		"movies.view",
-		"movies.manage",
-		"movies.request",
-		"movies.approve",
-		"movies.download",
-	],
-	shows: [
-		"shows.view",
-		"shows.manage",
-		"shows.request",
-		"shows.approve",
-		"shows.download",
-	],
-	anime: [
-		"anime.view",
-		"anime.manage",
-		"anime.request",
-		"anime.approve",
-		"anime.download",
-	],
-	music: [
-		"music.view",
-		"music.manage",
-		"music.request",
-		"music.approve",
-		"music.download",
-	],
-};
-
 // Display order for permission categories (top to bottom)
 const categoryOrder = ["system", "users", "movies", "shows", "anime", "music"];
 
@@ -138,104 +103,6 @@ const predefinedColors = [
 	"#F97316", // orange
 	"#6366F1", // indigo
 ];
-
-// Permission hierarchy: selecting a permission also selects all implied permissions
-const permissionImplications: Record<string, string[]> = {
-	// system.admin grants all permissions
-	"system.admin": [
-		"system.settings",
-		"system.users",
-		"system.groups",
-		"system.logs",
-		"requests.view",
-		"requests.manage",
-		"users.password.self",
-		"users.password.reset",
-		"movies.view",
-		"movies.manage",
-		"movies.request",
-		"movies.approve",
-		"movies.download",
-		"shows.view",
-		"shows.manage",
-		"shows.request",
-		"shows.approve",
-		"shows.download",
-		"anime.view",
-		"anime.manage",
-		"anime.request",
-		"anime.approve",
-		"anime.download",
-		"music.view",
-		"music.manage",
-		"music.request",
-		"music.approve",
-		"music.download",
-	],
-	// system.users implies password reset for others
-	"system.users": ["users.password.reset"],
-	// requests.manage implies requests.view
-	"requests.manage": ["requests.view"],
-	// *.manage permissions grant all other permissions in their category
-	"movies.manage": [
-		"movies.view",
-		"movies.request",
-		"movies.approve",
-		"movies.download",
-	],
-	"shows.manage": [
-		"shows.view",
-		"shows.request",
-		"shows.approve",
-		"shows.download",
-	],
-	"anime.manage": [
-		"anime.view",
-		"anime.request",
-		"anime.approve",
-		"anime.download",
-	],
-	"music.manage": [
-		"music.view",
-		"music.request",
-		"music.approve",
-		"music.download",
-	],
-	// *.approve implies *.view and *.request
-	"movies.approve": ["movies.view", "movies.request"],
-	"shows.approve": ["shows.view", "shows.request"],
-	"anime.approve": ["anime.view", "anime.request"],
-	"music.approve": ["music.view", "music.request"],
-	// *.download implies *.view
-	"movies.download": ["movies.view"],
-	"shows.download": ["shows.view"],
-	"anime.download": ["anime.view"],
-	"music.download": ["music.view"],
-	// *.request implies *.view
-	"movies.request": ["movies.view"],
-	"shows.request": ["shows.view"],
-	"anime.request": ["anime.view"],
-	"music.request": ["music.view"],
-};
-
-// Get all permissions implied by selecting a permission (including nested implications)
-function getImpliedPermissions(permissionName: string): string[] {
-	const implied = new Set<string>();
-	const stack = [permissionName];
-
-	while (stack.length > 0) {
-		const current = stack.pop()!;
-		const directImplications = permissionImplications[current] || [];
-		for (const perm of directImplications) {
-			if (!implied.has(perm)) {
-				implied.add(perm);
-				stack.push(perm);
-			}
-		}
-	}
-
-	return Array.from(implied);
-}
 
 type SettingsSection =
 	| "users"
@@ -254,6 +121,7 @@ type SettingsSection =
 	| "trusted-uploaders"
 	| "indexers"
 	| "jellyfin"
+	| "mesh"
 	| "database";
 
 // Sections other pages link to with /settings?section=<id>.
@@ -262,7 +130,12 @@ const LINKABLE_SECTIONS: SettingsSection[] = [
 	"jellyfin",
 	"indexers",
 	"blocklist",
+	"mesh",
 ];
+
+// System settings that have their own section, left out of the System list so each shows in
+// one place. Registration has its switch under Authentication and Security.
+const SYSTEM_KEYS_SHOWN_ELSEWHERE = new Set(["allow_user_registration"]);
 
 // Reads the API error detail, which is a string or a list of validation errors.
 function getErrorDetail(error: any): string | undefined {
@@ -294,6 +167,12 @@ function SettingsPageContent() {
 			return LINKABLE_SECTIONS.includes(requested) ? requested : "users";
 		},
 	);
+	// Follows a link to another section, such as from the Mesh tabs to Indexers.
+	const requestedSection = searchParams.get("section") as SettingsSection;
+	useEffect(() => {
+		if (LINKABLE_SECTIONS.includes(requestedSection))
+			setSelectedSection(requestedSection);
+	}, [requestedSection]);
 	const [editingClientId, setEditingClientId] = useState<number | null>(null);
 	const [editingClient, setEditingClient] = useState<
 		Partial<DownloadClient> & { password?: string }
@@ -368,6 +247,17 @@ function SettingsPageContent() {
 		},
 	});
 
+	const systemGroup = useMemo(() => {
+		const group = settingsGroups?.find((g) => g.category === "system");
+		if (!group) return undefined;
+		return {
+			...group,
+			settings: group.settings.filter(
+				(setting) => !SYSTEM_KEYS_SHOWN_ELSEWHERE.has(setting.key),
+			),
+		};
+	}, [settingsGroups]);
+
 	const { data: downloadClients } = useQuery<DownloadClient[]>({
 		queryKey: ["settings-download-clients"],
 		queryFn: async () => {
@@ -400,11 +290,20 @@ function SettingsPageContent() {
 		queryFn: getPermissionGroups,
 	});
 
-	// All permissions query
-	const { data: allPermissions } = useQuery<Permission[]>({
+	// Every permission with the full list of permissions it implies
+	const { data: allPermissions } = useQuery<PermissionDefinition[]>({
 		queryKey: ["permissions"],
-		queryFn: getPermissions,
+		queryFn: async () => (await api.get("/permissions")).data,
 	});
+
+	const passwordMinLength = useAccountRules()?.passwordMinLength;
+
+	// Selected permissions plus the ones they imply, which the editor shows as granted without saving them.
+	const grantedFor = useCallback(
+		(selected: string[]) =>
+			grantedPermissions(selected, allPermissions ?? []),
+		[allPermissions],
+	);
 
 	// Group permissions by category for display, sorted by categoryOrder
 	const permissionsByCategory = useMemo(() => {
@@ -417,11 +316,11 @@ function SettingsPageContent() {
 				acc[perm.category].push(perm);
 				return acc;
 			},
-			{} as Record<string, Permission[]>,
+			{} as Record<string, PermissionDefinition[]>,
 		);
 
 		// Return object with keys sorted by categoryOrder
-		const sorted: Record<string, Permission[]> = {};
+		const sorted: Record<string, PermissionDefinition[]> = {};
 		for (const cat of categoryOrder) {
 			if (grouped[cat]) {
 				sorted[cat] = grouped[cat];
@@ -850,18 +749,11 @@ function SettingsPageContent() {
 	// Permission group handlers
 	const handleEditGroup = (group: PermissionGroup) => {
 		setSelectedGroup(group);
-		// Expand stored permissions to include all implied permissions for display
-		const storedPermissions = group.permissions || [];
-		const expandedPermissions = new Set(storedPermissions);
-		for (const perm of storedPermissions) {
-			const implied = getImpliedPermissions(perm);
-			implied.forEach((p) => expandedPermissions.add(p));
-		}
 		setEditGroupData({
 			displayName: group.displayName,
 			description: group.description || "",
 			color: group.color || predefinedColors[0],
-			permissionNames: Array.from(expandedPermissions),
+			permissionNames: group.permissions || [],
 		});
 		setShowEditGroupModal(true);
 	};
@@ -893,19 +785,11 @@ function SettingsPageContent() {
 		setPermissions: (perms: string[]) => void,
 	) => {
 		if (currentPermissions.includes(permissionName)) {
-			// When deselecting, also remove all implied permissions
-			const implied = getImpliedPermissions(permissionName);
-			const toRemove = new Set([permissionName, ...implied]);
-			setPermissions(currentPermissions.filter((p) => !toRemove.has(p)));
+			setPermissions(
+				currentPermissions.filter((p) => p !== permissionName),
+			);
 		} else {
-			// When selecting, also add all implied permissions
-			const implied = getImpliedPermissions(permissionName);
-			const newPermissions = new Set([
-				...currentPermissions,
-				permissionName,
-				...implied,
-			]);
-			setPermissions(Array.from(newPermissions));
+			setPermissions([...currentPermissions, permissionName]);
 		}
 	};
 
@@ -976,9 +860,7 @@ function SettingsPageContent() {
 				{
 					id: "system" as SettingsSection,
 					name: "System",
-					count:
-						settingsGroups?.find((g) => g.category === "system")
-							?.settings.length || 0,
+					count: systemGroup?.settings.length || 0,
 				},
 				{
 					id: "system-status" as SettingsSection,
@@ -1004,6 +886,11 @@ function SettingsPageContent() {
 							{
 								id: "indexers" as SettingsSection,
 								name: "Indexers",
+								count: 0,
+							},
+							{
+								id: "mesh" as SettingsSection,
+								name: "Mesh",
 								count: 0,
 							},
 						]
@@ -1057,13 +944,15 @@ function SettingsPageContent() {
 							<div key={category.id}>
 								<button
 									onClick={() => toggleCategory(category.id)}
-									className="w-full flex items-center justify-between px-2 py-2 text-sm font-semibold text-foreground hover:bg-accent rounded-lg transition-colors cursor-pointer"
+									className="w-full flex items-center justify-between gap-2 px-2 py-2 text-sm font-semibold text-foreground hover:bg-accent rounded-lg transition-colors cursor-pointer"
 								>
-									<span>{category.name}</span>
+									<span className="min-w-0 text-left">
+										{category.name}
+									</span>
 									{expandedCategories[category.id] ? (
-										<ChevronDown className="w-4 h-4" />
+										<ChevronDown className="w-4 h-4 shrink-0" />
 									) : (
-										<ChevronRight className="w-4 h-4" />
+										<ChevronRight className="w-4 h-4 shrink-0" />
 									)}
 								</button>
 								{expandedCategories[category.id] && (
@@ -1110,8 +999,8 @@ function SettingsPageContent() {
 					</nav>
 				</div>
 
-				{/* Main Content */}
-				<div className="flex-1">
+				{/* Main Content. min-w-0 keeps wide children such as tab strips inside the window. */}
+				<div className="flex-1 min-w-0">
 					{/* User Management Section */}
 					{selectedSection === "users" && (
 						<div>
@@ -1350,11 +1239,13 @@ function SettingsPageContent() {
 															)}
 															<div className="flex items-center gap-2 text-sm text-muted-foreground">
 																<span>
-																	{group
-																		.permissions
-																		?.length ||
-																		0}{" "}
-																	permissions
+																	{countLabel(
+																		group
+																			.permissions
+																			?.length ||
+																			0,
+																		"permission",
+																	)}
 																</span>
 																<span>|</span>
 																<span>
@@ -1425,7 +1316,7 @@ function SettingsPageContent() {
 					{selectedSection === "authentication" && (
 						<div>
 							<PageHeader
-								title="Authentication"
+								title="Linked Providers"
 								description="Manage linked authentication providers"
 								gradientFrom="indigo-600/10"
 								gradientVia="blue-600/10"
@@ -1895,16 +1786,9 @@ function SettingsPageContent() {
 									{hasPermission("system.settings") && (
 										<ReleaseRegionSetting />
 									)}
-									{settingsGroups?.find(
-										(g) => g.category === "system",
-									) && (
+									{systemGroup && (
 										<SettingsGroupSection
-											group={
-												settingsGroups.find(
-													(g) =>
-														g.category === "system",
-												)!
-											}
+											group={systemGroup}
 											editingKey={editingKey}
 											editValue={editValue}
 											onEdit={handleEdit}
@@ -1953,6 +1837,9 @@ function SettingsPageContent() {
 
 					{/* Jellyfin Section */}
 					{selectedSection === "jellyfin" && <JellyfinSection />}
+
+					{/* Mesh Section */}
+					{selectedSection === "mesh" && <MeshSection />}
 
 					{/* Database & Backup Section */}
 					{selectedSection === "database" && (
@@ -2003,7 +1890,11 @@ function SettingsPageContent() {
 										})
 									}
 									className="w-full px-4 py-3 border border-border bg-background text-foreground rounded-lg focus:ring-2 focus:ring-primary"
-									placeholder="Enter password (min 8 characters)"
+									placeholder={
+										passwordMinLength
+											? `Enter password (min ${passwordMinLength} characters)`
+											: "Enter password"
+									}
 								/>
 							</div>
 							<div>
@@ -2332,7 +2223,11 @@ function SettingsPageContent() {
 										})
 									}
 									className="w-full px-4 py-3 border border-border bg-background text-foreground rounded-lg focus:ring-2 focus:ring-primary"
-									placeholder="Enter new password (min 8 characters)"
+									placeholder={
+										passwordMinLength
+											? `Enter new password (min ${passwordMinLength} characters)`
+											: "Enter new password"
+									}
 								/>
 							</div>
 							<div className="flex gap-3 pt-4">
@@ -2347,7 +2242,8 @@ function SettingsPageContent() {
 									disabled={
 										resetPasswordMutation.isPending ||
 										!resetPasswordData.password ||
-										resetPasswordData.password.length < 8
+										resetPasswordData.password.length <
+											(passwordMinLength ?? 0)
 									}
 									className="flex-1 px-6 py-3 bg-primary text-primary-foreground rounded-lg hover:opacity-90 disabled:opacity-50 cursor-pointer transition"
 								>
@@ -2576,14 +2472,31 @@ function SettingsPageContent() {
 												</div>
 												<div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
 													{perms.map((perm) => {
-														const isChecked =
+														const isSelected =
 															newGroupData.permissionNames.includes(
 																perm.name,
 															);
+														// Granted through another selected permission, so it cannot be cleared here.
+														const isImplied =
+															!isSelected &&
+															grantedFor(
+																newGroupData.permissionNames,
+															).has(perm.name);
+														const isChecked =
+															isSelected ||
+															isImplied;
 														return (
 															<button
 																key={perm.name}
 																type="button"
+																disabled={
+																	isImplied
+																}
+																title={
+																	isImplied
+																		? "Included by another selected permission"
+																		: undefined
+																}
 																onClick={() =>
 																	togglePermission(
 																		perm.name,
@@ -2600,11 +2513,7 @@ function SettingsPageContent() {
 																			),
 																	)
 																}
-																className={`flex items-center gap-2 px-3 py-2 rounded-lg text-sm text-left transition cursor-pointer ${
-																	isChecked
-																		? "bg-primary/10 ring-1 ring-primary"
-																		: "bg-muted/50 hover:bg-muted"
-																}`}
+																className={`flex items-center gap-2 px-3 py-2 rounded-lg text-sm text-left transition ${isImplied ? "bg-primary/10 opacity-60 cursor-not-allowed" : isChecked ? "bg-primary/10 ring-1 ring-primary cursor-pointer" : "bg-muted/50 hover:bg-muted cursor-pointer"}`}
 															>
 																{isChecked ? (
 																	<svg
@@ -2878,14 +2787,31 @@ function SettingsPageContent() {
 												</div>
 												<div className="grid grid-cols-2 lg:grid-cols-3 gap-2">
 													{perms.map((perm) => {
-														const isChecked =
+														const isSelected =
 															editGroupData.permissionNames.includes(
 																perm.name,
 															);
+														// Granted through another selected permission, so it cannot be cleared here.
+														const isImplied =
+															!isSelected &&
+															grantedFor(
+																editGroupData.permissionNames,
+															).has(perm.name);
+														const isChecked =
+															isSelected ||
+															isImplied;
 														return (
 															<button
 																key={perm.name}
 																type="button"
+																disabled={
+																	isImplied
+																}
+																title={
+																	isImplied
+																		? "Included by another selected permission"
+																		: undefined
+																}
 																onClick={() =>
 																	togglePermission(
 																		perm.name,
@@ -2902,11 +2828,7 @@ function SettingsPageContent() {
 																			),
 																	)
 																}
-																className={`flex items-center gap-2 px-3 py-2 rounded-lg text-sm text-left transition cursor-pointer ${
-																	isChecked
-																		? "bg-primary/10 ring-1 ring-primary"
-																		: "bg-muted/50 hover:bg-muted"
-																}`}
+																className={`flex items-center gap-2 px-3 py-2 rounded-lg text-sm text-left transition ${isImplied ? "bg-primary/10 opacity-60 cursor-not-allowed" : isChecked ? "bg-primary/10 ring-1 ring-primary cursor-pointer" : "bg-muted/50 hover:bg-muted cursor-pointer"}`}
 															>
 																{isChecked ? (
 																	<svg
@@ -3040,11 +2962,7 @@ function SettingsGroupSection({
 						<div className="flex justify-between items-start">
 							<div className="flex-1">
 								<h3 className="font-medium text-lg mb-1">
-									{setting.key
-										.replace(/_/g, " ")
-										.replace(/\b\w/g, (c) =>
-											c.toUpperCase(),
-										)}
+									{setting.label}
 								</h3>
 								{setting.description && (
 									<p className="text-sm text-muted-foreground mb-3">
@@ -3095,7 +3013,7 @@ function SettingsGroupSection({
 												setEditValue(e.target.value)
 											}
 											className="flex-1 px-3 py-2 border-input bg-background text-foreground border rounded focus:outline-none focus:ring-2 focus:ring-ring"
-											placeholder={`Enter ${setting.key}`}
+											placeholder={`Enter ${setting.label}`}
 											{...(setting.value_type ===
 											"integer"
 												? { min: 1, step: 1 }

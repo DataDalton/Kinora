@@ -78,10 +78,10 @@ export default function Seeding({ formData, setFormData }: SeedingProps) {
 	return (
 		<div className="space-y-6">
 			<p className="text-sm text-muted-foreground">
-				Override the global download-client seeding defaults for media
-				using this profile. Leave values on{" "}
+				Override the global seeding limits for media using this profile.
+				Leave values on{" "}
 				<span className="font-medium">Inherit global</span> to follow
-				the client-wide settings.
+				the limits set under Downloads, Settings.
 			</p>
 
 			<OverrideRow

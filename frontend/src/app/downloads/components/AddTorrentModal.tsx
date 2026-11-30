@@ -2,7 +2,10 @@
 
 import { useState } from "react";
 import { useModalDismiss } from "@/hooks/useModalDismiss";
-import { X } from "lucide-react";
+import { AlertTriangle, X } from "lucide-react";
+import { isMeshMalwareRefusal } from "@/lib/meshMalware";
+import { downloadCategories, useMediaTypes } from "@/lib/mediaTypes";
+import SelectDropdown from "@/components/SelectDropdown";
 import type { AddTorrentInput } from "../../../types/downloads";
 
 interface AddTorrentModalProps {
@@ -18,7 +21,15 @@ export default function AddTorrentModal({
 	const [category, setCategory] = useState("");
 	const [savePath, setSavePath] = useState("");
 	const [submitting, setSubmitting] = useState(false);
+	const { data: mediaCatalog } = useMediaTypes();
+	const categoryOptions = [
+		{ value: "", label: "None" },
+		...downloadCategories(mediaCatalog),
+	];
 	const [error, setError] = useState<string | null>(null);
+	// Set when the backend refused the link because mesh members reported it as malware.
+	const [meshWarning, setMeshWarning] = useState(false);
+	const [meshWarningConfirmed, setMeshWarningConfirmed] = useState(false);
 	const backdropProps = useModalDismiss({
 		onClose,
 		closeOnOutsideClick: false,
@@ -35,11 +46,18 @@ export default function AddTorrentModal({
 		try {
 			await onSubmit({
 				url: url.trim(),
-				category: category.trim() || undefined,
+				category: category || undefined,
 				save_path: savePath.trim() || undefined,
+				confirmed_mesh_warning: meshWarning && meshWarningConfirmed,
 			});
 			onClose();
 		} catch (err: unknown) {
+			if (isMeshMalwareRefusal(err)) {
+				setMeshWarning(true);
+				setMeshWarningConfirmed(false);
+				setSubmitting(false);
+				return;
+			}
 			setError(
 				err instanceof Error ? err.message : "Failed to add torrent",
 			);
@@ -69,7 +87,12 @@ export default function AddTorrentModal({
 						</label>
 						<textarea
 							value={url}
-							onChange={(e) => setUrl(e.target.value)}
+							onChange={(e) => {
+								setUrl(e.target.value);
+								// The warning belongs to the link it was shown for.
+								setMeshWarning(false);
+								setMeshWarningConfirmed(false);
+							}}
 							rows={3}
 							placeholder="magnet:?xt=urn:btih:..."
 							className="w-full px-3 py-2 rounded-lg bg-background border border-border focus:border-primary/50 focus:outline-none text-sm"
@@ -80,11 +103,11 @@ export default function AddTorrentModal({
 							<label className="block text-sm font-medium mb-1">
 								Category (optional)
 							</label>
-							<input
+							<SelectDropdown
 								value={category}
-								onChange={(e) => setCategory(e.target.value)}
-								placeholder="movies"
-								className="w-full px-3 py-2 rounded-lg bg-background border border-border focus:border-primary/50 focus:outline-none text-sm"
+								options={categoryOptions}
+								onChange={setCategory}
+								ariaLabel="Category"
 							/>
 						</div>
 						<div>
@@ -99,6 +122,32 @@ export default function AddTorrentModal({
 							/>
 						</div>
 					</div>
+					{meshWarning && (
+						<div className="rounded-lg border border-destructive/50 bg-destructive/10 p-3 text-sm">
+							<p className="flex items-center gap-2 font-medium text-destructive mb-1">
+								<AlertTriangle className="w-4 h-4" />
+								Reported as malware by mesh members
+							</p>
+							<p className="text-xs text-muted-foreground mb-2">
+								Automatic downloads skip this torrent. The
+								torrent is still validated before it downloads,
+								and your choice is logged.
+							</p>
+							<label className="flex items-center gap-2 text-xs cursor-pointer">
+								<input
+									type="checkbox"
+									checked={meshWarningConfirmed}
+									onChange={(e) =>
+										setMeshWarningConfirmed(
+											e.target.checked,
+										)
+									}
+									className="cursor-pointer"
+								/>
+								Download anyway
+							</label>
+						</div>
+					)}
 					{error && (
 						<p className="text-sm text-destructive">{error}</p>
 					)}
@@ -112,7 +161,9 @@ export default function AddTorrentModal({
 					</button>
 					<button
 						onClick={handleSubmit}
-						disabled={submitting}
+						disabled={
+							submitting || (meshWarning && !meshWarningConfirmed)
+						}
 						className="px-4 py-2 rounded-lg bg-primary text-primary-foreground hover:opacity-90 transition text-sm disabled:opacity-50 cursor-pointer"
 					>
 						{submitting ? "Adding..." : "Add Torrent"}

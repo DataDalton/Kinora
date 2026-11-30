@@ -223,10 +223,10 @@ async def _resolve_movie_dest(conn, matched_file, tmdb_id, media_profile_id, sou
             "colon_replacement FROM media_profiles WHERE id = $1",
             media_profile_id,
         )
-    naming = (prof and prof["movie_naming_format"]) or "{Movie CleanTitle} ({Release Year})"
-    folder = (prof and prof["movie_folder_format"]) or "{Movie CleanTitle} ({Release Year})"
-    illegal = (prof and prof["illegal_char_replacement"]) or ""
-    colon = (prof and prof["colon_replacement"]) or " -"
+    naming = naming_tokens.namingFormat(prof, "movie_naming_format")
+    folder = naming_tokens.namingFormat(prof, "movie_folder_format")
+    illegal = naming_tokens.namingFormat(prof, "illegal_char_replacement")
+    colon = naming_tokens.namingFormat(prof, "colon_replacement")
     row = {
         "title": matched_file.get("title"),
         "release_date": matched_file.get("release_date"),
@@ -360,14 +360,18 @@ async def _resolve_show_dest(conn, show_row, scanned_file, media_profile_id, sou
             "colon_replacement FROM media_profiles WHERE id = $1",
             media_profile_id,
         )
-    naming = (prof and prof["show_naming_format"]) or "{Show Title} - S{Season:00}E{Episode:00}"
-    folder = (prof and prof["show_folder_format"]) or "{Show Title}/Season {Season:00}"
-    illegal = (prof and prof["illegal_char_replacement"]) or ""
-    colon = (prof and prof["colon_replacement"]) or " -"
+    naming = naming_tokens.namingFormat(prof, "show_naming_format")
+    folder = naming_tokens.namingFormat(prof, "show_folder_format")
+    illegal = naming_tokens.namingFormat(prof, "illegal_char_replacement")
+    colon = naming_tokens.namingFormat(prof, "colon_replacement")
+    season_number = scanned_file.get("season") or 1
     episode_info = {
-        "season_number": scanned_file.get("season") or 1,
+        "season_number": season_number,
         "episode_number": scanned_file.get("episode"),
         "episode_title": scanned_file.get("episode_title") or "",
+        "air_date": await naming_tokens.episodeAirDate(
+            conn, show_row["id"], season_number, scanned_file.get("episode")
+        ),
     }
     ctx = naming_tokens.build_show_context(show_row, episode_info, source_path, Path(source_path).name)
     folder_name = naming_tokens.render(folder, ctx, illegal_replacement=illegal, colon_replacement=colon)
@@ -439,6 +443,7 @@ async def _import_show(
         show_id = row["id"]
 
     show_row = {
+        "id": show_id,
         "title": matched_file.get("title"),
         "first_air_date": matched_file.get("first_air_date"),
         "release_date": matched_file.get("release_date"),
@@ -481,10 +486,10 @@ async def _resolve_anime_dest(conn, anime_row, scanned_file, media_profile_id, s
             "colon_replacement FROM media_profiles WHERE id = $1",
             media_profile_id,
         )
-    naming = (prof and prof["anime_naming_format"]) or "{Anime Title} - {Episode:00}"
-    folder = (prof and prof["anime_folder_format"]) or "{Anime Title}"
-    illegal = (prof and prof["illegal_char_replacement"]) or ""
-    colon = (prof and prof["colon_replacement"]) or " -"
+    naming = naming_tokens.namingFormat(prof, "anime_naming_format")
+    folder = naming_tokens.namingFormat(prof, "anime_folder_format")
+    illegal = naming_tokens.namingFormat(prof, "illegal_char_replacement")
+    colon = naming_tokens.namingFormat(prof, "colon_replacement")
     episode_info = {
         "season_number": scanned_file.get("season") or 1,
         "episode_number": scanned_file.get("episode"),

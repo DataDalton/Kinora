@@ -1,10 +1,10 @@
 import asyncio
 import time
-from datetime import datetime
 from app.tasks.celery_app import celery_app, runAsync
+from app.tasks.jobs import recordTaskRun
 from app.db import get_pool
 from app.services.metadata.tmdb import tmdb_service
-from app.core.cache import cacheSet
+from app.core.clock import utcNowIso
 
 # Movies released within this many days, and not yet in the library, have their digital
 # and physical dates rechecked, since TMDB usually adds those after the cinema release.
@@ -228,7 +228,7 @@ async def asyncRefreshAllMetadata():
             "status": "success",
             "itemsUpdated": updatedCount,
             "errors": errors[:10],
-            "timestamp": datetime.utcnow().isoformat() + "Z",
+            "timestamp": utcNowIso(),
         }
 
     except Exception as e:
@@ -237,13 +237,4 @@ async def asyncRefreshAllMetadata():
         return {"status": "error", "message": str(e), "errors": errors[:10]}
 
     finally:
-        elapsedMs = int((time.time() - startTime) * 1000)
-        await cacheSet(
-            f"task:last_run:{taskName}",
-            {
-                "timestamp": datetime.utcnow().isoformat() + "Z",
-                "status": status,
-                "durationMs": elapsedMs,
-            },
-            expire=86400,
-        )
+        await recordTaskRun(taskName, status, startTime)

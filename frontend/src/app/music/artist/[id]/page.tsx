@@ -28,6 +28,7 @@ import InteractiveSearchModal from "@/components/InteractiveSearchModal";
 import MonitoringOptionsDropdown from "@/components/MonitoringOptionsDropdown";
 import DownloadHistoryPanel from "@/components/DownloadHistoryPanel";
 import TagsEditor from "@/components/TagsEditor";
+import { MediaStatusBadge } from "@/components/StatusBadge";
 
 interface Artist {
 	id: number;
@@ -287,35 +288,6 @@ export default function ArtistDetailPage() {
 	const handleAddAlbum = (album: DiscographyAlbum) => {
 		setAddingAlbumId(album.deezer_id);
 		addAlbumMutation.mutate(album);
-	};
-
-	const getStatusBadge = (status: string, hasFile: boolean) => {
-		if (hasFile) {
-			return (
-				<span className="px-2 py-1 text-xs rounded bg-green-500/20 text-green-400 border border-green-500/50 font-medium">
-					Downloaded
-				</span>
-			);
-		}
-		if (status === "downloading") {
-			return (
-				<span className="px-2 py-1 text-xs rounded bg-blue-500/20 text-blue-400 border border-blue-500/50 font-medium">
-					Downloading
-				</span>
-			);
-		}
-		if (status === "wanted") {
-			return (
-				<span className="px-2 py-1 text-xs rounded bg-yellow-500/20 text-yellow-400 border border-yellow-500/50 font-medium">
-					Wanted
-				</span>
-			);
-		}
-		return (
-			<span className="px-2 py-1 text-xs rounded bg-gray-500/20 text-gray-400 border border-gray-500/50 font-medium">
-				{status}
-			</span>
-		);
 	};
 
 	const handleToggleMonitored = () => {
@@ -854,10 +826,12 @@ export default function ArtistDetailPage() {
 														).getFullYear()
 													: "N/A"}
 											</div>
-											{getStatusBadge(
-												album.status,
-												album.has_file,
-											)}
+											{
+												<MediaStatusBadge
+													status={album.status}
+													hasFile={album.has_file}
+												/>
+											}
 										</div>
 										<div className="flex justify-between items-center mt-2">
 											{album.nb_tracks && (
@@ -1010,10 +984,12 @@ export default function ArtistDetailPage() {
 												: "N/A"}
 										</div>
 										{album.in_library ? (
-											getStatusBadge(
-												album.status || "wanted",
-												album.has_file,
-											)
+											<MediaStatusBadge
+												status={
+													album.status || "wanted"
+												}
+												hasFile={album.has_file}
+											/>
 										) : (
 											<span className="px-2 py-1 text-xs rounded bg-muted text-muted-foreground font-medium">
 												Not in Library

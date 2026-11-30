@@ -2,19 +2,26 @@
 
 import { useQuery } from "@tanstack/react-query";
 import Link from "next/link";
-import { Download, ArrowRight } from "lucide-react";
+import { Download, ArrowRight, ShieldAlert } from "lucide-react";
 import { api } from "@/lib/api";
 import PageHeader from "@/components/PageHeader";
 import BlocklistActions from "@/components/BlocklistActions";
 import ImportFailedActions from "@/components/ImportFailedActions";
 import TrustBadge from "@/components/TrustBadge";
 import { usePermissions } from "@/contexts/PermissionContext";
-import { getDownloadStats } from "@/lib/api/downloads";
+import { getDownloadStats, listTorrents } from "@/lib/api/downloads";
+import { TORRENT_STATE_COLORS } from "@/app/downloads/components/TorrentCard";
+import { formatBytes, formatSpeed } from "@/lib/format";
+import { DownloadStatusBadge } from "@/components/StatusBadge";
+import { groupDownloads, useHistoryStatuses } from "@/lib/historyStatuses";
+import { pageWidthClass } from "@/lib/pageLayout";
 
 interface Download {
 	id: number;
 	media_id: number;
 	media_type: string;
+	// The item's detail page, from the backend.
+	item_url: string | null;
 	torrent_hash: string;
 	torrent_title: string;
 	indexer: string;
@@ -24,12 +31,50 @@ interface Download {
 	// Fraction from 0 to 1, as reported by the download client.
 	progress: number;
 	download_client: string;
-	grab_mode?: string;
+	download_mode?: string;
 	started_at: string;
 	completed_at: string | null;
 	error_message: string | null;
 	trust_category?: string | null;
 	safety_template?: string | null;
+}
+
+// An automatic download held while Kinora checks a fresh malware report on it, see mesh holds.
+interface HeldDownload {
+	id: number;
+	info_hash: string;
+	media_type: string;
+	media_id: number;
+	title: string | null;
+	reason: string;
+	state: "held" | "released" | "blocked" | "expired";
+	held_at: string;
+	hold_until: string;
+	resolved_at: string | null;
+}
+
+const HOLD_STATES: Record<
+	HeldDownload["state"],
+	{ label: string; className: string }
+> = {
+	held: { label: "held", className: "bg-yellow-100 text-yellow-800" },
+	released: { label: "went ahead", className: "bg-green-100 text-green-800" },
+	blocked: { label: "blocked", className: "bg-red-100 text-red-800" },
+	expired: {
+		label: "went ahead with a warning",
+		className: "bg-yellow-100 text-yellow-800",
+	},
+};
+
+// What happened to a held download once it was settled, in plain words.
+function holdOutcome(hold: HeldDownload): string {
+	if (hold.state === "released")
+		return "Kinora's check found no forbidden files, or the report is gone, so the download went ahead.";
+	if (hold.state === "blocked")
+		return "Kinora's check found forbidden files, so this release was blocked and the next search picks another.";
+	if (hold.state === "expired")
+		return "The check did not finish in time, so the download went ahead with the malware warning.";
+	return hold.reason;
 }
 
 export default function ActivityPage() {
@@ -53,6 +98,20 @@ export default function ActivityPage() {
 		staleTime: 0,
 	});
 
+	const { data: holdData } = useQuery({
+		queryKey: ["mesh-download-holds"],
+		queryFn: async () => {
+			try {
+				const response = await api.get("/mesh/holds");
+				return (response.data?.holds ?? []) as HeldDownload[];
+			} catch (error) {
+				return [] as HeldDownload[];
+			}
+		},
+		refetchInterval: 15000,
+	});
+	const holds = holdData ?? [];
+
 	const { data: clientStats } = useQuery({
 		queryKey: ["downloads-stats-widget"],
 		queryFn: () => getDownloadStats(),
@@ -60,59 +119,35 @@ export default function ActivityPage() {
 		enabled: canViewDownloads,
 	});
 
-	const formatBytes = (bytes: number) => {
-		if (!bytes || bytes === 0) return "0 B";
-		const k = 1024;
-		const sizes = ["B", "KB", "MB", "GB"];
-		const i = Math.floor(Math.log(bytes) / Math.log(k));
-		return (
-			Math.round((bytes / Math.pow(k, i)) * 100) / 100 + " " + sizes[i]
-		);
-	};
+	// The same torrent list the Downloads page reads, shared through its query key.
+	const { data: torrentsData } = useQuery({
+		queryKey: ["downloads-torrents"],
+		queryFn: () => listTorrents(),
+		refetchInterval: 5000,
+		enabled: canViewDownloads,
+	});
+	// Torrents with no download history row, such as ones added by hand without a library
+	// item or added straight in qBittorrent. History only holds downloads tied to an item.
+	const unlinkedTorrents = (torrentsData?.torrents ?? []).filter(
+		(torrent) => torrent.download_status === null,
+	);
 
 	const formatDate = (dateString: string) => {
 		if (!dateString) return "N/A";
 		return new Date(dateString).toLocaleString();
 	};
 
-	const getStatusBadge = (status: string) => {
-		const colors: any = {
-			downloading: "bg-blue-100 text-blue-800",
-			processing: "bg-blue-100 text-blue-800",
-			completed: "bg-green-100 text-green-800",
-			failed: "bg-red-100 text-red-800",
-			import_failed: "bg-red-100 text-red-800",
-			pending: "bg-yellow-100 text-yellow-800",
-		};
-		const labels: Record<string, string> = {
-			import_failed: "import failed",
-		};
-
-		return (
-			<span
-				className={`px-2 py-1 text-xs rounded ${colors[status] || "bg-gray-100 text-gray-800"}`}
-			>
-				{labels[status] || status}
-			</span>
-		);
-	};
-
-	const activeDownloads =
-		downloads?.filter(
-			(d: Download) =>
-				d.status === "downloading" || d.status === "processing",
-		) || [];
-	const completedDownloads =
-		downloads?.filter((d: Download) => d.status === "completed") || [];
-	const failedDownloads =
-		downloads?.filter(
-			(d: Download) =>
-				d.status === "failed" || d.status === "import_failed",
-		) || [];
+	const { data: statusGroups } = useHistoryStatuses();
+	const {
+		active: activeDownloads,
+		completed: completedDownloads,
+		failed: failedDownloads,
+	} = groupDownloads<Download>(downloads ?? [], statusGroups);
 
 	return (
 		<div className="min-h-screen">
 			<PageHeader
+				width="wide"
 				title="Activity"
 				description="Monitor your download progress and history"
 				gradientFrom="orange-600/10"
@@ -121,7 +156,7 @@ export default function ActivityPage() {
 			/>
 
 			{/* Content Section */}
-			<div className="container mx-auto px-6 py-8">
+			<div className={`${pageWidthClass("wide")} py-8`}>
 				{canViewDownloads && clientStats?.configured && (
 					<Link
 						href="/downloads"
@@ -144,15 +179,13 @@ export default function ActivityPage() {
 								</span>
 								<span className="text-blue-500">
 									↓{" "}
-									{formatBytes(
+									{formatSpeed(
 										clientStats.download_speed ?? 0,
 									)}
-									/s
 								</span>
 								<span className="text-emerald-500">
 									↑{" "}
-									{formatBytes(clientStats.upload_speed ?? 0)}
-									/s
+									{formatSpeed(clientStats.upload_speed ?? 0)}
 								</span>
 							</div>
 						</div>
@@ -165,6 +198,70 @@ export default function ActivityPage() {
 					<div className="text-center py-12">Loading activity...</div>
 				) : (
 					<>
+						{holds.length > 0 && (
+							<div className="mb-8">
+								<h2 className="text-2xl font-bold mb-4">
+									Held for a Malware Check (
+									{
+										holds.filter((h) => h.state === "held")
+											.length
+									}
+									)
+								</h2>
+								<div className="space-y-3">
+									{holds.map((hold) => {
+										const style = HOLD_STATES[hold.state];
+										return (
+											<div
+												key={hold.id}
+												className="bg-card text-card-foreground rounded-lg shadow p-4"
+											>
+												<div className="flex justify-between items-start mb-2">
+													<div className="flex-1">
+														<h3 className="flex items-center gap-2 font-semibold">
+															<ShieldAlert className="w-4 h-4 text-primary" />
+															{hold.title ??
+																hold.info_hash}
+														</h3>
+														<div className="flex gap-3 text-sm text-muted-foreground mt-1">
+															<span className="px-2 py-0.5 bg-muted rounded">
+																{
+																	hold.media_type
+																}
+															</span>
+															<span>
+																Held{" "}
+																{formatDate(
+																	hold.held_at,
+																)}
+															</span>
+															{hold.state ===
+																"held" && (
+																<span>
+																	At most
+																	until{" "}
+																	{formatDate(
+																		hold.hold_until,
+																	)}
+																</span>
+															)}
+														</div>
+													</div>
+													<span
+														className={`px-2 py-1 text-xs rounded ${style.className}`}
+													>
+														{style.label}
+													</span>
+												</div>
+												<div className="text-xs text-muted-foreground mt-2">
+													{holdOutcome(hold)}
+												</div>
+											</div>
+										);
+									})}
+								</div>
+							</div>
+						)}
 						{activeDownloads.length > 0 && (
 							<div className="mb-8">
 								<h2 className="text-2xl font-bold mb-4">
@@ -198,7 +295,7 @@ export default function ActivityPage() {
 																	download.safety_template
 																}
 															/>
-															{download.grab_mode ===
+															{download.download_mode ===
 																"manual" && (
 																<span className="px-2 py-0.5 bg-purple-500/20 text-purple-500 rounded">
 																	Manual
@@ -216,9 +313,9 @@ export default function ActivityPage() {
 															</span>
 														</div>
 													</div>
-													{getStatusBadge(
-														download.status,
-													)}
+													<DownloadStatusBadge
+														status={download.status}
+													/>
 												</div>
 												<div className="flex items-center gap-4">
 													<div className="flex-1 bg-secondary rounded-full h-2">
@@ -246,6 +343,90 @@ export default function ActivityPage() {
 											</div>
 										),
 									)}
+								</div>
+							</div>
+						)}
+
+						{unlinkedTorrents.length > 0 && (
+							<div className="mb-8">
+								<h2 className="text-2xl font-bold mb-1">
+									Not Linked to the Library (
+									{unlinkedTorrents.length})
+								</h2>
+								<p className="text-sm text-muted-foreground mb-4">
+									Torrents in the download client that no
+									movie, show, anime or music item tracks.
+									Manage them on the{" "}
+									<Link
+										href="/downloads"
+										className="text-primary hover:underline"
+									>
+										Downloads
+									</Link>{" "}
+									page.
+								</p>
+								<div className="space-y-3">
+									{unlinkedTorrents.map((torrent) => (
+										<div
+											key={torrent.hash}
+											className="bg-card text-card-foreground rounded-lg shadow p-4"
+										>
+											<div className="flex justify-between items-start gap-3 mb-2">
+												<div className="flex-1 min-w-0">
+													<h3
+														className="font-semibold truncate"
+														title={torrent.name}
+													>
+														{torrent.name}
+													</h3>
+													<div className="flex flex-wrap gap-3 text-sm text-muted-foreground mt-1">
+														{torrent.category && (
+															<span className="px-2 py-0.5 bg-muted rounded">
+																{
+																	torrent.category
+																}
+															</span>
+														)}
+														<span>
+															{formatBytes(
+																torrent.size,
+															)}
+														</span>
+													</div>
+												</div>
+												<span
+													className={`px-2 py-0.5 text-xs rounded ${TORRENT_STATE_COLORS[torrent.state] || "bg-muted"}`}
+												>
+													{torrent.state}
+												</span>
+											</div>
+											<div className="flex items-center gap-4">
+												<div className="flex-1 bg-secondary rounded-full h-2">
+													<div
+														className="bg-primary h-2 rounded-full transition-all"
+														style={{
+															width: `${(torrent.progress || 0) * 100}%`,
+														}}
+													/>
+												</div>
+												<span className="text-sm font-medium min-w-[4rem] text-right">
+													{(
+														(torrent.progress ||
+															0) * 100
+													).toFixed(1)}
+													%
+												</span>
+											</div>
+											{torrent.added_on && (
+												<div className="text-xs text-muted-foreground mt-2">
+													Added:{" "}
+													{new Date(
+														torrent.added_on * 1000,
+													).toLocaleString()}
+												</div>
+											)}
+										</div>
+									))}
 								</div>
 							</div>
 						)}
@@ -284,7 +465,7 @@ export default function ActivityPage() {
 																	download.safety_template
 																}
 															/>
-															{download.grab_mode ===
+															{download.download_mode ===
 																"manual" && (
 																<span className="px-2 py-0.5 bg-purple-500/20 text-purple-500 rounded">
 																	Manual
@@ -309,9 +490,9 @@ export default function ActivityPage() {
 															</span>
 														</div>
 													</div>
-													{getStatusBadge(
-														download.status,
-													)}
+													<DownloadStatusBadge
+														status={download.status}
+													/>
 												</div>
 											</div>
 										))}
@@ -359,7 +540,7 @@ export default function ActivityPage() {
 																	download.safety_template
 																}
 															/>
-															{download.grab_mode ===
+															{download.download_mode ===
 																"manual" && (
 																<span className="px-2 py-0.5 bg-purple-500/20 text-purple-500 rounded">
 																	Manual
@@ -373,20 +554,19 @@ export default function ActivityPage() {
 														</div>
 													</div>
 													<div className="flex flex-col items-end gap-2">
-														{getStatusBadge(
-															download.status,
-														)}
+														<DownloadStatusBadge
+															status={
+																download.status
+															}
+														/>
 														{download.status ===
 															"import_failed" && (
 															<ImportFailedActions
 																historyId={
 																	download.id
 																}
-																mediaType={
-																	download.media_type
-																}
-																mediaId={
-																	download.media_id
+																itemUrl={
+																	download.item_url
 																}
 																releaseTitle={
 																	download.torrent_title
@@ -413,17 +593,19 @@ export default function ActivityPage() {
 							</div>
 						)}
 
-						{downloads && downloads.length === 0 && (
-							<div className="bg-card text-card-foreground rounded-lg shadow p-12 text-center">
-								<h2 className="text-2xl font-bold mb-4">
-									No Download Activity
-								</h2>
-								<p className="text-muted-foreground">
-									Downloads will appear here once you start
-									adding media to your library
-								</p>
-							</div>
-						)}
+						{downloads &&
+							downloads.length === 0 &&
+							unlinkedTorrents.length === 0 && (
+								<div className="bg-card text-card-foreground rounded-lg shadow p-12 text-center">
+									<h2 className="text-2xl font-bold mb-4">
+										No Download Activity
+									</h2>
+									<p className="text-muted-foreground">
+										Downloads will appear here once you
+										start adding media to your library
+									</p>
+								</div>
+							)}
 					</>
 				)}
 			</div>

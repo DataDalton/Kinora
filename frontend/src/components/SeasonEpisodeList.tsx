@@ -19,6 +19,7 @@ import {
 	Film,
 	Play,
 } from "lucide-react";
+import { formatBytes } from "@/lib/format";
 
 interface Episode {
 	id: number;
@@ -56,15 +57,6 @@ interface SeasonEpisodeListProps {
 }
 
 const TMDB_IMAGE_BASE = "https://image.tmdb.org/t/p";
-
-const formatSize = (bytes: number | null): string => {
-	if (!bytes) return "";
-	if (bytes === 0) return "0 B";
-	const k = 1024;
-	const sizes = ["B", "KB", "MB", "GB", "TB"];
-	const i = Math.floor(Math.log(bytes) / Math.log(k));
-	return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + " " + sizes[i];
-};
 
 const formatDate = (dateStr: string | null): string => {
 	if (!dateStr) return "TBA";
@@ -379,7 +371,7 @@ export default function SeasonEpisodeList({
 						{episode.has_file && episode.file_size && (
 							<span className="flex items-center gap-1">
 								<HardDrive className="w-3 h-3" />
-								{formatSize(episode.file_size)}
+								{formatBytes(episode.file_size, "")}
 							</span>
 						)}
 					</div>

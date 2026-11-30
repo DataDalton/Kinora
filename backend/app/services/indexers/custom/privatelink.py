@@ -18,25 +18,21 @@ import hashlib
 from dataclasses import dataclass
 from typing import Optional, Tuple
 
-from cryptography.fernet import Fernet, InvalidToken
+from cryptography.fernet import InvalidToken
+
+from app.core.security import secretCipher
 
 PRIVATE_LINK_PREFIX = "kinora-indexer://"
 
 
-def _fernet() -> Fernet:
-    from app.api.v1.endpoints.setup import get_encryption_key
-
-    return Fernet(get_encryption_key())
-
-
 def encryptText(value: str) -> str:
-    return _fernet().encrypt(value.encode()).decode()
+    return secretCipher().encrypt(value.encode()).decode()
 
 
 def decryptText(value: str) -> Optional[str]:
     """The plain text of an encrypted value, or None when it cannot be decrypted."""
     try:
-        return _fernet().decrypt(value.encode()).decode()
+        return secretCipher().decrypt(value.encode()).decode()
     except InvalidToken, ValueError, TypeError:
         return None
 

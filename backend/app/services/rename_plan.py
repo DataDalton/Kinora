@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
-from app.services import naming_tokens
+from app.services import file_types, media_types, naming_tokens
 
 STATUS_CHANGE = "change"
 STATUS_UNCHANGED = "unchanged"
@@ -29,30 +29,8 @@ STATUS_ERROR = "error"
 STATUS_APPLIED = "applied"
 STATUS_STALE = "stale"
 
-TABLE_MAP = {
-    "movie": "movies",
-    "show": "shows",
-    "anime": "anime",
-    "album": "albums",
-    "artist": "artists",
-}
-
-# Artists have no files of their own, so they are accepted and produce no entries.
-RENAMEABLE_TYPES = ("movie", "show", "anime", "album")
-
-NAMING_DEFAULTS = {
-    "movie": ("{Movie CleanTitle} ({Release Year})", "{Movie CleanTitle} ({Release Year})"),
-    "show": ("{Show Title} - S{Season:00}E{Episode:00}", "{Show Title}/Season {Season:00}"),
-    "anime": ("{Anime Title} - {Episode:00}", "{Anime Title}"),
-}
-MUSIC_DEFAULTS = {
-    "artist": "{artist}",
-    "album": "{album} ({year})",
-    "track": "{track:00} - {title}",
-    "multiDisc": "{disc:00}-{track:00} - {title}",
-}
-VIDEO_EXT = {".mkv", ".mp4", ".avi", ".mov", ".wmv", ".flv", ".m4v", ".mpg", ".mpeg", ".m2ts", ".ts", ".webm"}
-AUDIO_EXT = {".flac", ".mp3", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".wma"}
+# Types with files of their own. Artists are accepted and produce no entries.
+RENAMEABLE_TYPES = tuple(mediaType.key for mediaType in media_types.DOWNLOAD_TYPES)
 
 PROFILE_NAMING_COLUMNS = (
     "movie_naming_format, movie_folder_format, show_naming_format, show_folder_format, "
@@ -101,20 +79,18 @@ class RowPlan:
 
 def namingFromProfile(mediaType: str, profile: Optional[dict]) -> NamingConfig:
     """Resolve the naming formats for a media type from a profile row, or defaults when absent."""
-    prof = profile or {}
     config = NamingConfig(
-        illegalReplacement=prof.get("illegal_char_replacement") or "",
-        colonReplacement=prof.get("colon_replacement") or " -",
+        illegalReplacement=naming_tokens.namingFormat(profile, "illegal_char_replacement"),
+        colonReplacement=naming_tokens.namingFormat(profile, "colon_replacement"),
     )
-    if mediaType in NAMING_DEFAULTS:
-        defaultFile, defaultFolder = NAMING_DEFAULTS[mediaType]
-        config.fileFormat = prof.get(f"{mediaType}_naming_format") or defaultFile
-        config.folderFormat = prof.get(f"{mediaType}_folder_format") or defaultFolder
+    if mediaType in ("movie", "show", "anime"):
+        config.fileFormat = naming_tokens.namingFormat(profile, f"{mediaType}_naming_format")
+        config.folderFormat = naming_tokens.namingFormat(profile, f"{mediaType}_folder_format")
     elif mediaType == "album":
-        config.artistFolderFormat = prof.get("music_artist_folder_format") or MUSIC_DEFAULTS["artist"]
-        config.albumFolderFormat = prof.get("music_album_folder_format") or MUSIC_DEFAULTS["album"]
-        config.trackFormat = prof.get("music_track_naming_format") or MUSIC_DEFAULTS["track"]
-        config.multiDiscFormat = prof.get("music_multi_disc_format") or MUSIC_DEFAULTS["multiDisc"]
+        config.artistFolderFormat = naming_tokens.namingFormat(profile, "music_artist_folder_format")
+        config.albumFolderFormat = naming_tokens.namingFormat(profile, "music_album_folder_format")
+        config.trackFormat = naming_tokens.namingFormat(profile, "music_track_naming_format")
+        config.multiDiscFormat = naming_tokens.namingFormat(profile, "music_multi_disc_format")
     return config
 
 
@@ -224,6 +200,9 @@ def planItemPaths(
                 "absolute_episode": ep.get("absolute_episode"),
             }
             if mediaType == "show":
+                episodeInfo["air_date"] = (row.get("episode_air_dates") or {}).get(
+                    (episodeInfo["season_number"], episodeInfo["episode_number"]), ""
+                )
                 ctx = naming_tokens.build_show_context(dict(row), episodeInfo, src, os.path.basename(src))
             else:
                 ctx = naming_tokens.build_anime_context(dict(row), episodeInfo, src, os.path.basename(src))
@@ -241,12 +220,13 @@ def planItemPaths(
         return entries
 
     if mediaType == "album":
-        from app.services.file_manager import FileManager
-
-        fm = FileManager()
         tracks = trackRows or []
         useMeta = len(tracks) == len(sourceFiles)
         isMultiDisc = any((t.get("disk_number") or 1) > 1 for t in tracks)
+        trackFormat = naming.multiDiscFormat if isMultiDisc else naming.trackFormat
+        formats = (naming.artistFolderFormat, naming.albumFolderFormat, trackFormat)
+        # Format, bitrate and quality come from the file, so it is probed only when a format uses one.
+        probeFiles = naming_tokens.usesTokens(formats, naming_tokens.MUSIC_AUDIO_TOKENS)
         releaseDate = row.get("release_date")
         year = releaseDate.year if releaseDate and hasattr(releaseDate, "year") else None
         genre = _albumGenre(row)
@@ -259,36 +239,24 @@ def planItemPaths(
                 trackTitle = meta.get("title") or Path(src).stem
             else:
                 discNumber, trackNumber, trackTitle = 1, idx, Path(src).stem
-            trackData = {
-                "artist": row.get("artist_name") or "Unknown Artist",
-                "album": row.get("title"),
-                "year": year,
-                "track_number": trackNumber,
-                "disc_number": discNumber,
-                "title": trackTitle,
-                "genre": genre,
-                "extension": Path(src).suffix,
-            }
-            artistFolder = fm.format_music_filename(
-                pattern=naming.artistFolderFormat,
-                track_data=trackData,
-                include_extension=False,
-                illegal_replacement=illegal,
-                colon_replacement=colon,
+            ctx = naming_tokens.build_music_context(
+                artist=row.get("artist_name") or "Unknown Artist",
+                album=row.get("title"),
+                year=year,
+                track=trackNumber,
+                disc=discNumber,
+                title=trackTitle,
+                genre=genre,
+                file_path=src if probeFiles else None,
             )
-            albumFolder = fm.format_music_filename(
-                pattern=naming.albumFolderFormat,
-                track_data=trackData,
-                include_extension=False,
-                illegal_replacement=illegal,
-                colon_replacement=colon,
+            artistFolder = naming_tokens.render(
+                naming.artistFolderFormat, ctx, illegal_replacement=illegal, colon_replacement=colon
             )
-            trackName = fm.format_music_filename(
-                pattern=(naming.multiDiscFormat if isMultiDisc else naming.trackFormat),
-                track_data=trackData,
-                include_extension=True,
-                illegal_replacement=illegal,
-                colon_replacement=colon,
+            albumFolder = naming_tokens.render(
+                naming.albumFolderFormat, ctx, illegal_replacement=illegal, colon_replacement=colon
+            )
+            trackName = naming_tokens.render(
+                trackFormat, ctx, illegal_replacement=illegal, colon_replacement=colon, extension=Path(src).suffix
             )
             entries.append(entry(src, os.path.join(basePath, artistFolder, albumFolder, trackName), position))
         return entries
@@ -342,7 +310,9 @@ def planRow(
     else:
         top = itemTopFolder(filePath, rootPath)
         basePath = rootPath or os.path.dirname(top)
-        sourceFiles = walkMedia(top, VIDEO_EXT if mediaType in ("show", "anime") else AUDIO_EXT)
+        sourceFiles = walkMedia(
+            top, file_types.VIDEO_EXTENSIONS if mediaType in ("show", "anime") else file_types.AUDIO_EXTENSIONS
+        )
         if not sourceFiles:
             return errorEntry("No media files found in the item folder")
 
@@ -449,6 +419,16 @@ async def planRows(conn, mediaType: str, rows: Iterable[dict], cache: Optional[N
                 row["id"],
             )
             trackRows = [dict(t) for t in fetched]
+        if mediaType == "show":
+            # Air dates for the {Air Date} token, read here since planning runs off the event loop.
+            dated = await conn.fetch(
+                "SELECT season_number, episode_number, air_date FROM episodes "
+                "WHERE show_id = $1 AND air_date IS NOT NULL",
+                row["id"],
+            )
+            row["episode_air_dates"] = {
+                (d["season_number"], d["episode_number"]): d["air_date"].isoformat() for d in dated
+            }
         entries = await asyncio.to_thread(planRow, mediaType, row, naming, rootPath, trackRows)
         plans.append(RowPlan(mediaType=mediaType, row=row, entries=entries))
     return plans
@@ -500,7 +480,9 @@ async def applyEntries(conn, requested: Iterable[dict]) -> List[RenameEntry]:
     for mediaType, ids in idsByType.items():
         if mediaType not in RENAMEABLE_TYPES:
             continue
-        fetched = await conn.fetch(f"SELECT * FROM {TABLE_MAP[mediaType]} WHERE id = ANY($1)", list(ids))
+        fetched = await conn.fetch(
+            f"SELECT * FROM {media_types.BY_KEY[mediaType].table} WHERE id = ANY($1)", list(ids)
+        )
         rowsByType[mediaType] = [dict(r) for r in fetched]
 
     plans = await buildPreview(conn, rowsByType)
@@ -563,7 +545,7 @@ async def applyEntries(conn, requested: Iterable[dict]) -> List[RenameEntry]:
         newFilePath = _itemFilePathAfter(plan.mediaType, plan.entries)
         if newFilePath and newFilePath != plan.row.get("file_path"):
             await conn.execute(
-                f"UPDATE {TABLE_MAP[plan.mediaType]} SET file_path = $1, updated_at = NOW() WHERE id = $2",
+                f"UPDATE {media_types.BY_KEY[plan.mediaType].table} SET file_path = $1, updated_at = NOW() WHERE id = $2",
                 newFilePath,
                 plan.row["id"],
             )

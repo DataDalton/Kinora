@@ -17,7 +17,7 @@ function MainContent({ children }: { children: ReactNode }) {
 
 	return (
 		<main
-			className={`flex-1 transition-all duration-300 mt-16 md:mt-0 ${collapsed ? "md:ml-20" : "md:ml-64"}`}
+			className={`flex-1 min-w-0 transition-all duration-300 mt-16 md:mt-0 ${collapsed ? "md:ml-20" : "md:ml-64"}`}
 		>
 			{children}
 		</main>

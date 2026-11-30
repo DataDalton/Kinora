@@ -18,11 +18,38 @@ import {
 	User,
 	ShieldCheck,
 	ShieldAlert,
+	AlertTriangle,
+	CircleSlash,
+	Network,
+	BadgeCheck,
+	Gauge,
+	Microscope,
+	Link2,
+	Captions,
+	UserPlus,
 } from "lucide-react";
 import { useToast } from "@/components/toast/ToastProvider";
 import { usePermissions } from "@/contexts/PermissionContext";
 import { useModalDismiss } from "@/hooks/useModalDismiss";
+import SelectDropdown from "@/components/SelectDropdown";
 import { getValidationPreview } from "@/lib/api/downloads";
+import {
+	MeshConfirmations,
+	MeshMalwareReport,
+	MeshReleaseOrigin,
+	MeshReleaseReputation,
+	MeshReputationEntry,
+	MeshSpeedHint,
+	MeshSubtitleFact,
+	MeshTitleMatchHint,
+	MeshTruthHint,
+} from "@/types/mesh";
+import { formatBytes, formatDuration, formatSpeed } from "@/lib/format";
+import { isMeshMalwareRefusal } from "@/lib/meshMalware";
+import {
+	reputationText,
+	useAddTrustedUploader,
+} from "@/components/settings/mesh/MeshSuggestionsCard";
 
 interface TorrentResult {
 	title: string;
@@ -50,6 +77,112 @@ interface TorrentResult {
 	// False when the profile's safety template does not allow the release.
 	allowed_by_template?: boolean;
 	template_reason?: string | null;
+	// Set when other mesh members reported the torrent as malware.
+	mesh_malware?: MeshMalwareReport | null;
+	// True when mesh members reported the torrent dead and no seeders were seen since.
+	mesh_dead?: boolean;
+	// Set when the release is known only from mesh members, with the site the member named.
+	mesh_origin?: MeshReleaseOrigin | null;
+	// Set when the seeders shown come from a tracker seeder refresh newer than the listing.
+	tracker_seen_at?: string | null;
+	// How many other members imported the release for this item, or found it failed or wrong.
+	mesh_confirm?: MeshConfirmations | null;
+	// How fast other members downloaded the release.
+	mesh_speed?: MeshSpeedHint | null;
+	// What members agree the files hold, and where the title claims something else.
+	mesh_truth?: MeshTruthHint | null;
+	// How many members matched this release name to the searched item by hand.
+	mesh_title_match?: MeshTitleMatchHint | null;
+	// Subtitles members matched to the release.
+	mesh_subtitles?: MeshSubtitleFact[] | null;
+	// The mesh reputation of the uploader and the release group.
+	mesh_reputation?: MeshReleaseReputation | null;
+	release_group?: string;
+}
+
+// The tooltip for the subtitle facts of a release, one line per subtitle.
+function meshSubtitlesTitle(facts: MeshSubtitleFact[]): string {
+	return facts
+		.map(
+			(fact) =>
+				`${fact.language_name} from ${fact.provider} (${fact.subject}), ${fact.sync_label}, ${membersText(fact.members)}`,
+		)
+		.join(". ");
+}
+
+// The reputation entries of a release that are rated, uploader first.
+function reputationEntries(
+	reputation?: MeshReleaseReputation | null,
+): MeshReputationEntry[] {
+	if (!reputation) return [];
+	return [reputation.uploader, reputation.group].filter(
+		(entry): entry is MeshReputationEntry => !!entry,
+	);
+}
+
+function membersText(count: number): string {
+	return count === 1 ? "1 member" : `${count} members`;
+}
+
+// The tooltip for the speed hint, with the average speed, time and member count.
+function meshSpeedTitle(hint: MeshSpeedHint): string {
+	return `Downloaded by ${membersText(hint.members)} at ${formatSpeed(hint.speed)} on average, in ${formatDuration(hint.seconds)}. Used only to break ties between releases the profile scores the same.`;
+}
+
+// The tooltip for a release known only from mesh members.
+function meshOriginTitle(origin: MeshReleaseOrigin): string {
+	const who = origin.member ? `member ${origin.member}` : "a member";
+	const where = origin.mesh ? ` of ${origin.mesh}` : "";
+	const others =
+		origin.members > 1 ? ` ${origin.members} members listed it.` : "";
+	return `Known only from ${who}${where}.${others} Kinora has not indexed it from a source of its own, so it counts as the lowest trust tier and the site name is not verified.`;
+}
+
+const MESH_MALWARE_REASONS: Record<string, string> = {
+	executable: "executable files",
+	fake: "a fake release",
+};
+
+// The warning text for a mesh malware report, with the reporter count and reasons.
+function meshMalwareText(report: MeshMalwareReport): string {
+	const members =
+		report.reporters === 1
+			? "1 mesh member"
+			: report.reporters > 1
+				? `${report.reporters} mesh members`
+				: "";
+	const strangers = report.global_reporters
+		? `${report.global_reporters} global mesh node${report.global_reporters === 1 ? "" : "s"}`
+		: "";
+	const who =
+		[members, strangers].filter(Boolean).join(" and ") || "mesh members";
+	const reasons = report.reasons
+		.map((reason) => MESH_MALWARE_REASONS[reason] || reason)
+		.join(" and ");
+	const check = MESH_CHECK_SUFFIX[report.verification] ?? "";
+	return `Reported as malware by ${who}${reasons ? `, for ${reasons}` : ""}${check}`;
+}
+
+// What Kinora's own check of the file list found, appended to the warning.
+const MESH_CHECK_SUFFIX: Record<string, string> = {
+	confirmed: ". Confirmed by Kinora's check",
+	unconfirmed: ". Kinora's check found no forbidden files",
+	pending: ". Kinora's check is pending",
+};
+
+// The longer explanation of the check state for the download confirmation.
+function meshCheckDetail(report: MeshMalwareReport): string {
+	if (report.verification === "confirmed") {
+		return "Kinora's own check of the file list found files it always forbids, so automatic downloads skip this torrent.";
+	}
+	if (report.verification === "unconfirmed") {
+		const contradicted =
+			report.contradicted > 0
+				? ` The check contradicts the report of ${report.contradicted === 1 ? "1 member" : `${report.contradicted} members`}.`
+				: "";
+		return `Kinora's own check of the file list found no forbidden files, so this is only a warning.${contradicted}`;
+	}
+	return "Kinora has not checked the file list yet. Automatic downloads prefer other releases until it does.";
 }
 
 interface IndexerStatus {
@@ -57,6 +190,8 @@ interface IndexerStatus {
 	status: "success" | "error";
 	count?: number;
 	error?: string;
+	// Answered from the index because a mesh member searched this site for the same query lately.
+	mesh_cache?: boolean;
 }
 
 interface SearchResponse {
@@ -87,7 +222,7 @@ interface InteractiveSearchModalProps {
 	onClose: () => void;
 	mediaType: "movie" | "show" | "anime" | "album" | "track";
 	// Null when the item is not in the library yet (deferred add). ensureMediaId creates
-	// it on the first grab and returns its id.
+	// it on the first download and returns its id.
 	mediaId: number | null;
 	mediaTitle: string;
 	// TMDB poster path or cover URL shown on toasts about this item.
@@ -95,7 +230,7 @@ interface InteractiveSearchModalProps {
 	searchQuery?: string;
 	episodeId?: number;
 	episodeInfo?: string;
-	// Creates the library item on demand (first grab) and returns its id, or null on
+	// Creates the library item on demand (first download) and returns its id, or null on
 	// failure. When absent, mediaId must already be set.
 	ensureMediaId?: () => Promise<number | null>;
 	// Profile to score/validate against while no item exists yet (deferred add).
@@ -108,25 +243,6 @@ interface InteractiveSearchModalProps {
 type SortField = "seeders" | "size" | "upload_date" | "quality";
 type SortDirection = "asc" | "desc";
 
-const formatSize = (bytes: number): string => {
-	if (bytes === 0) return "0 B";
-	const k = 1024;
-	const sizes = ["B", "KB", "MB", "GB", "TB"];
-	const i = Math.floor(Math.log(bytes) / Math.log(k));
-	return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + " " + sizes[i];
-};
-
-const qualityOrder: Record<string, number> = {
-	"2160p": 1,
-	"4K": 1,
-	"1080p": 2,
-	"720p": 3,
-	"480p": 4,
-	HDTV: 5,
-	SDTV: 6,
-	Unknown: 7,
-};
-
 // True when the text is a magnet link or a direct .torrent URL rather than a search term.
 const isMagnetOrTorrentUrl = (input: string): boolean => {
 	const t = input.trim().toLowerCase();
@@ -135,18 +251,9 @@ const isMagnetOrTorrentUrl = (input: string): boolean => {
 	);
 };
 
-const parseQualityFromTitle = (title: string): string => {
-	const t = title.toLowerCase();
-	if (t.includes("2160p") || t.includes("4k") || t.includes("uhd"))
-		return "2160p";
-	if (t.includes("1080p")) return "1080p";
-	if (t.includes("720p")) return "720p";
-	if (t.includes("480p")) return "480p";
-	return "Unknown";
-};
-
-// Turn a pasted magnet/.torrent URL into a single grabbable result. The title (and any
-// quality) come from the magnet display name; size/seeders are unknown until it downloads.
+// Turn a pasted magnet/.torrent URL into a single downloadable result. The title comes from
+// the magnet display name, and the quality is filled in once the backend parses that title.
+// Size and seeders are unknown until it downloads.
 const buildManualRelease = (input: string): TorrentResult => {
 	const trimmed = input.trim();
 	const isMagnet = trimmed.toLowerCase().startsWith("magnet:");
@@ -175,7 +282,7 @@ const buildManualRelease = (input: string): TorrentResult => {
 		size: 0,
 		seeders: 0,
 		leechers: 0,
-		quality: parseQualityFromTitle(title),
+		quality: "Unknown",
 		source: "",
 		indexer: "Manual",
 		indexer_page_url: "",
@@ -203,20 +310,15 @@ export default function InteractiveSearchModal({
 }: InteractiveSearchModalProps) {
 	const queryClient = useQueryClient();
 	const toast = useToast();
-	const { canDownload } = usePermissions();
+	const { canDownload, hasPermission } = usePermissions();
+	// Adding an uploader to the Trusted uploaders list needs the settings permission.
+	const canManageTrusted = hasPermission("system.settings");
+	const addTrustedMutation = useAddTrustedUploader();
 	// Downloading a release needs the download permission for its media type.
-	const canDownloadHere = canDownload(
-		mediaType === "movie"
-			? "movies"
-			: mediaType === "show"
-				? "shows"
-				: mediaType === "anime"
-					? "anime"
-					: "music",
-	);
+	const canDownloadHere = canDownload(mediaType);
 	const toastMedia = { poster: mediaPoster, name: mediaTitle };
 	// Resolved library-item id. Starts from the prop and is filled in by ensureMediaId on
-	// the first grab when the item is added lazily.
+	// the first download when the item is added lazily.
 	const [effectiveMediaId, setEffectiveMediaId] = useState<number | null>(
 		mediaId,
 	);
@@ -232,24 +334,27 @@ export default function InteractiveSearchModal({
 	const [selectedIndexers, setSelectedIndexers] = useState<string[]>([]);
 	const [selectedQuality, setSelectedQuality] = useState<string>("all");
 	const [showValidation, setShowValidation] = useState(false);
-	// A pasted magnet / .torrent URL shown as a single grabbable result instead of running
+	// A pasted magnet / .torrent URL shown as a single downloadable result instead of running
 	// an indexer search. Cleared when a normal text search runs or the modal reopens.
 	const [manualRelease, setManualRelease] = useState<TorrentResult | null>(
 		null,
 	);
-	// Monitoring decision applied by the last manual grab (movie/show/anime). Backed by a
+	// Monitoring decision applied by the last manual download (movie/show/anime). Backed by a
 	// one-click override that flips the item between satisfied and keep-monitoring.
-	const [grabMonitoringMode, setGrabMonitoringMode] = useState<
+	const [downloadMonitoringMode, setDownloadMonitoringMode] = useState<
 		"satisfied" | "monitoring" | null
 	>(null);
-	// Release awaiting the pre-grab satisfied/keep-monitoring confirmation, plus the chosen mode.
-	const [pendingGrab, setPendingGrab] = useState<TorrentResult | null>(null);
+	// Release awaiting the pre-download satisfied/keep-monitoring confirmation, plus the chosen mode.
+	const [pendingDownload, setPendingDownload] =
+		useState<TorrentResult | null>(null);
 	const [pendingChoice, setPendingChoice] = useState<
 		"satisfied" | "monitoring"
 	>("monitoring");
 	// Set once the user ticks the box to download a release the template does not allow.
 	const [outsideTemplateConfirmed, setOutsideTemplateConfirmed] =
 		useState(false);
+	// Set once the user ticks the box to download a torrent mesh members reported as malware.
+	const [meshWarningConfirmed, setMeshWarningConfirmed] = useState(false);
 	// Full site lists read from ext.to detail pages, keyed by detail page URL. A search
 	// result names only the first site, so these replace the result's trust details.
 	const [siteChecks, setSiteChecks] = useState<
@@ -268,7 +373,7 @@ export default function InteractiveSearchModal({
 	// overwrite the results of a newer search.
 	const localSearchSeq = useRef(0);
 
-	// Preview the validation rules that will apply to a grab from this media's profile.
+	// Preview the validation rules that will apply to a download from this media's profile.
 	// Tracks are validated under their album/music profile rules.
 	const previewMediaType = mediaType === "track" ? "album" : mediaType;
 	const { data: validationPreview } = useQuery({
@@ -313,6 +418,14 @@ export default function InteractiveSearchModal({
 		enabled: isOpen,
 	});
 
+	// Position of a resolution in the backend's best-first list. Unknown values sort last.
+	const resolutionRank = (quality: string): number => {
+		const rank = (searchOptions?.all_options?.resolutions ?? []).indexOf(
+			quality,
+		);
+		return rank === -1 ? Number.MAX_SAFE_INTEGER : rank;
+	};
+
 	// In the deferred-add flow the item does not exist yet, so let the user pick the media
 	// profile right here. It drives validation/indexers and the profile the item is created
 	// with on download. For an existing library item the profile is fixed, so no picker.
@@ -354,10 +467,10 @@ export default function InteractiveSearchModal({
 		setPrevOpenKey(openKey);
 		if (isOpen) {
 			setSearchQuery(mediaTitle);
-			setGrabMonitoringMode(null);
+			setDownloadMonitoringMode(null);
 			setEffectiveMediaId(mediaId);
 			setManualRelease(null);
-			setPendingGrab(null);
+			setPendingDownload(null);
 			setLocalResults(null);
 		}
 	}
@@ -444,7 +557,7 @@ export default function InteractiveSearchModal({
 				quality: result.quality,
 				size: result.size,
 				seeders: result.seeders,
-				// Chosen before the grab: TRUE keeps monitoring for upgrades, FALSE marks the item
+				// Chosen before the download: TRUE keeps monitoring for upgrades, FALSE marks the item
 				// satisfied. Undefined lets the backend decide from the profile score.
 				keep_monitoring: keepMonitoring,
 				uploader: result.uploader || null,
@@ -452,12 +565,15 @@ export default function InteractiveSearchModal({
 				origin_sites: result.origin_sites ?? [],
 				confirmed_outside_template:
 					result.allowed_by_template === false,
+				info_hash: result.info_hash || null,
+				// Only sent after the user ticked the confirmation in the download dialog.
+				confirmed_mesh_warning: !!result.mesh_malware,
 			});
 			return response.data;
 		},
 		onSuccess: (data) => {
 			if (data?.monitoring_mode === "satisfied") {
-				setGrabMonitoringMode("satisfied");
+				setDownloadMonitoringMode("satisfied");
 				toast.success("Download started", {
 					media: toastMedia,
 					description: "Marked satisfied. Upgrade search is off",
@@ -471,7 +587,7 @@ export default function InteractiveSearchModal({
 					],
 				});
 			} else if (data?.monitoring_mode === "monitoring") {
-				setGrabMonitoringMode("monitoring");
+				setDownloadMonitoringMode("monitoring");
 				toast.success("Download started", {
 					media: toastMedia,
 					description: "Keeping it monitored for upgrades",
@@ -490,6 +606,23 @@ export default function InteractiveSearchModal({
 			queryClient.invalidateQueries({ queryKey: ["history"] });
 		},
 		onError: (error: any, variables) => {
+			// A pasted magnet has no search flags, so a mesh malware refusal opens the
+			// confirmation for it instead of failing.
+			if (isMeshMalwareRefusal(error) && !variables.result.mesh_malware) {
+				setPendingChoice("monitoring");
+				setOutsideTemplateConfirmed(false);
+				setMeshWarningConfirmed(false);
+				setPendingDownload({
+					...variables.result,
+					mesh_malware: {
+						reporters: 0,
+						reasons: [],
+						verification: "pending",
+						contradicted: 0,
+					},
+				});
+				return;
+			}
 			// Axios errors carry response.data.detail. Guard failures (permission or approval)
 			// throw a plain Error whose message explains why the item could not be added.
 			toast.error("Couldn't start download", {
@@ -519,7 +652,7 @@ export default function InteractiveSearchModal({
 		return `/${mediaType}s/${effectiveMediaId}/monitoring`;
 	};
 
-	// One-click override of the post-grab monitoring decision. satisfied => upgrade_allowed
+	// One-click override of the post-download monitoring decision. satisfied => upgrade_allowed
 	// FALSE (stop searching); monitoring => TRUE (keep searching for upgrades).
 	const overrideMonitoringMutation = useMutation({
 		mutationFn: async (nextMode: "satisfied" | "monitoring") => {
@@ -529,7 +662,7 @@ export default function InteractiveSearchModal({
 			return nextMode;
 		},
 		onSuccess: (nextMode) => {
-			setGrabMonitoringMode(nextMode);
+			setDownloadMonitoringMode(nextMode);
 			queryClient.invalidateQueries({
 				queryKey: [mediaType, effectiveMediaId],
 			});
@@ -563,9 +696,24 @@ export default function InteractiveSearchModal({
 	const handleSearch = () => {
 		const trimmed = searchQuery.trim();
 		if (!trimmed) return;
-		// A pasted magnet / .torrent URL is grabbed directly rather than searched for.
+		// A pasted magnet / .torrent URL is downloaded directly rather than searched for.
 		if (isMagnetOrTorrentUrl(trimmed)) {
-			setManualRelease(buildManualRelease(trimmed));
+			const release = buildManualRelease(trimmed);
+			setManualRelease(release);
+			// The release parser reads the quality. A reply for a link replaced in the
+			// meantime is dropped.
+			api.get("/media-profiles/parse-title", {
+				params: { title: release.title },
+			})
+				.then((response) => {
+					const quality = response.data?.quality || "Unknown";
+					setManualRelease((current) =>
+						current && current.title === release.title
+							? { ...current, quality }
+							: current,
+					);
+				})
+				.catch(() => {});
 			return;
 		}
 		setManualRelease(null);
@@ -603,6 +751,8 @@ export default function InteractiveSearchModal({
 
 	const sortResults = (results: TorrentResult[]): TorrentResult[] => {
 		return [...results].sort((a, b) => {
+			// Torrents mesh members reported dead go below every alternative in any sort order.
+			if (!!a.mesh_dead !== !!b.mesh_dead) return a.mesh_dead ? 1 : -1;
 			let comparison = 0;
 			switch (sortField) {
 				case "seeders":
@@ -618,8 +768,7 @@ export default function InteractiveSearchModal({
 					break;
 				case "quality":
 					comparison =
-						(qualityOrder[a.quality] || 99) -
-						(qualityOrder[b.quality] || 99);
+						resolutionRank(a.quality) - resolutionRank(b.quality);
 					break;
 			}
 			return sortDirection === "desc" ? -comparison : comparison;
@@ -654,7 +803,7 @@ export default function InteractiveSearchModal({
 	// A pasted magnet / .torrent URL shows as the only result; otherwise show indexer results.
 	const displayResults = manualRelease ? [manualRelease] : processedResults;
 	// The satisfied/keep-monitoring choice is only honored by the backend for these types, so
-	// only they get the pre-grab confirmation; others grab directly.
+	// only they get the pre-download confirmation; others download directly.
 	const monitoringApplies = ["movie", "show", "anime", "album"].includes(
 		mediaType,
 	);
@@ -678,7 +827,7 @@ export default function InteractiveSearchModal({
 			});
 			const update = response.data as Partial<TorrentResult>;
 			setSiteChecks((prev) => ({ ...prev, [pageUrl]: update }));
-			setPendingGrab((prev) =>
+			setPendingDownload((prev) =>
 				prev && prev.indexer_page_url === pageUrl
 					? { ...prev, ...update }
 					: prev,
@@ -692,12 +841,17 @@ export default function InteractiveSearchModal({
 		}
 	};
 
-	// Start a grab: confirm the satisfied/keep-monitoring choice first where it applies.
-	const startGrab = (result: TorrentResult) => {
-		if (monitoringApplies || result.allowed_by_template === false) {
+	// Start a download: confirm the satisfied/keep-monitoring choice first where it applies.
+	const startDownload = (result: TorrentResult) => {
+		if (
+			monitoringApplies ||
+			result.allowed_by_template === false ||
+			result.mesh_malware
+		) {
 			setPendingChoice("monitoring");
 			setOutsideTemplateConfirmed(false);
-			setPendingGrab(result);
+			setMeshWarningConfirmed(false);
+			setPendingDownload(result);
 			if (
 				result.allowed_by_template === false &&
 				result.indexer === "ext.to" &&
@@ -725,9 +879,9 @@ export default function InteractiveSearchModal({
 		);
 	};
 
-	const pendingGrabBackdropProps = useModalDismiss({
-		onClose: () => setPendingGrab(null),
-		isOpen: isOpen && pendingGrab !== null,
+	const pendingDownloadBackdropProps = useModalDismiss({
+		onClose: () => setPendingDownload(null),
+		isOpen: isOpen && pendingDownload !== null,
 		closeOnOutsideClick: true,
 		disabled: downloadMutation.isPending,
 	});
@@ -766,24 +920,23 @@ export default function InteractiveSearchModal({
 							<label className="text-sm text-muted-foreground whitespace-nowrap">
 								Media profile:
 							</label>
-							<select
+							<SelectDropdown<number | string>
 								value={profileId ?? ""}
-								onChange={(e) =>
+								options={[
+									{ value: "", label: "No profile" },
+									...(profileList ?? []).map((p) => ({
+										value: p.id,
+										label: p.name,
+									})),
+								]}
+								onChange={(v) =>
 									onProfileChange?.(
-										e.target.value
-											? Number(e.target.value)
-											: null,
+										v !== "" ? Number(v) : null,
 									)
 								}
-								className="px-3 py-1.5 bg-muted border border-border rounded-lg text-sm cursor-pointer"
-							>
-								<option value="">No profile</option>
-								{(profileList ?? []).map((p) => (
-									<option key={p.id} value={p.id}>
-										{p.name}
-									</option>
-								))}
-							</select>
+								ariaLabel="Media profile"
+								className="w-48 flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-background border border-border focus:border-primary/50 focus:outline-none text-sm text-left cursor-pointer disabled:opacity-50"
+							/>
 						</div>
 					)}
 					<div className="flex gap-2">
@@ -904,7 +1057,7 @@ export default function InteractiveSearchModal({
 										</div>
 									</div>
 									<p className="text-xs text-muted-foreground">
-										After grabbing, the torrent is paused
+										After downloading, the torrent is paused
 										until its files are checked against
 										these rules.
 									</p>
@@ -912,8 +1065,8 @@ export default function InteractiveSearchModal({
 							) : (
 								<p className="text-xs text-muted-foreground">
 									Validation is disabled for this profile.
-									Grabs start immediately without a file-type
-									check.
+									Downloads start immediately without a
+									file-type check.
 								</p>
 							)}
 						</div>
@@ -927,20 +1080,19 @@ export default function InteractiveSearchModal({
 									<label className="text-sm text-muted-foreground">
 										Quality:
 									</label>
-									<select
+									<SelectDropdown
 										value={selectedQuality}
-										onChange={(e) =>
-											setSelectedQuality(e.target.value)
-										}
-										className="px-3 py-1.5 bg-muted border border-border rounded-lg text-sm cursor-pointer"
-									>
-										<option value="all">All</option>
-										{qualityOptions.map((q) => (
-											<option key={q} value={q}>
-												{q}
-											</option>
-										))}
-									</select>
+										options={[
+											{ value: "all", label: "All" },
+											...qualityOptions.map((q) => ({
+												value: q,
+												label: q,
+											})),
+										]}
+										onChange={setSelectedQuality}
+										ariaLabel="Quality"
+										className="w-28 flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-background border border-border focus:border-primary/50 focus:outline-none text-sm text-left cursor-pointer disabled:opacity-50"
+									/>
 								</div>
 								<div className="flex items-center gap-2">
 									<label className="text-sm text-muted-foreground">
@@ -973,59 +1125,64 @@ export default function InteractiveSearchModal({
 									<label className="text-sm text-muted-foreground">
 										Filter results:
 									</label>
-									<select
+									<SelectDropdown
 										value={qualityFilter}
-										onChange={(e) =>
-											setQualityFilter(e.target.value)
-										}
-										className="px-3 py-1.5 bg-muted border border-border rounded-lg text-sm cursor-pointer"
-									>
-										<option value="all">
-											All qualities
-										</option>
-										{qualityOptions.map((q) => (
-											<option key={q} value={q}>
-												{q}
-											</option>
-										))}
-									</select>
-									<select
+										options={[
+											{
+												value: "all",
+												label: "All qualities",
+											},
+											...qualityOptions.map((q) => ({
+												value: q,
+												label: q,
+											})),
+										]}
+										onChange={setQualityFilter}
+										ariaLabel="Filter results by quality"
+										className="w-36 flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-background border border-border focus:border-primary/50 focus:outline-none text-sm text-left cursor-pointer disabled:opacity-50"
+									/>
+									<SelectDropdown
 										value={indexerFilter}
-										onChange={(e) =>
-											setIndexerFilter(e.target.value)
-										}
-										className="px-3 py-1.5 bg-muted border border-border rounded-lg text-sm cursor-pointer"
-									>
-										<option value="all">
-											All indexers
-										</option>
-										{availableIndexers.map((i) => (
-											<option key={i} value={i}>
-												{i}
-											</option>
-										))}
-									</select>
+										options={[
+											{
+												value: "all",
+												label: "All indexers",
+											},
+											...availableIndexers.map((i) => ({
+												value: i,
+												label: i,
+											})),
+										]}
+										onChange={setIndexerFilter}
+										ariaLabel="Filter results by indexer"
+										className="w-40 flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-background border border-border focus:border-primary/50 focus:outline-none text-sm text-left cursor-pointer disabled:opacity-50"
+									/>
 								</div>
 								<div className="flex items-center gap-2">
 									<label className="text-sm text-muted-foreground">
 										Sort by:
 									</label>
-									<select
+									<SelectDropdown<SortField>
 										value={sortField}
-										onChange={(e) =>
-											setSortField(
-												e.target.value as SortField,
-											)
-										}
-										className="px-3 py-1.5 bg-muted border border-border rounded-lg text-sm cursor-pointer"
-									>
-										<option value="seeders">Seeders</option>
-										<option value="size">Size</option>
-										<option value="quality">Quality</option>
-										<option value="upload_date">
-											Date
-										</option>
-									</select>
+										options={[
+											{
+												value: "seeders",
+												label: "Seeders",
+											},
+											{ value: "size", label: "Size" },
+											{
+												value: "quality",
+												label: "Quality",
+											},
+											{
+												value: "upload_date",
+												label: "Date",
+											},
+										]}
+										onChange={setSortField}
+										ariaLabel="Sort by"
+										className="w-28 flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-background border border-border focus:border-primary/50 focus:outline-none text-sm text-left cursor-pointer disabled:opacity-50"
+									/>
 									<button
 										onClick={() =>
 											setSortDirection(
@@ -1059,7 +1216,9 @@ export default function InteractiveSearchModal({
 									}`}
 									title={
 										indexer.error ||
-										`${indexer.count} results`
+										(indexer.mesh_cache
+											? `${indexer.count} results from the index. A mesh member searched this site for the same query lately`
+											: `${indexer.count} results`)
 									}
 								>
 									<span
@@ -1070,6 +1229,11 @@ export default function InteractiveSearchModal({
 										}`}
 									/>
 									{indexer.name}
+									{indexer.mesh_cache && (
+										<span className="text-muted-foreground">
+											mesh cache
+										</span>
+									)}
 									{indexer.status === "success" &&
 										indexer.count !== undefined && (
 											<span className="text-muted-foreground">
@@ -1088,17 +1252,17 @@ export default function InteractiveSearchModal({
 					)}
 				</div>
 
-				{grabMonitoringMode && (
+				{downloadMonitoringMode && (
 					<div className="mx-4 mt-3 flex items-center justify-between gap-3 rounded-lg border border-border bg-muted/50 px-4 py-2 text-sm">
 						<span className="text-muted-foreground">
-							{grabMonitoringMode === "satisfied"
-								? "Grabbed release meets this profile. Marked satisfied, upgrade search is off."
-								: "Grabbed release is below this profile. Keeping it monitored for upgrades."}
+							{downloadMonitoringMode === "satisfied"
+								? "Downloaded release meets this profile. Marked satisfied, upgrade search is off."
+								: "Downloaded release is below this profile. Keeping it monitored for upgrades."}
 						</span>
 						<button
 							onClick={() =>
 								overrideMonitoringMutation.mutate(
-									grabMonitoringMode === "satisfied"
+									downloadMonitoringMode === "satisfied"
 										? "monitoring"
 										: "satisfied",
 								)
@@ -1106,7 +1270,7 @@ export default function InteractiveSearchModal({
 							disabled={overrideMonitoringMutation.isPending}
 							className="shrink-0 rounded-md border border-border px-3 py-1 text-foreground hover:bg-muted disabled:opacity-50 cursor-pointer transition"
 						>
-							{grabMonitoringMode === "satisfied"
+							{downloadMonitoringMode === "satisfied"
 								? "Keep monitoring for upgrades"
 								: "Mark satisfied"}
 						</button>
@@ -1127,7 +1291,7 @@ export default function InteractiveSearchModal({
 						<div className="space-y-2">
 							<div className="text-sm text-muted-foreground mb-3">
 								{manualRelease ? (
-									<span>Pasted link ready to grab</span>
+									<span>Pasted link ready to download</span>
 								) : (
 									<>
 										{processedResults.length} results found
@@ -1191,9 +1355,16 @@ export default function InteractiveSearchModal({
 											<div className="flex flex-wrap gap-3 text-xs text-muted-foreground">
 												<span className="flex items-center gap-1">
 													<HardDrive className="w-3.5 h-3.5" />
-													{formatSize(result.size)}
+													{formatBytes(result.size)}
 												</span>
-												<span className="flex items-center gap-1 text-green-500">
+												<span
+													className="flex items-center gap-1 text-green-500"
+													title={
+														result.tracker_seen_at
+															? `From a tracker seeder refresh ${new Date(result.tracker_seen_at).toLocaleString()}`
+															: undefined
+													}
+												>
 													<Users className="w-3.5 h-3.5" />
 													{result.seeders} seeders
 												</span>
@@ -1262,6 +1433,208 @@ export default function InteractiveSearchModal({
 															"Not allowed by this profile's template"}
 													</span>
 												)}
+												{result.mesh_malware && (
+													<span className="flex items-center gap-1 text-destructive">
+														<AlertTriangle className="w-3.5 h-3.5" />
+														{meshMalwareText(
+															result.mesh_malware,
+														)}
+													</span>
+												)}
+												{!!result.mesh_confirm
+													?.wrong && (
+													<span
+														className="flex items-center gap-1 text-destructive"
+														title="Members who downloaded it for this title found files of another title"
+													>
+														<AlertTriangle className="w-3.5 h-3.5" />
+														Wrong content reported
+														by{" "}
+														{membersText(
+															result.mesh_confirm
+																.wrong,
+														)}
+													</span>
+												)}
+												{!!result.mesh_confirm
+													?.confirmed && (
+													<span
+														className="flex items-center gap-1 px-2 py-0.5 bg-muted rounded"
+														title="Members imported this release for this title. It only breaks ties between releases the profile scores the same"
+													>
+														<BadgeCheck className="w-3.5 h-3.5" />
+														Confirmed by{" "}
+														{membersText(
+															result.mesh_confirm
+																.confirmed,
+														)}
+													</span>
+												)}
+												{!!result.mesh_confirm
+													?.failed && (
+													<span
+														className="flex items-center gap-1 px-2 py-0.5 bg-muted rounded"
+														title="Members' validation refused this release for this title"
+													>
+														<ShieldAlert className="w-3.5 h-3.5" />
+														Failed validation for{" "}
+														{membersText(
+															result.mesh_confirm
+																.failed,
+														)}
+													</span>
+												)}
+												{result.mesh_speed && (
+													<span
+														className="flex items-center gap-1 px-2 py-0.5 bg-muted rounded"
+														title={meshSpeedTitle(
+															result.mesh_speed,
+														)}
+													>
+														<Gauge className="w-3.5 h-3.5" />
+														{formatSpeed(
+															result.mesh_speed
+																.speed,
+														)}{" "}
+														for members
+													</span>
+												)}
+												{result.mesh_truth
+													?.verified && (
+													<span
+														className="flex items-center gap-1 px-2 py-0.5 bg-muted rounded"
+														title={`Measured from the files by ${membersText(result.mesh_truth.members)}. Scored by these values in place of what the title claims, once two members agree. The profile's filters still read the title.`}
+													>
+														<Microscope className="w-3.5 h-3.5" />
+														Mesh verified:{" "}
+														{
+															result.mesh_truth
+																.verified
+														}
+													</span>
+												)}
+												{(
+													result.mesh_truth
+														?.mismatches || []
+												).map((mismatch) => (
+													<span
+														key={mismatch}
+														className="flex items-center gap-1 text-destructive"
+														title="Members who imported this release measured something other than what its title claims"
+													>
+														<AlertTriangle className="w-3.5 h-3.5" />
+														{mismatch}
+													</span>
+												))}
+												{result.mesh_title_match && (
+													<span
+														className="flex items-center gap-1 px-2 py-0.5 bg-muted rounded"
+														title="Members matched this release name to this title by hand. It only helps a name Kinora's matcher could not match"
+													>
+														<Link2 className="w-3.5 h-3.5" />
+														Matched to this title by{" "}
+														{membersText(
+															result
+																.mesh_title_match
+																.members,
+														)}
+													</span>
+												)}
+												{!!result.mesh_subtitles
+													?.length && (
+													<span
+														className="flex items-center gap-1 px-2 py-0.5 bg-muted rounded"
+														title={meshSubtitlesTitle(
+															result.mesh_subtitles,
+														)}
+													>
+														<Captions className="w-3.5 h-3.5" />
+														Subtitles members
+														matched:{" "}
+														{Array.from(
+															new Set(
+																result.mesh_subtitles.map(
+																	(fact) =>
+																		fact.language_name,
+																),
+															),
+														).join(", ")}
+													</span>
+												)}
+												{reputationEntries(
+													result.mesh_reputation,
+												).map((entry) => (
+													<span
+														key={`${entry.kind}-${entry.name}`}
+														className={`flex items-center gap-1 ${
+															entry.level ===
+															"bad"
+																? "text-destructive"
+																: "px-2 py-0.5 bg-muted rounded"
+														}`}
+														title={reputationText(
+															entry,
+														)}
+													>
+														{entry.level ===
+														"good" ? (
+															<ShieldCheck className="w-3.5 h-3.5" />
+														) : (
+															<AlertTriangle className="w-3.5 h-3.5" />
+														)}
+														{entry.kind ===
+														"uploader"
+															? "Uploader"
+															: "Group"}{" "}
+														{entry.name} has a{" "}
+														{entry.level} mesh
+														reputation
+														{entry.can_add &&
+															canManageTrusted && (
+																<button
+																	type="button"
+																	onClick={() =>
+																		addTrustedMutation.mutate(
+																			entry,
+																		)
+																	}
+																	disabled={
+																		addTrustedMutation.isPending
+																	}
+																	className="flex items-center gap-1 ml-1 px-2 py-0.5 text-xs rounded bg-muted hover:bg-muted/80 transition cursor-pointer disabled:opacity-50"
+																	title="Add this uploader to Trusted uploaders. Nothing is added without this click"
+																>
+																	<UserPlus className="w-3 h-3" />
+																	Add to
+																	Trusted
+																	uploaders
+																</button>
+															)}
+													</span>
+												))}
+												{result.mesh_dead && (
+													<span
+														className="flex items-center gap-1 px-2 py-0.5 bg-muted rounded"
+														title="Mesh members found no seeders on its trackers, and none were seen since"
+													>
+														<CircleSlash className="w-3.5 h-3.5" />
+														Reported dead
+													</span>
+												)}
+												{result.mesh_origin && (
+													<span
+														className="flex items-center gap-1 px-2 py-0.5 bg-muted rounded"
+														title={meshOriginTitle(
+															result.mesh_origin,
+														)}
+													>
+														<Network className="w-3.5 h-3.5" />
+														From mesh
+														{result.mesh_origin.site
+															? `, site ${result.mesh_origin.site}`
+															: ""}
+													</span>
+												)}
 												{result.from_cache && (
 													<span
 														className="px-2 py-0.5 bg-yellow-500/10 text-yellow-500 rounded"
@@ -1279,7 +1652,7 @@ export default function InteractiveSearchModal({
 										<div className="flex items-center gap-2">
 											<button
 												onClick={() =>
-													startGrab(result)
+													startDownload(result)
 												}
 												disabled={
 													downloadMutation.isPending ||
@@ -1329,11 +1702,11 @@ export default function InteractiveSearchModal({
 				</div>
 			</div>
 
-			{/* Pre-grab confirmation: choose satisfied vs keep-monitoring before downloading. */}
-			{pendingGrab && (
+			{/* Pre-download confirmation: choose satisfied vs keep-monitoring before downloading. */}
+			{pendingDownload && (
 				<div
 					className="fixed inset-0 z-[80] flex items-center justify-center bg-black/60 p-4"
-					{...pendingGrabBackdropProps}
+					{...pendingDownloadBackdropProps}
 				>
 					<div
 						className="w-full max-w-md rounded-lg border border-border bg-card p-5 shadow-xl"
@@ -1344,24 +1717,24 @@ export default function InteractiveSearchModal({
 						</h3>
 						<p
 							className="text-sm text-muted-foreground truncate mb-4"
-							title={pendingGrab.title}
+							title={pendingDownload.title}
 						>
-							{pendingGrab.title}
+							{pendingDownload.title}
 						</p>
-						{pendingGrab.allowed_by_template === false && (
+						{pendingDownload.allowed_by_template === false && (
 							<div className="mb-4 rounded-lg border border-destructive/50 bg-destructive/10 p-3 text-sm">
 								<p className="flex items-center gap-2 font-medium text-destructive mb-1">
 									<ShieldAlert className="w-4 h-4" />
 									Outside this profile&apos;s safety template
 								</p>
 								<p className="text-xs text-muted-foreground mb-2">
-									{pendingGrab.template_reason ||
+									{pendingDownload.template_reason ||
 										"The profile's template does not allow this release."}{" "}
 									The torrent is still validated before it
 									downloads, and your choice is logged.
 								</p>
 								{checkingSitesFor ===
-									pendingGrab.indexer_page_url && (
+									pendingDownload.indexer_page_url && (
 									<p className="flex items-center gap-2 text-xs text-muted-foreground mb-2">
 										<Loader2 className="w-3.5 h-3.5 animate-spin" />
 										Checking every site this release is
@@ -1383,11 +1756,41 @@ export default function InteractiveSearchModal({
 								</label>
 							</div>
 						)}
+						{pendingDownload.mesh_malware && (
+							<div className="mb-4 rounded-lg border border-destructive/50 bg-destructive/10 p-3 text-sm">
+								<p className="flex items-center gap-2 font-medium text-destructive mb-1">
+									<AlertTriangle className="w-4 h-4" />
+									{meshMalwareText(
+										pendingDownload.mesh_malware,
+									)}
+								</p>
+								<p className="text-xs text-muted-foreground mb-2">
+									{meshCheckDetail(
+										pendingDownload.mesh_malware,
+									)}{" "}
+									The torrent is still validated before it
+									downloads, and your choice is logged.
+								</p>
+								<label className="flex items-center gap-2 text-xs cursor-pointer">
+									<input
+										type="checkbox"
+										checked={meshWarningConfirmed}
+										onChange={(e) =>
+											setMeshWarningConfirmed(
+												e.target.checked,
+											)
+										}
+										className="cursor-pointer"
+									/>
+									Download anyway
+								</label>
+							</div>
+						)}
 						<div className="space-y-2 mb-5">
 							<label className="flex items-start gap-3 rounded-lg border border-border p-3 cursor-pointer hover:bg-muted/50">
 								<input
 									type="radio"
-									name="grab-monitoring"
+									name="download-monitoring"
 									checked={pendingChoice === "monitoring"}
 									onChange={() =>
 										setPendingChoice("monitoring")
@@ -1407,7 +1810,7 @@ export default function InteractiveSearchModal({
 							<label className="flex items-start gap-3 rounded-lg border border-border p-3 cursor-pointer hover:bg-muted/50">
 								<input
 									type="radio"
-									name="grab-monitoring"
+									name="download-monitoring"
 									checked={pendingChoice === "satisfied"}
 									onChange={() =>
 										setPendingChoice("satisfied")
@@ -1427,17 +1830,17 @@ export default function InteractiveSearchModal({
 						</div>
 						<div className="flex justify-end gap-2">
 							<button
-								onClick={() => setPendingGrab(null)}
+								onClick={() => setPendingDownload(null)}
 								className="px-4 py-2 rounded-lg bg-muted text-foreground hover:opacity-90 transition cursor-pointer"
 							>
 								Cancel
 							</button>
 							<button
 								onClick={() => {
-									const result = pendingGrab;
+									const result = pendingDownload;
 									const keepMonitoring =
 										pendingChoice === "monitoring";
-									setPendingGrab(null);
+									setPendingDownload(null);
 									downloadMutation.mutate({
 										result,
 										keepMonitoring,
@@ -1446,10 +1849,12 @@ export default function InteractiveSearchModal({
 								disabled={
 									downloadMutation.isPending ||
 									checkingSitesFor ===
-										pendingGrab.indexer_page_url ||
-									(pendingGrab.allowed_by_template ===
+										pendingDownload.indexer_page_url ||
+									(pendingDownload.allowed_by_template ===
 										false &&
-										!outsideTemplateConfirmed)
+										!outsideTemplateConfirmed) ||
+									(!!pendingDownload.mesh_malware &&
+										!meshWarningConfirmed)
 								}
 								className="px-4 py-2 rounded-lg bg-primary text-primary-foreground hover:opacity-90 transition cursor-pointer disabled:opacity-50 flex items-center gap-2"
 							>

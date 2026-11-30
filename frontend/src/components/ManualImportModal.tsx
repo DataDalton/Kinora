@@ -13,8 +13,8 @@ import {
 	HardDrive,
 	AlertCircle,
 	CheckCircle,
-	ChevronDown,
 } from "lucide-react";
+import SelectDropdown from "@/components/SelectDropdown";
 
 interface Episode {
 	id: number;
@@ -39,14 +39,6 @@ interface ManualImportModalProps {
 	mediaTitle: string;
 	onImportComplete?: () => void;
 }
-
-const formatSize = (bytes: number): string => {
-	if (bytes === 0) return "0 B";
-	const k = 1024;
-	const sizes = ["B", "KB", "MB", "GB", "TB"];
-	const i = Math.floor(Math.log(bytes) / Math.log(k));
-	return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + " " + sizes[i];
-};
 
 export default function ManualImportModal({
 	isOpen,
@@ -303,34 +295,23 @@ export default function ManualImportModal({
 							<label className="block text-sm font-medium mb-2">
 								Select Season
 							</label>
-							<div className="relative">
-								<select
-									value={selectedSeasonId || ""}
-									onChange={(e) => {
-										setSelectedSeasonId(
-											e.target.value
-												? Number(e.target.value)
-												: null,
-										);
-										setSelectedEpisodeId(null);
-									}}
-									className="w-full px-4 py-2.5 bg-muted border border-border rounded-lg appearance-none focus:outline-none focus:ring-2 focus:ring-primary text-sm"
-								>
-									<option value="">Select a season...</option>
-									{seasons.map((season) => (
-										<option
-											key={season.id}
-											value={season.id}
-										>
-											Season {season.season_number}
-											{season.title &&
-												` - ${season.title}`}
-											{` (${season.episode_count} episodes)`}
-										</option>
-									))}
-								</select>
-								<ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none" />
-							</div>
+							<SelectDropdown<number | string>
+								value={selectedSeasonId || ""}
+								options={[
+									{ value: "", label: "Select a season..." },
+									...seasons.map((season) => ({
+										value: season.id,
+										label: `Season ${season.season_number}${season.title ? ` - ${season.title}` : ""} (${season.episode_count} episodes)`,
+									})),
+								]}
+								onChange={(v) => {
+									setSelectedSeasonId(
+										v !== "" ? Number(v) : null,
+									);
+									setSelectedEpisodeId(null);
+								}}
+								ariaLabel="Select Season"
+							/>
 						</div>
 					)}
 
@@ -341,38 +322,29 @@ export default function ManualImportModal({
 								<label className="block text-sm font-medium mb-2">
 									Select Episode
 								</label>
-								<div className="relative">
-									<select
-										value={selectedEpisodeId || ""}
-										onChange={(e) =>
-											setSelectedEpisodeId(
-												e.target.value
-													? Number(e.target.value)
-													: null,
-											)
-										}
-										className="w-full px-4 py-2.5 bg-muted border border-border rounded-lg appearance-none focus:outline-none focus:ring-2 focus:ring-primary text-sm"
-									>
-										<option value="">
-											Select an episode...
-										</option>
-										{episodes.map((episode) => (
-											<option
-												key={episode.id}
-												value={episode.id}
-											>
-												{mediaType === "show"
+								<SelectDropdown<number | string>
+									value={selectedEpisodeId || ""}
+									options={[
+										{
+											value: "",
+											label: "Select an episode...",
+										},
+										...episodes.map((episode) => ({
+											value: episode.id,
+											label: `${
+												mediaType === "show"
 													? `S${String(episode.season_number).padStart(2, "0")}E${String(episode.episode_number).padStart(2, "0")}`
-													: `Episode ${episode.episode_number}`}
-												{episode.title &&
-													` - ${episode.title}`}
-												{episode.has_file &&
-													" (has file)"}
-											</option>
-										))}
-									</select>
-									<ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground pointer-events-none" />
-								</div>
+													: `Episode ${episode.episode_number}`
+											}${episode.title ? ` - ${episode.title}` : ""}${episode.has_file ? " (has file)" : ""}`,
+										})),
+									]}
+									onChange={(v) =>
+										setSelectedEpisodeId(
+											v !== "" ? Number(v) : null,
+										)
+									}
+									ariaLabel="Select Episode"
+								/>
 							</div>
 						)}
 

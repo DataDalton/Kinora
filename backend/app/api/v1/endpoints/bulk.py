@@ -5,7 +5,7 @@ import os
 import shutil
 
 from app.db import get_db
-from app.services import rename_plan
+from app.services import media_types, rename_plan
 from app.services import jellyfin
 from app.db.repositories import MediaTagRepository, MediaProfileRepository
 from app.schemas.bulk import (
@@ -29,24 +29,18 @@ from app.schemas.user import User
 
 router = APIRouter()
 
-VALID_MEDIA_TYPES = ["movie", "show", "anime", "album", "artist"]
-TABLE_MAP = {
-    "movie": "movies",
-    "show": "shows",
-    "anime": "anime",
-    "album": "albums",
-    "artist": "artists",
-}
-
 
 def validateMediaType(mediaType: str) -> str:
-    """Validate and return the table name for a media type."""
-    if mediaType not in VALID_MEDIA_TYPES:
+    """
+    The table of a media type with its own library folder, which files, renames and tags
+    act on. Any other name is rejected with a 400.
+    """
+    if mediaType not in media_types.FOLDER_TYPE_KEYS:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Invalid media type. Must be one of: {', '.join(VALID_MEDIA_TYPES)}",
+            detail=f"Invalid media type. Must be one of: {', '.join(media_types.FOLDER_TYPE_KEYS)}",
         )
-    return TABLE_MAP[mediaType]
+    return media_types.BY_KEY[mediaType].table
 
 
 def previewResponse(entries) -> RenamePreviewResponse:
@@ -403,11 +397,7 @@ async def bulk_update_tags(
     conn: asyncpg.Connection = Depends(get_db),
 ):
     """Bulk add/remove tags from multiple media items (batch operations)."""
-    if media_type not in VALID_MEDIA_TYPES:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Invalid media type. Must be one of: {', '.join(VALID_MEDIA_TYPES)}",
-        )
+    validateMediaType(media_type)
 
     if not request.add_tags and not request.remove_tags:
         raise HTTPException(
@@ -492,7 +482,7 @@ async def bulk_rename_all_preview(
     for mediaType in mediaTypes:
         if mediaType not in rename_plan.RENAMEABLE_TYPES:
             continue
-        tableName = TABLE_MAP[mediaType]
+        tableName = media_types.BY_KEY[mediaType].table
         query = f"SELECT * FROM {tableName} WHERE has_file = true AND file_path IS NOT NULL"
         if request.media_profile_id is not None:
             rowsByType[mediaType] = await conn.fetch(f"{query} AND media_profile_id = $1", request.media_profile_id)
@@ -510,10 +500,6 @@ async def bulk_rename_all(
     conn: asyncpg.Connection = Depends(get_db),
 ):
     """Move the files of a library wide preview to their previewed targets. Entries may span media types."""
-    invalid = {entry.mediaType for entry in request.entries} - set(VALID_MEDIA_TYPES)
-    if invalid:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Invalid media type. Must be one of: {', '.join(VALID_MEDIA_TYPES)}",
-        )
+    for mediaType in {entry.mediaType for entry in request.entries}:
+        validateMediaType(mediaType)
     return await applyRenameEntries(conn, request.entries)

@@ -33,6 +33,8 @@ import {
 	Volume2,
 } from "lucide-react";
 import Link from "next/link";
+import { formatClock, formatRuntime } from "@/lib/format";
+import { MediaStatusBadge } from "@/components/StatusBadge";
 
 interface Album {
 	id: number;
@@ -125,7 +127,7 @@ export default function AlbumDetailPage() {
 			const response = await api.get(`/files/album/${albumId}`);
 			return response.data as {
 				files: FileInfo[];
-				grab_mode?: string;
+				download_mode?: string;
 				quality_cutoff?: {
 					meets_cutoff: boolean;
 					current_quality: string | null;
@@ -213,52 +215,6 @@ export default function AlbumDetailPage() {
 		);
 	};
 
-	const formatDuration = (seconds: number) => {
-		if (!seconds) return "--:--";
-		const mins = Math.floor(seconds / 60);
-		const secs = seconds % 60;
-		return `${mins}:${String(secs).padStart(2, "0")}`;
-	};
-
-	const formatTotalDuration = (seconds: number) => {
-		if (!seconds) return "Unknown";
-		const hours = Math.floor(seconds / 3600);
-		const mins = Math.floor((seconds % 3600) / 60);
-		if (hours > 0) {
-			return `${hours}h ${mins}m`;
-		}
-		return `${mins}m`;
-	};
-
-	const getStatusBadge = (status: string, hasFile: boolean) => {
-		if (hasFile) {
-			return (
-				<span className="px-3 py-1 text-sm rounded bg-green-500/20 text-green-400 border border-green-500/50 font-medium">
-					Downloaded
-				</span>
-			);
-		}
-		if (status === "downloading") {
-			return (
-				<span className="px-3 py-1 text-sm rounded bg-blue-500/20 text-blue-400 border border-blue-500/50 font-medium">
-					Downloading
-				</span>
-			);
-		}
-		if (status === "wanted") {
-			return (
-				<span className="px-3 py-1 text-sm rounded bg-yellow-500/20 text-yellow-400 border border-yellow-500/50 font-medium">
-					Wanted
-				</span>
-			);
-		}
-		return (
-			<span className="px-3 py-1 text-sm rounded bg-gray-500/20 text-gray-400 border border-gray-500/50 font-medium">
-				{status}
-			</span>
-		);
-	};
-
 	const getTrackNumber = (track: Track) => {
 		if (!track.track_position) return "-";
 		const hasMultipleDiscs =
@@ -335,12 +291,6 @@ export default function AlbumDetailPage() {
 		if (audioRef.current) {
 			audioRef.current.volume = newVolume;
 		}
-	};
-
-	const formatPlaybackTime = (seconds: number) => {
-		const mins = Math.floor(seconds / 60);
-		const secs = Math.floor(seconds % 60);
-		return `${mins}:${String(secs).padStart(2, "0")}`;
 	};
 
 	const handleDeleteConfirm = (deleteFiles: boolean) => {
@@ -500,9 +450,7 @@ export default function AlbumDetailPage() {
 											Duration:
 										</span>
 										<span className="font-medium">
-											{formatTotalDuration(
-												album.duration,
-											)}
+											{formatRuntime(album.duration / 60)}
 										</span>
 									</div>
 									{album.record_type && (
@@ -533,10 +481,13 @@ export default function AlbumDetailPage() {
 										<span className="text-sm text-muted-foreground">
 											Status
 										</span>
-										{getStatusBadge(
-											album.status,
-											album.has_file,
-										)}
+										{
+											<MediaStatusBadge
+												status={album.status}
+												hasFile={album.has_file}
+												size="large"
+											/>
+										}
 									</div>
 									<div className="flex justify-between items-center">
 										<span className="text-sm text-muted-foreground">
@@ -657,7 +608,7 @@ export default function AlbumDetailPage() {
 								mediaType="album"
 								mediaId={album.id}
 								files={files?.files || []}
-								grabMode={files?.grab_mode}
+								downloadMode={files?.download_mode}
 								qualityCutoff={files?.quality_cutoff}
 							/>
 						)}
@@ -774,8 +725,9 @@ export default function AlbumDetailPage() {
 															)}
 													</td>
 													<td className="px-6 py-4 whitespace-nowrap text-sm text-center font-mono">
-														{formatDuration(
+														{formatClock(
 															track.duration,
+															"--:--",
 														)}
 													</td>
 													<td className="px-6 py-4 whitespace-nowrap text-center">
@@ -837,9 +789,7 @@ export default function AlbumDetailPage() {
 									{currentlyPlaying && (
 										<div className="flex items-center gap-2">
 											<span className="text-xs text-muted-foreground font-mono w-10">
-												{formatPlaybackTime(
-													currentTime,
-												)}
+												{formatClock(currentTime)}
 											</span>
 											<div className="flex-1 h-1.5 bg-muted rounded-full overflow-hidden">
 												<div
@@ -850,7 +800,7 @@ export default function AlbumDetailPage() {
 												/>
 											</div>
 											<span className="text-xs text-muted-foreground font-mono w-10 text-right">
-												{formatPlaybackTime(duration)}
+												{formatClock(duration)}
 											</span>
 										</div>
 									)}
@@ -863,13 +813,13 @@ export default function AlbumDetailPage() {
 											</span>
 											<span className="text-muted-foreground">
 												<Clock className="w-4 h-4 inline mr-1" />
-												{formatTotalDuration(
+												{formatRuntime(
 													tracks.reduce(
 														(sum, t) =>
 															sum +
 															(t.duration || 0),
 														0,
-													),
+													) / 60,
 												)}
 											</span>
 										</div>

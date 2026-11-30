@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Globe, Loader2 } from "lucide-react";
 import { api } from "@/lib/api";
 import { useToast } from "@/components/toast/ToastProvider";
+import SelectDropdown from "@/components/SelectDropdown";
 
 interface ReleaseRegionCountry {
 	code: string;
@@ -67,18 +68,17 @@ export default function ReleaseRegionSetting() {
 				United States when this country has no date.
 			</p>
 			<div className="flex items-center gap-2">
-				<select
+				<SelectDropdown
 					value={region}
 					disabled={isLoading || saveMutation.isPending}
-					onChange={(e) => saveMutation.mutate(e.target.value)}
-					className="px-3 py-2 rounded-lg bg-background border border-border text-sm focus:ring-2 focus:ring-primary focus:outline-none cursor-pointer"
-				>
-					{options.map((country) => (
-						<option key={country.code} value={country.code}>
-							{country.name}
-						</option>
-					))}
-				</select>
+					options={options.map((country) => ({
+						value: country.code,
+						label: country.name,
+					}))}
+					onChange={(code) => saveMutation.mutate(code)}
+					ariaLabel="Release dates country"
+					className="w-64 flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-background border border-border focus:border-primary/50 focus:outline-none text-sm text-left cursor-pointer disabled:opacity-50"
+				/>
 				{(isLoading || saveMutation.isPending) && (
 					<Loader2 className="w-4 h-4 animate-spin text-muted-foreground" />
 				)}

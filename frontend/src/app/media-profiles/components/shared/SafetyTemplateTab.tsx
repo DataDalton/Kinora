@@ -11,24 +11,13 @@ import {
 	Tags,
 } from "lucide-react";
 import { api } from "@/lib/api";
-import { MediaProfileFormData, SafetyTemplate } from "../types";
-
-interface TemplateSite {
-	key: string;
-	name: string;
-	tier: "balanced" | "open";
-}
-
-interface UploaderCategory {
-	key: string | null;
-	name: string;
-	trusted: boolean;
-}
-
-interface TemplateDescription {
-	sources: TemplateSite[];
-	uploader_categories: UploaderCategory[];
-}
+import {
+	type TrustSite,
+	templateLabel,
+	useTrustTemplates,
+} from "@/lib/trustTemplates";
+import { MediaProfileFormData } from "../types";
+import { choiceFor, choicesFor, useProfileOptions } from "../profileOptions";
 
 interface TrustedUploader {
 	id: number;
@@ -38,70 +27,12 @@ interface TrustedUploader {
 	enabled: boolean;
 }
 
-const TEMPLATES: {
-	value: SafetyTemplate;
-	label: string;
-	description: string;
-	icon: typeof ShieldCheck;
-}[] = [
-	{
-		value: "trusted",
-		label: "Trusted",
-		description:
-			"Only uploaders in a trusted category, on any site. The safest choice and the default for new profiles.",
-		icon: ShieldCheck,
-	},
-	{
-		value: "balanced",
-		label: "Balanced",
-		description:
-			"Trusted uploaders anywhere, plus any uploader on 1337x, YTS or Nyaa.",
-		icon: ShieldHalf,
-	},
-	{
-		value: "open",
-		label: "Open",
-		description:
-			"Every release from every site, including EZTV, RARBG, ThePirateBay, UIndex and DHT.",
-		icon: ShieldOff,
-	},
-];
-
-const RELEASE_GROUP_MODES: {
-	value: MediaProfileFormData["release_group_mode"];
-	label: string;
-	description: string;
-}[] = [
-	{
-		value: "prefer",
-		label: "Prefer",
-		description:
-			"Releases from these groups rank higher, earlier groups first. Other groups are still allowed.",
-	},
-	{
-		value: "require",
-		label: "Require",
-		description:
-			"Only releases from these groups are downloaded. A release whose group cannot be read is skipped.",
-	},
-];
-
-const REGEX_MODES: {
-	value: MediaProfileFormData["regex_mode"];
-	label: string;
-	description: string;
-}[] = [
-	{
-		value: "exclude",
-		label: "Must not match",
-		description: "Releases whose title matches the pattern are skipped.",
-	},
-	{
-		value: "include",
-		label: "Must match",
-		description: "Only releases whose title matches the pattern are kept.",
-	},
-];
+// Icons for the template cards. The labels and descriptions come from the backend.
+const TEMPLATE_ICONS: Record<string, typeof ShieldCheck> = {
+	trusted: ShieldCheck,
+	balanced: ShieldHalf,
+	open: ShieldOff,
+};
 
 // Segmented button styling shared by the mode pickers.
 const modeButtonClass = (selected: boolean) =>
@@ -125,14 +56,8 @@ export default function SafetyTemplateTab({
 	setFormData,
 }: SafetyTemplateTabProps) {
 	const template = formData.safety_template;
-
-	const { data: description } = useQuery({
-		queryKey: ["safety-templates"],
-		queryFn: async () => {
-			const response = await api.get("/trusted-uploaders/templates");
-			return response.data as TemplateDescription;
-		},
-	});
+	const description = useTrustTemplates();
+	const { options } = useProfileOptions();
 
 	const { data: trustedList } = useQuery({
 		queryKey: ["trusted-uploaders"],
@@ -142,7 +67,7 @@ export default function SafetyTemplateTab({
 		},
 	});
 
-	const siteAllowed = (site: TemplateSite) =>
+	const siteAllowed = (site: TrustSite) =>
 		template === "open" ||
 		(template === "balanced" && site.tier === "balanced");
 	const enabledNames = (trustedList || [])
@@ -162,8 +87,8 @@ export default function SafetyTemplateTab({
 			</div>
 
 			<div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-				{TEMPLATES.map((option) => {
-					const Icon = option.icon;
+				{(description?.templates || []).map((option) => {
+					const Icon = TEMPLATE_ICONS[option.value] ?? ShieldCheck;
 					const selected = template === option.value;
 					return (
 						<button
@@ -228,9 +153,7 @@ export default function SafetyTemplateTab({
 								<span>{site.name}</span>
 								<span className="flex items-center gap-2">
 									<span className="px-2 py-0.5 bg-muted rounded text-xs">
-										{site.tier === "balanced"
-											? "Balanced"
-											: "Open"}
+										{templateLabel(description, site.tier)}
 									</span>
 									<span
 										className={`text-xs ${
@@ -331,7 +254,7 @@ export default function SafetyTemplateTab({
 					placeholder="e.g., SPARKS, EVO"
 				/>
 				<div className="flex gap-2 mt-3">
-					{RELEASE_GROUP_MODES.map((mode) => (
+					{choicesFor(options, "release_group_mode").map((mode) => (
 						<button
 							key={mode.value}
 							type="button"
@@ -351,9 +274,10 @@ export default function SafetyTemplateTab({
 				</div>
 				<p className="text-xs text-muted-foreground mt-2">
 					{
-						RELEASE_GROUP_MODES.find(
-							(mode) =>
-								mode.value === formData.release_group_mode,
+						choiceFor(
+							options,
+							"release_group_mode",
+							formData.release_group_mode,
 						)?.description
 					}
 				</p>
@@ -381,7 +305,7 @@ export default function SafetyTemplateTab({
 					placeholder="e.g., \b(CAM|TS|TELESYNC)\b"
 				/>
 				<div className="flex gap-2 mt-3">
-					{REGEX_MODES.map((mode) => (
+					{choicesFor(options, "regex_mode").map((mode) => (
 						<button
 							key={mode.value}
 							type="button"
@@ -401,9 +325,8 @@ export default function SafetyTemplateTab({
 				</div>
 				<p className="text-xs text-muted-foreground mt-2">
 					{
-						REGEX_MODES.find(
-							(mode) => mode.value === formData.regex_mode,
-						)?.description
+						choiceFor(options, "regex_mode", formData.regex_mode)
+							?.description
 					}
 				</p>
 			</div>

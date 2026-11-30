@@ -5,6 +5,7 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import Link from "next/link";
+import { formatClock } from "@/lib/format";
 
 interface Artist {
 	id: number;
@@ -90,12 +91,6 @@ export default function DiscoverMusicPanel() {
 		},
 		enabled: !!selectedGenre,
 	});
-
-	const formatDuration = (seconds: number) => {
-		const mins = Math.floor(seconds / 60);
-		const secs = seconds % 60;
-		return `${mins}:${secs.toString().padStart(2, "0")}`;
-	};
 
 	const formatFans = (count: number) => {
 		if (count >= 1000000) {
@@ -282,7 +277,7 @@ export default function DiscoverMusicPanel() {
 									</p>
 								</div>
 								<span className="text-sm text-muted-foreground">
-									{formatDuration(track.duration)}
+									{formatClock(track.duration)}
 								</span>
 							</Link>
 						))}

@@ -3,7 +3,6 @@
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
-import ISO6391 from "iso-639-1";
 import PageHeader from "@/components/PageHeader";
 import ConfirmModal from "@/components/ConfirmModal";
 import RenamePreviewModal, {
@@ -23,11 +22,12 @@ import {
 	FileOutputGroup,
 } from "./components";
 import { ClipboardList } from "lucide-react";
+import { LANGUAGES } from "./components/constants";
 import {
-	DEFAULT_NEVER_IMPORT_EXTENSIONS,
-	MUSIC_QUALITY_TIERS_HIGH_TO_LOW,
-	MUSIC_TIER_LABELS,
-} from "./components/constants";
+	type ProfileOptions,
+	useProfileOptions,
+} from "./components/profileOptions";
+import { templateLabel, useTrustTemplates } from "@/lib/trustTemplates";
 import type { AnimeTab, MoviesTab, TVShowsTab } from "./components/types";
 
 interface MediaProfile {
@@ -66,6 +66,7 @@ interface MediaProfile {
 	subtitle_languages?: string[];
 	upgrade_allowed: boolean;
 	upgrade_replace_policy?: string;
+	repack_policy?: string;
 	release_groups?: string[];
 	release_group_mode?: string;
 	regex_filters?: string[];
@@ -150,8 +151,12 @@ const SHARED_NAMING_FIELDS: (keyof MediaProfileFormData)[] = [
 function namingChangedTypes(
 	before: MediaProfile,
 	after: MediaProfileFormData,
+	options: ProfileOptions,
 ): string[] {
-	const defaults = createDefaultFormData(before.languages?.[0] || "en");
+	const defaults = createDefaultFormData(
+		before.languages?.[0] || "en",
+		options,
+	);
 	const stored = before as unknown as Record<string, unknown>;
 	const differs = (fieldName: keyof MediaProfileFormData) =>
 		String(stored[fieldName] || defaults[fieldName] || "") !==
@@ -162,14 +167,11 @@ function namingChangedTypes(
 		.map(([mediaType]) => mediaType);
 }
 
-const LANGUAGES = ISO6391.getAllCodes().map((code) => ({
-	code,
-	name: ISO6391.getName(code),
-	nativeName: ISO6391.getNativeName(code),
-}));
-
 export default function MediaProfilesPage() {
 	const queryClient = useQueryClient();
+	const { options: profileOptions, loaded: profileOptionsLoaded } =
+		useProfileOptions();
+	const trustTemplates = useTrustTemplates();
 	const [showForm, setShowForm] = useState(false);
 	const [editingProfile, setEditingProfile] = useState<MediaProfile | null>(
 		null,
@@ -252,6 +254,7 @@ export default function MediaProfilesPage() {
 				subtitle_languages: data.subtitle_languages,
 				upgrade_allowed: data.upgrade_allowed,
 				upgrade_replace_policy: data.upgrade_replace_policy,
+				repack_policy: data.repack_policy,
 				release_groups: data.release_group_filter
 					? data.release_group_filter
 							.split(",")
@@ -370,6 +373,7 @@ export default function MediaProfilesPage() {
 				subtitle_languages: data.subtitle_languages,
 				upgrade_allowed: data.upgrade_allowed,
 				upgrade_replace_policy: data.upgrade_replace_policy,
+				repack_policy: data.repack_policy,
 				release_groups: data.release_group_filter
 					? data.release_group_filter
 							.split(",")
@@ -444,7 +448,7 @@ export default function MediaProfilesPage() {
 				(profile) => profile.id === variables.id,
 			);
 			const changedTypes = before
-				? namingChangedTypes(before, variables.data)
+				? namingChangedTypes(before, variables.data, profileOptions)
 				: [];
 			queryClient.invalidateQueries({ queryKey: ["media-profiles"] });
 			resetForm();
@@ -468,8 +472,18 @@ export default function MediaProfilesPage() {
 		},
 	});
 
+	// A new profile starts from the backend's extension defaults, so the form waits for them.
+	const openCreateForm = () => {
+		setFormData(
+			createDefaultFormData(getDefaultLanguage(), profileOptions),
+		);
+		setShowForm(true);
+	};
+
 	const resetForm = () => {
-		setFormData(createDefaultFormData(getDefaultLanguage()));
+		setFormData(
+			createDefaultFormData(getDefaultLanguage(), profileOptions),
+		);
 		setEditingProfile(null);
 		setShowForm(false);
 		setActiveGroup("profile");
@@ -483,7 +497,10 @@ export default function MediaProfilesPage() {
 		setValidationErrors([]);
 		setValidationWarnings([]);
 		setHasAttemptedSubmit(false);
-		const defaults = createDefaultFormData(profile.languages?.[0] || "en");
+		const defaults = createDefaultFormData(
+			profile.languages?.[0] || "en",
+			profileOptions,
+		);
 		setFormData({
 			...defaults,
 			name: profile.name,
@@ -520,34 +537,27 @@ export default function MediaProfilesPage() {
 			subtitle_languages: profile.subtitle_languages || [],
 			upgrade_allowed: profile.upgrade_allowed,
 			upgrade_replace_policy:
-				(profile.upgrade_replace_policy as
-					| "keep_old"
-					| "delete_old"
-					| "keep_versions") || defaults.upgrade_replace_policy,
+				profile.upgrade_replace_policy ||
+				defaults.upgrade_replace_policy,
+			repack_policy: profile.repack_policy || defaults.repack_policy,
 			release_group_filter: profile.release_groups?.join(", ") || "",
 			release_group_mode:
-				profile.release_group_mode === "require" ? "require" : "prefer",
+				profile.release_group_mode || defaults.release_group_mode,
 			custom_regex: profile.regex_filters?.[0] || "",
-			regex_mode:
-				profile.regex_mode === "include" ? "include" : "exclude",
-			seeder_weight: profile.seeder_weight ?? 40,
-			size_weight: profile.size_weight ?? 40,
-			recency_weight: profile.recency_weight ?? 20,
+			regex_mode: profile.regex_mode || defaults.regex_mode,
+			seeder_weight: profile.seeder_weight ?? defaults.seeder_weight,
+			size_weight: profile.size_weight ?? defaults.size_weight,
+			recency_weight: profile.recency_weight ?? defaults.recency_weight,
 			search_sort_preference:
-				(profile.search_sort_preference as
-					| "weighted"
-					| "seeders"
-					| "size"
-					| "date") || "weighted",
+				profile.search_sort_preference ||
+				defaults.search_sort_preference,
 			season_pack_preference:
-				(profile.season_pack_preference as
-					| "prefer"
-					| "only"
-					| "avoid") || "prefer",
-			search_timeout: profile.search_timeout ?? 30,
-			max_retries: profile.max_retries ?? 3,
-			max_results: profile.max_results ?? 100,
-			min_seeds: profile.min_seeds ?? 1,
+				profile.season_pack_preference ||
+				defaults.season_pack_preference,
+			search_timeout: profile.search_timeout ?? defaults.search_timeout,
+			max_retries: profile.max_retries ?? defaults.max_retries,
+			max_results: profile.max_results ?? defaults.max_results,
+			min_seeds: profile.min_seeds ?? defaults.min_seeds,
 			// Naming formats
 			movie_naming_format:
 				profile.movie_naming_format || defaults.movie_naming_format,
@@ -562,14 +572,16 @@ export default function MediaProfilesPage() {
 			anime_folder_format:
 				profile.anime_folder_format || defaults.anime_folder_format,
 			// Anime options
-			anime_allow_hardsub: profile.anime_allow_hardsub ?? false,
+			anime_allow_hardsub:
+				profile.anime_allow_hardsub ?? defaults.anime_allow_hardsub,
 			anime_audio_preference:
-				(profile.anime_audio_preference as
-					| "any"
-					| "prefer_dual"
-					| "dual_only") || "any",
-			anime_audio_language: profile.anime_audio_language || "ja",
-			anime_subtitle_language: profile.anime_subtitle_language || "en",
+				profile.anime_audio_preference ||
+				defaults.anime_audio_preference,
+			anime_audio_language:
+				profile.anime_audio_language || defaults.anime_audio_language,
+			anime_subtitle_language:
+				profile.anime_subtitle_language ||
+				defaults.anime_subtitle_language,
 			// Indexers per media type
 			movie_indexers: profile.movie_indexers || [],
 			show_indexers: profile.show_indexers || [],
@@ -590,35 +602,37 @@ export default function MediaProfilesPage() {
 				defaults.music_multi_disc_format,
 			music_quality_tiers:
 				profile.music_quality_tiers || defaults.music_quality_tiers,
-			music_embed_lyrics: profile.music_embed_lyrics ?? true,
-			music_embed_artwork: profile.music_embed_artwork ?? true,
+			music_embed_lyrics:
+				profile.music_embed_lyrics ?? defaults.music_embed_lyrics,
+			music_embed_artwork:
+				profile.music_embed_artwork ?? defaults.music_embed_artwork,
 			// File output settings
-			media_server:
-				(profile.media_server as "jellyfin" | "custom") ||
-				defaults.media_server,
-			use_hardlinks: profile.use_hardlinks ?? true,
-			illegal_char_replacement: profile.illegal_char_replacement || "_",
-			colon_replacement: profile.colon_replacement || " -",
-			import_extra_files: profile.import_extra_files ?? true,
-			// Profiles saved before templates existed behave as open.
+			media_server: profile.media_server || defaults.media_server,
+			use_hardlinks: profile.use_hardlinks ?? defaults.use_hardlinks,
+			illegal_char_replacement:
+				profile.illegal_char_replacement ??
+				defaults.illegal_char_replacement,
+			colon_replacement:
+				profile.colon_replacement || defaults.colon_replacement,
+			import_extra_files:
+				profile.import_extra_files ?? defaults.import_extra_files,
+			// A profile without a template is treated as the fallback template.
 			safety_template:
-				(profile.safety_template as "trusted" | "balanced" | "open") ??
-				"open",
-			never_import_extensions: profile.never_import_extensions ?? [
-				...DEFAULT_NEVER_IMPORT_EXTENSIONS,
-			],
+				profile.safety_template ??
+				profileOptions.fallback_safety_template,
+			never_import_extensions:
+				profile.never_import_extensions ??
+				defaults.never_import_extensions,
 			// Torrent validation settings
-			validation_enabled: profile.validation_enabled ?? true,
+			validation_enabled:
+				profile.validation_enabled ?? defaults.validation_enabled,
 			validation_mode:
-				(profile.validation_mode as "blocklist" | "allowlist") ||
-				"allowlist",
+				profile.validation_mode || defaults.validation_mode,
 			forbidden_extensions:
 				profile.forbidden_extensions || defaults.forbidden_extensions,
 			validation_failure_action:
-				(profile.validation_failure_action as
-					| "delete"
-					| "pause_notify"
-					| "quarantine") || "pause_notify",
+				profile.validation_failure_action ||
+				defaults.validation_failure_action,
 			movie_allowed_extensions:
 				profile.movie_allowed_extensions ||
 				defaults.movie_allowed_extensions,
@@ -635,7 +649,8 @@ export default function MediaProfilesPage() {
 			seed_ratio_limit: profile.seed_ratio_limit ?? null,
 			seed_time_limit: profile.seed_time_limit ?? null,
 			inactive_seed_time_limit: profile.inactive_seed_time_limit ?? null,
-			seed_then_cleanup: profile.seed_then_cleanup ?? false,
+			seed_then_cleanup:
+				profile.seed_then_cleanup ?? defaults.seed_then_cleanup,
 			auto_recovery: profile.auto_recovery ?? null,
 		});
 		setEditingProfile(profile);
@@ -934,14 +949,16 @@ export default function MediaProfilesPage() {
 			profile.music_quality_tiers.length > 0
 		) {
 			// Upgrades stop at the highest allowed tier.
-			const topTier = MUSIC_QUALITY_TIERS_HIGH_TO_LOW.find((tier) =>
-				profile.music_quality_tiers?.includes(tier),
-			);
+			const topTier = [...profileOptions.music_quality.tiers]
+				.reverse()
+				.find((tier) =>
+					profile.music_quality_tiers?.includes(tier.value),
+				);
 			summaryItems.push({
 				label: "Music Quality",
 				value:
 					`${profile.music_quality_tiers.length} tier(s)` +
-					(topTier ? `, up to ${MUSIC_TIER_LABELS[topTier]}` : ""),
+					(topTier ? `, up to ${topTier.label}` : ""),
 			});
 		}
 
@@ -958,16 +975,14 @@ export default function MediaProfilesPage() {
 			});
 		}
 
-		// Safety template. Profiles saved before templates existed behave as open.
-		const templateNames: Record<string, string> = {
-			trusted: "Trusted",
-			balanced: "Balanced",
-			open: "Open",
-		};
-		const templateName = templateNames[profile.safety_template || "open"];
+		// Safety template. A profile without one is treated as the fallback template.
 		summaryItems.push({
 			label: "Safety Template",
-			value: templateName || profile.safety_template || "Open",
+			value: templateLabel(
+				trustTemplates,
+				profile.safety_template ||
+					profileOptions.fallback_safety_template,
+			),
 		});
 
 		return summaryItems;
@@ -987,7 +1002,8 @@ export default function MediaProfilesPage() {
 				{!showForm && profiles && profiles.length > 0 && (
 					<div className="flex justify-between items-center mb-6">
 						<button
-							onClick={() => setShowForm(true)}
+							onClick={openCreateForm}
+							disabled={!profileOptionsLoaded}
 							className="px-6 py-2.5 bg-primary text-primary-foreground rounded-lg hover:opacity-90 font-medium shadow-sm ml-auto cursor-pointer"
 						>
 							+ Add Profile
@@ -996,7 +1012,7 @@ export default function MediaProfilesPage() {
 				)}
 
 				{showForm && (
-					<div className="bg-card text-card-foreground rounded-xl shadow-lg mb-8 border border-border overflow-hidden">
+					<div className="bg-card text-card-foreground rounded-xl shadow-lg mb-8 border border-border">
 						<div className="p-6 border-b border-border">
 							<h2 className="text-2xl font-bold">
 								{editingProfile
@@ -1071,8 +1087,8 @@ export default function MediaProfilesPage() {
 								</div>
 							</div>
 
-							{/* Submit Buttons - Fixed Footer */}
-							<div className="shrink-0 bg-card border-t border-border p-6">
+							{/* Save bar. It sticks to the bottom of the window when the editor reaches below it, so Save stays in view. */}
+							<div className="sticky bottom-0 z-10 shrink-0 bg-card border-t border-border rounded-b-xl p-6">
 								<div className="flex gap-4">
 									<button
 										type="submit"
@@ -1106,7 +1122,7 @@ export default function MediaProfilesPage() {
 							Loading profiles...
 						</p>
 					</div>
-				) : profiles && profiles.length === 0 ? (
+				) : profiles && profiles.length === 0 && !showForm ? (
 					<div className="flex flex-col items-center justify-center py-24">
 						<div className="text-center max-w-md">
 							<div className="flex justify-center mb-6">
@@ -1124,7 +1140,8 @@ export default function MediaProfilesPage() {
 								formats, and more for each media type.
 							</p>
 							<button
-								onClick={() => setShowForm(true)}
+								onClick={openCreateForm}
+								disabled={!profileOptionsLoaded}
 								className="px-8 py-3 bg-primary text-primary-foreground rounded-lg hover:opacity-90 font-medium shadow-md cursor-pointer text-lg"
 							>
 								+ Create Your First Profile

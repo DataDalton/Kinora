@@ -125,6 +125,13 @@ class DeezerService:
         params = {"limit": limit}
         return await self._request("chart", params)
 
+    async def get_chart_section(self, section: str, limit: int = 100, index: int = 0) -> List[Dict[str, Any]]:
+        """
+        One section of the global charts (tracks, albums or artists), from a position in the chart
+        """
+        data = await self._request(f"chart/0/{section}", {"limit": limit, "index": index})
+        return data.get("data", [])
+
     async def get_genres(self) -> List[Dict[str, Any]]:
         """
         Get all music genres

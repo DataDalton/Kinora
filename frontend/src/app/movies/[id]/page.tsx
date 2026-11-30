@@ -12,6 +12,7 @@ import InteractiveSearchModal from "@/components/InteractiveSearchModal";
 import ManualImportModal from "@/components/ManualImportModal";
 import MonitoringOptionsDropdown from "@/components/MonitoringOptionsDropdown";
 import DownloadHistoryPanel from "@/components/DownloadHistoryPanel";
+import MeshHintsPanel from "@/components/MeshHintsPanel";
 import FileQualityInfo from "@/components/FileQualityInfo";
 import TagsEditor from "@/components/TagsEditor";
 import CastCrewSection from "@/components/CastCrewSection";
@@ -32,6 +33,8 @@ import {
 	ScanLine,
 } from "lucide-react";
 import Link from "next/link";
+import { formatBytes, formatRuntime } from "@/lib/format";
+import { MediaStatusBadge } from "@/components/StatusBadge";
 
 interface Movie {
 	id: number;
@@ -104,6 +107,8 @@ export default function MovieDetailPage() {
 
 	const [showDeleteModal, setShowDeleteModal] = useState(false);
 	const [showInteractiveSearch, setShowInteractiveSearch] = useState(false);
+	// The release title a better-release hint opened the interactive search with.
+	const [hintQuery, setHintQuery] = useState<string | null>(null);
 	const [showManualImport, setShowManualImport] = useState(false);
 	const { canManage: canManageMedia } = usePermissions();
 
@@ -130,7 +135,7 @@ export default function MovieDetailPage() {
 			const response = await api.get(`/files/movie/${movieId}`);
 			return response.data as {
 				files: FileInfo[];
-				grab_mode?: string;
+				download_mode?: string;
 				quality_cutoff?: {
 					meets_cutoff: boolean;
 					current_quality: string | null;
@@ -199,55 +204,6 @@ export default function MovieDetailPage() {
 	const getPosterUrl = (path: string | null, size: string = "w500") => {
 		if (!path) return "/placeholder-poster.svg";
 		return `https://image.tmdb.org/t/p/${size}${path}`;
-	};
-
-	const formatRuntime = (minutes: number | null) => {
-		if (!minutes) return "Unknown";
-		const hours = Math.floor(minutes / 60);
-		const mins = minutes % 60;
-		if (hours > 0) {
-			return `${hours}h ${mins}m`;
-		}
-		return `${mins}m`;
-	};
-
-	const formatFileSize = (bytes: number | null) => {
-		if (!bytes) return "Unknown";
-		const gb = bytes / (1024 * 1024 * 1024);
-		if (gb >= 1) {
-			return `${gb.toFixed(2)} GB`;
-		}
-		const mb = bytes / (1024 * 1024);
-		return `${mb.toFixed(0)} MB`;
-	};
-
-	const getStatusBadge = (status: string, hasFile: boolean) => {
-		if (hasFile) {
-			return (
-				<span className="px-3 py-1 text-sm rounded bg-green-500/20 text-green-400 border border-green-500/50 font-medium">
-					Downloaded
-				</span>
-			);
-		}
-		if (status === "downloading") {
-			return (
-				<span className="px-3 py-1 text-sm rounded bg-blue-500/20 text-blue-400 border border-blue-500/50 font-medium">
-					Downloading
-				</span>
-			);
-		}
-		if (status === "wanted") {
-			return (
-				<span className="px-3 py-1 text-sm rounded bg-yellow-500/20 text-yellow-400 border border-yellow-500/50 font-medium">
-					Wanted
-				</span>
-			);
-		}
-		return (
-			<span className="px-3 py-1 text-sm rounded bg-gray-500/20 text-gray-400 border border-gray-500/50 font-medium capitalize">
-				{status}
-			</span>
-		);
 	};
 
 	const parseGenres = (genres: Movie["genres"]): string[] => {
@@ -406,10 +362,10 @@ export default function MovieDetailPage() {
 										</div>
 									)}
 
-									{/* Movie Details */}
-									<div className="grid grid-cols-3 gap-2">
-										<div className="rounded-lg bg-muted/50 p-3 space-y-1">
-											<span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+									{/* Movie Details. Tiles share the row and wrap to a new one when a label would not fit on one line. */}
+									<div className="flex flex-wrap gap-2">
+										<div className="flex-1 rounded-lg bg-muted/50 p-3 space-y-1">
+											<span className="flex items-center gap-1.5 text-xs text-muted-foreground whitespace-nowrap">
 												<Calendar className="w-3.5 h-3.5" />
 												Release Date
 											</span>
@@ -421,8 +377,8 @@ export default function MovieDetailPage() {
 													: "Unknown"}
 											</p>
 										</div>
-										<div className="rounded-lg bg-muted/50 p-3 space-y-1">
-											<span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+										<div className="flex-1 rounded-lg bg-muted/50 p-3 space-y-1">
+											<span className="flex items-center gap-1.5 text-xs text-muted-foreground whitespace-nowrap">
 												<Clock className="w-3.5 h-3.5" />
 												Runtime
 											</span>
@@ -430,8 +386,8 @@ export default function MovieDetailPage() {
 												{formatRuntime(movie.runtime)}
 											</p>
 										</div>
-										<div className="rounded-lg bg-muted/50 p-3 space-y-1">
-											<span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+										<div className="flex-1 rounded-lg bg-muted/50 p-3 space-y-1">
+											<span className="flex items-center gap-1.5 text-xs text-muted-foreground whitespace-nowrap">
 												<Star className="w-3.5 h-3.5" />
 												Rating
 											</span>
@@ -457,10 +413,13 @@ export default function MovieDetailPage() {
 									<span className="text-sm text-muted-foreground">
 										Status
 									</span>
-									{getStatusBadge(
-										movie.status,
-										movie.has_file,
-									)}
+									{
+										<MediaStatusBadge
+											status={movie.status}
+											hasFile={movie.has_file}
+											size="large"
+										/>
+									}
 								</div>
 								<div className="flex justify-between items-center py-3">
 									<span className="text-sm text-muted-foreground">
@@ -671,7 +630,7 @@ export default function MovieDetailPage() {
 									mediaType="movie"
 									mediaId={movie.id}
 									files={files?.files || []}
-									grabMode={files?.grab_mode}
+									downloadMode={files?.download_mode}
 									qualityCutoff={files?.quality_cutoff}
 								/>
 							)}
@@ -687,6 +646,16 @@ export default function MovieDetailPage() {
 										layout="grid"
 									/>
 								)}
+
+							{/* Better releases mesh members have */}
+							<MeshHintsPanel
+								mediaType="movie"
+								mediaId={movie.id}
+								onSearch={(query) => {
+									setHintQuery(query);
+									setShowInteractiveSearch(true);
+								}}
+							/>
 
 							{/* Download History */}
 							<DownloadHistoryPanel
@@ -756,13 +725,20 @@ export default function MovieDetailPage() {
 			/>
 
 			<InteractiveSearchModal
+				key={hintQuery ?? "item"}
 				isOpen={showInteractiveSearch}
-				onClose={() => setShowInteractiveSearch(false)}
+				onClose={() => {
+					setShowInteractiveSearch(false);
+					setHintQuery(null);
+				}}
 				mediaType="movie"
 				mediaId={movie.id}
 				mediaTitle={movie.title}
 				mediaPoster={movie.poster_path}
-				searchQuery={`${movie.title} ${movie.release_date ? new Date(movie.release_date).getFullYear() : ""}`}
+				searchQuery={
+					hintQuery ??
+					`${movie.title} ${movie.release_date ? new Date(movie.release_date).getFullYear() : ""}`
+				}
 			/>
 
 			<ManualImportModal

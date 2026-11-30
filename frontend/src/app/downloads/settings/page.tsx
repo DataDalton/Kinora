@@ -19,6 +19,7 @@ import {
 import { usePermissions } from "@/contexts/PermissionContext";
 import { useToast } from "@/components/toast/ToastProvider";
 import { useModalDismiss } from "@/hooks/useModalDismiss";
+import SelectDropdown from "@/components/SelectDropdown";
 import {
 	getDownloadSettings,
 	updateDownloadSettings,
@@ -31,42 +32,24 @@ import {
 } from "@/lib/api/downloads";
 import type {
 	AutomationSettings,
+	DownloadSettings,
 	DownloadSettingsUpdate,
 	IndexerSeedRule,
 	NetworkInterface,
 } from "@/types/downloads";
-
-const DEFAULT_AUTOMATION: AutomationSettings = {
-	active_peer_pause_enabled: false,
-	active_peer_pause_minutes: 30,
-	rare_seed_preserve_enabled: false,
-	rare_seed_threshold: 5,
-	offpeak_enabled: false,
-	offpeak_start_hour: 0,
-	offpeak_end_hour: 8,
-	offpeak_action: "alt_speed",
-	offpeak_days: [],
-	disk_pause_enabled: false,
-	disk_min_free_gb: 10,
-	disk_min_free_unit: "gb",
-	auto_recovery_enabled: false,
-	stall_timeout_minutes: 60,
-	seed_then_cleanup_enabled: false,
-	gluetun_enabled: true,
-	gluetun_url: "http://gluetun:8000",
-	vpn_kill_switch_enabled: true,
-	vpn_port_sync_enabled: true,
-	vpn_forwarded_port: null,
-	dl_limit_kbps: 0,
-	up_limit_kbps: 0,
-	alt_dl_limit_kbps: 0,
-	alt_up_limit_kbps: 0,
-};
+import {
+	clampToRange,
+	diskDefault,
+	diskRange,
+	fieldRange,
+	newIndexerRule,
+} from "./automationLimits";
+import { formCardGridStyle, pageWidthClass } from "@/lib/pageLayout";
 
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
 const SECTIONS = [
-	{ key: "seeding", label: "Seeding defaults", icon: Sprout },
+	{ key: "seeding", label: "Seeding limits", icon: Sprout },
 	{ key: "smart", label: "Smart rules", icon: Brain },
 	{ key: "reliability", label: "Reliability", icon: ShieldCheck },
 	{ key: "indexers", label: "Indexer rules", icon: ListChecks },
@@ -75,9 +58,8 @@ const SECTIONS = [
 
 type SectionKey = (typeof SECTIONS)[number]["key"];
 
-// Minute-based duration presets. null means inherit the client's own limit.
+// Minute-based seed time presets for an indexer rule's minimum.
 const SEED_TIME_PRESETS = [
-	{ label: "Default", minutes: null as number | null },
 	{ label: "1 day", minutes: 1440 },
 	{ label: "3 days", minutes: 4320 },
 	{ label: "1 week", minutes: 10080 },
@@ -525,17 +507,16 @@ function DurationPicker({
 				onCommit={commit}
 				className="w-24 px-3 py-2 rounded-lg bg-background border border-border text-sm focus:ring-2 focus:ring-primary focus:outline-none"
 			/>
-			<select
+			<SelectDropdown<DurationUnit>
 				value={unit}
-				onChange={(e) => setUnit(e.target.value as DurationUnit)}
-				className="px-3 py-2 rounded-lg bg-background border border-border text-sm focus:ring-2 focus:ring-primary focus:outline-none cursor-pointer"
-			>
-				{DURATION_UNITS.map((u) => (
-					<option key={u.key} value={u.key}>
-						{u.label}
-					</option>
-				))}
-			</select>
+				options={DURATION_UNITS.map((u) => ({
+					value: u.key,
+					label: u.label,
+				}))}
+				onChange={setUnit}
+				ariaLabel="Duration unit"
+				className="w-28 flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-background border border-border focus:border-primary/50 focus:outline-none text-sm text-left cursor-pointer disabled:opacity-50"
+			/>
 		</div>
 	);
 }
@@ -585,17 +566,16 @@ function SpeedPicker({
 				placeholder="Unlimited"
 				className="w-28 px-3 py-2 rounded-lg bg-background border border-border text-sm focus:ring-2 focus:ring-primary focus:outline-none"
 			/>
-			<select
+			<SelectDropdown<SpeedUnit>
 				value={unit}
-				onChange={(e) => setUnit(e.target.value as SpeedUnit)}
-				className="px-3 py-2 rounded-lg bg-background border border-border text-sm focus:ring-2 focus:ring-primary focus:outline-none cursor-pointer"
-			>
-				{SPEED_UNITS.map((u) => (
-					<option key={u.key} value={u.key}>
-						{u.label}
-					</option>
-				))}
-			</select>
+				options={SPEED_UNITS.map((u) => ({
+					value: u.key,
+					label: u.label,
+				}))}
+				onChange={setUnit}
+				ariaLabel="Speed unit"
+				className="w-24 flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-background border border-border focus:border-primary/50 focus:outline-none text-sm text-left cursor-pointer disabled:opacity-50"
+			/>
 		</div>
 	);
 }
@@ -672,7 +652,7 @@ function HourRangeSlider({
 	};
 
 	// The active handle sits on top while dragging. When the two handles coincide,
-	// the start handle is raised so it remains grabbable instead of being covered.
+	// the start handle is raised so it remains draggable instead of being covered.
 	const startZ = active === "start" ? 3 : start >= end ? 2 : 1;
 	const endZ = active === "end" ? 3 : 1;
 
@@ -795,7 +775,7 @@ function HourRangeSlider({
 	);
 }
 
-// A drag bar for a limit that can also be left unset to inherit the client default.
+// A drag bar for a global seeding limit, which can also be removed for no limit.
 // value is stored in base units (minutes for durations); the bar works in display units.
 function LimitSlider({
 	value,
@@ -830,7 +810,7 @@ function LimitSlider({
 		return (
 			<div className="flex items-center gap-4">
 				<span className="text-sm text-muted-foreground flex-1">
-					Using the client&apos;s own global limit.
+					No limit
 				</span>
 				<button
 					type="button"
@@ -883,7 +863,7 @@ function LimitSlider({
 				onClick={() => onChange(null)}
 				className="px-3 py-1.5 rounded-lg text-xs font-medium bg-muted text-muted-foreground hover:bg-muted/70 cursor-pointer shrink-0"
 			>
-				Use default
+				Remove limit
 			</button>
 		</div>
 	);
@@ -899,31 +879,87 @@ type SettingsForm = {
 	automation: AutomationSettings;
 };
 
+// The form values one Save persists, read from GET /downloads/settings.
+function formFromSettings(settings: DownloadSettings): SettingsForm {
+	return {
+		seedRatio: settings.seed_ratio_limit ?? null,
+		seedTime: settings.seed_time_limit ?? null,
+		inactiveTime: settings.inactive_seed_time_limit ?? null,
+		seedAction: settings.seed_action ?? "pause",
+		allowOverride: settings.allow_profile_seed_override ?? true,
+		automation: settings.automation,
+	};
+}
+
 export default function DownloadSettingsPage() {
 	const { hasPermission } = usePermissions();
 	const canManage = hasPermission("system.downloads");
 
+	const { data: settings } = useQuery({
+		queryKey: ["download-settings"],
+		queryFn: async () => await getDownloadSettings(),
+		enabled: canManage,
+	});
+
+	if (!canManage) {
+		return (
+			<div className={`${pageWidthClass("wide")} py-8`}>
+				<div className="bg-card rounded-lg border border-border shadow-sm p-12 text-center text-muted-foreground">
+					You do not have permission to manage download settings.
+				</div>
+			</div>
+		);
+	}
+
+	if (!settings) {
+		return (
+			<div className={`${pageWidthClass("wide")} py-8`}>
+				<div className="bg-card rounded-lg border border-border shadow-sm p-12 text-center text-muted-foreground">
+					Loading download settings...
+				</div>
+			</div>
+		);
+	}
+
+	return <DownloadSettingsForm settings={settings} />;
+}
+
+// The settings form, seeded once from the loaded settings so a later refetch
+// cannot overwrite unsaved edits.
+function DownloadSettingsForm({ settings }: { settings: DownloadSettings }) {
+	const { hasPermission } = usePermissions();
+	const canManage = hasPermission("system.downloads");
+	const limits = settings.automation_limits;
+	const ruleDefaults = settings.indexer_rule_defaults;
+	const [loadedForm] = useState(() => formFromSettings(settings));
+
 	const [section, setSection] = useState<SectionKey>("seeding");
-	const [seedRatio, setSeedRatio] = useState<number | null>(null);
-	const [seedTime, setSeedTime] = useState<number | null>(null);
-	const [inactiveTime, setInactiveTime] = useState<number | null>(null);
+	const [seedRatio, setSeedRatio] = useState<number | null>(
+		loadedForm.seedRatio,
+	);
+	const [seedTime, setSeedTime] = useState<number | null>(
+		loadedForm.seedTime,
+	);
+	const [inactiveTime, setInactiveTime] = useState<number | null>(
+		loadedForm.inactiveTime,
+	);
 	const [seedAction, setSeedAction] = useState<
 		"pause" | "remove" | "remove_delete"
-	>("pause");
-	const [allowOverride, setAllowOverride] = useState(true);
-	const [automation, setAutomation] =
-		useState<AutomationSettings>(DEFAULT_AUTOMATION);
+	>(loadedForm.seedAction);
+	const [allowOverride, setAllowOverride] = useState(
+		loadedForm.allowOverride,
+	);
+	const [automation, setAutomation] = useState<AutomationSettings>(
+		loadedForm.automation,
+	);
 	const [gluetunKey, setGluetunKey] = useState("");
 	const [rules, setRules] = useState<IndexerSeedRule[]>([]);
 	const [showAddRule, setShowAddRule] = useState(false);
 	const [editingId, setEditingId] = useState<number | null>(null);
 	const [ruleError, setRuleError] = useState<string | null>(null);
-	const [newRule, setNewRule] = useState<IndexerSeedRule>({
-		indexer: "",
-		min_ratio: 1.0,
-		min_seed_minutes: 4320,
-		enabled: true,
-	});
+	const [newRule, setNewRule] = useState<IndexerSeedRule>(() =>
+		newIndexerRule(ruleDefaults),
+	);
 	const [selectedIface, setSelectedIface] = useState("");
 	const [ifaceAddress, setIfaceAddress] = useState("");
 	const [testingGluetun, setTestingGluetun] = useState(false);
@@ -934,15 +970,9 @@ export default function DownloadSettingsPage() {
 	const [saving, setSaving] = useState(false);
 	const toast = useToast();
 	const router = useRouter();
-	const [baseline, setBaseline] = useState<SettingsForm | null>(null);
+	const [baseline, setBaseline] = useState<SettingsForm | null>(loadedForm);
 	const [pendingNav, setPendingNav] = useState<string | null>(null);
 	const [confirmSaveOpen, setConfirmSaveOpen] = useState(false);
-
-	const { data: settings } = useQuery({
-		queryKey: ["download-settings"],
-		queryFn: getDownloadSettings,
-		enabled: canManage,
-	});
 
 	const { data: ruleData, refetch: refetchRules } = useQuery({
 		queryKey: ["indexer-rules"],
@@ -964,30 +994,6 @@ export default function DownloadSettingsPage() {
 		enabled: canManage && section === "vpn" && automation.gluetun_enabled,
 		refetchInterval: 15000,
 	});
-
-	// Seed the form and baseline from the server once. Guarding against re-runs means
-	// a later refetch of download-settings cannot silently overwrite unsaved edits.
-	const settingsInitialized = useRef(false);
-	useEffect(() => {
-		if (!settings || settingsInitialized.current) return;
-		settingsInitialized.current = true;
-		const merged = { ...DEFAULT_AUTOMATION, ...settings.automation };
-		const loaded: SettingsForm = {
-			seedRatio: settings.seed_ratio_limit ?? null,
-			seedTime: settings.seed_time_limit ?? null,
-			inactiveTime: settings.inactive_seed_time_limit ?? null,
-			seedAction: settings.seed_action ?? "pause",
-			allowOverride: settings.allow_profile_seed_override ?? true,
-			automation: merged,
-		};
-		setSeedRatio(loaded.seedRatio);
-		setSeedTime(loaded.seedTime);
-		setInactiveTime(loaded.inactiveTime);
-		setSeedAction(loaded.seedAction);
-		setAllowOverride(loaded.allowOverride);
-		setAutomation(merged);
-		setBaseline(loaded);
-	}, [settings]);
 
 	// Adopt the loaded rules as they arrive.
 	const [seenRuleData, setSeenRuleData] = useState(ruleData);
@@ -1115,12 +1121,7 @@ export default function DownloadSettingsPage() {
 	}, [dirty]);
 
 	const openAddRule = () => {
-		setNewRule({
-			indexer: "",
-			min_ratio: 1.0,
-			min_seed_minutes: 4320,
-			enabled: true,
-		});
+		setNewRule(newIndexerRule(ruleDefaults));
 		setEditingId(null);
 		setRuleError(null);
 		setShowAddRule(true);
@@ -1269,19 +1270,16 @@ export default function DownloadSettingsPage() {
 		closeOnOutsideClick: true,
 	});
 
-	if (!canManage) {
-		return (
-			<div className="container mx-auto px-6 py-8 max-w-4xl">
-				<div className="bg-card rounded-lg border border-border shadow-sm p-12 text-center text-muted-foreground">
-					You do not have permission to manage download settings.
-				</div>
-			</div>
-		);
-	}
+	const rareSeedRange = fieldRange(
+		limits,
+		"rare_seed_threshold",
+		automation.rare_seed_threshold,
+	);
+	const diskFreeRange = diskRange(limits, automation.disk_min_free_unit);
 
 	return (
-		<div className="container mx-auto px-6 py-8 max-w-4xl">
-			{settings && !settings.configured && (
+		<div className={`${pageWidthClass("wide")} py-8`}>
+			{!settings.configured && (
 				<div className="bg-amber-500/10 text-amber-600 rounded-lg p-4 text-sm mb-6">
 					No enabled qBittorrent client is configured. Configure one
 					in Settings first.
@@ -1306,13 +1304,13 @@ export default function DownloadSettingsPage() {
 				))}
 			</div>
 
-			{/* Section content */}
-			<div className="space-y-6">
+			{/* Section content. Cards sit side by side when the width allows. */}
+			<div className="grid gap-6 items-start" style={formCardGridStyle}>
 				{section === "seeding" && (
 					<>
 						<Card
-							title="Global seeding defaults"
-							desc="Applied to every torrent on add. Choose Default to inherit the client's own global limit. Media profiles can override these when overrides are allowed."
+							title="Seeding limits"
+							desc="qBittorrent's global seeding limits, set by Kinora. Every torrent follows them unless its media profile overrides them."
 						>
 							<Block
 								label="Ratio limit"
@@ -1516,11 +1514,15 @@ export default function DownloadSettingsPage() {
 								<Block label="Preserve while swarm seeds below">
 									<SliderWithInput
 										value={automation.rare_seed_threshold}
-										min={1}
-										max={30}
+										min={rareSeedRange.min}
+										max={rareSeedRange.max}
 										onChange={(v) =>
 											updateAutomation({
-												rare_seed_threshold: v,
+												rare_seed_threshold:
+													clampToRange(
+														v,
+														rareSeedRange,
+													),
 											})
 										}
 										suffix="seeds"
@@ -1631,7 +1633,7 @@ export default function DownloadSettingsPage() {
 					<>
 						<Card title="Stalled/failed auto-recovery">
 							<Row
-								label="Blocklist and re-search stalled grabs"
+								label="Blocklist and re-search stalled downloads"
 								hint="Detect stalled or errored downloads, blocklist them, and search for the next best release matching the profile."
 							>
 								<Switch
@@ -1682,9 +1684,7 @@ export default function DownloadSettingsPage() {
 												updateAutomation({
 													disk_min_free_unit: v,
 													disk_min_free_gb:
-														v === "percent"
-															? 10
-															: 25,
+														diskDefault(limits, v),
 												})
 											}
 											options={[
@@ -1700,37 +1700,27 @@ export default function DownloadSettingsPage() {
 										/>
 									</Row>
 									<Block label="Minimum free space">
-										{automation.disk_min_free_unit ===
-										"percent" ? (
-											<SliderWithInput
-												value={
-													automation.disk_min_free_gb
-												}
-												min={1}
-												max={50}
-												onChange={(v) =>
-													updateAutomation({
-														disk_min_free_gb: v,
-													})
-												}
-												suffix="%"
-											/>
-										) : (
-											<SliderWithInput
-												value={
-													automation.disk_min_free_gb
-												}
-												min={5}
-												max={500}
-												step={5}
-												onChange={(v) =>
-													updateAutomation({
-														disk_min_free_gb: v,
-													})
-												}
-												suffix="GB"
-											/>
-										)}
+										<SliderWithInput
+											value={automation.disk_min_free_gb}
+											min={diskFreeRange.min}
+											max={diskFreeRange.max}
+											step={diskFreeRange.step}
+											onChange={(v) =>
+												updateAutomation({
+													disk_min_free_gb:
+														clampToRange(
+															v,
+															diskFreeRange,
+														),
+												})
+											}
+											suffix={
+												automation.disk_min_free_unit ===
+												"percent"
+													? "%"
+													: "GB"
+											}
+										/>
 									</Block>
 								</>
 							)}
@@ -1748,12 +1738,12 @@ export default function DownloadSettingsPage() {
 								<ShieldCheck className="w-4 h-4 shrink-0 mt-0.5" />
 								<span>
 									These minimums are a floor that overrides
-									the seeding defaults. Where the seeding
-									defaults set the goal for when to stop or
-									remove a torrent, an indexer rule blocks
-									that action until its ratio and seed time
-									are also met, so a tracker&apos;s
-									hit-and-run policy is never violated.
+									the seeding limits. Where the seeding limits
+									set the goal for when to stop or remove a
+									torrent, an indexer rule blocks that action
+									until its ratio and seed time are also met,
+									so a tracker&apos;s hit-and-run policy is
+									never violated.
 								</span>
 							</div>
 						</div>
@@ -1984,23 +1974,19 @@ export default function DownloadSettingsPage() {
 							desc="Bind qBittorrent to the VPN network interface as a kill switch, so a VPN drop stops torrent traffic. The VPN tunnel is selected by default."
 						>
 							<Row label="Interface">
-								<select
+								<SelectDropdown
 									value={selectedIface}
-									onChange={(e) =>
-										setSelectedIface(e.target.value)
-									}
-									className="px-3 py-2 rounded-lg bg-background border border-border text-sm focus:ring-2 focus:ring-primary focus:outline-none w-64 cursor-pointer"
-								>
-									<option value="">Any interface</option>
-									{(interfaces ?? []).map((iface) => (
-										<option
-											key={iface.value}
-											value={iface.value}
-										>
-											{iface.name}
-										</option>
-									))}
-								</select>
+									options={[
+										{ value: "", label: "Any interface" },
+										...(interfaces ?? []).map((iface) => ({
+											value: iface.value,
+											label: iface.name,
+										})),
+									]}
+									onChange={setSelectedIface}
+									ariaLabel="Interface"
+									className="w-64 flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-background border border-border focus:border-primary/50 focus:outline-none text-sm text-left cursor-pointer disabled:opacity-50"
+								/>
 							</Row>
 							<Row
 								label="Bind address"
@@ -2140,9 +2126,7 @@ export default function DownloadSettingsPage() {
 								<div className="flex flex-wrap items-center gap-2">
 									<DurationField
 										value={newRule.min_seed_minutes}
-										presets={SEED_TIME_PRESETS.filter(
-											(p) => p.minutes !== null,
-										)}
+										presets={SEED_TIME_PRESETS}
 										onChange={(v) =>
 											setNewRule({
 												...newRule,

@@ -31,6 +31,7 @@ import {
 	Volume2,
 } from "lucide-react";
 import Link from "next/link";
+import { formatClock } from "@/lib/format";
 
 interface Track {
 	id: number;
@@ -103,7 +104,7 @@ export default function TrackDetailPage() {
 			const response = await api.get(`/files/track/${trackId}`);
 			return response.data as {
 				files: FileInfo[];
-				grab_mode?: string;
+				download_mode?: string;
 				quality_cutoff?: {
 					meets_cutoff: boolean;
 					current_quality: string | null;
@@ -155,13 +156,6 @@ export default function TrackDetailPage() {
 			queryClient.invalidateQueries({ queryKey: ["track", trackId] });
 		},
 	});
-
-	const formatDuration = (seconds: number) => {
-		if (!seconds) return "--:--";
-		const mins = Math.floor(seconds / 60);
-		const secs = seconds % 60;
-		return `${mins}:${String(secs).padStart(2, "0")}`;
-	};
 
 	const getCoverUrl = () => {
 		if (!track) return null;
@@ -254,12 +248,6 @@ export default function TrackDetailPage() {
 		if (audioRef.current) {
 			audioRef.current.volume = newVolume;
 		}
-	};
-
-	const formatPlaybackTime = (seconds: number) => {
-		const mins = Math.floor(seconds / 60);
-		const secs = Math.floor(seconds % 60);
-		return `${mins}:${String(secs).padStart(2, "0")}`;
 	};
 
 	const handleDeleteConfirm = (deleteFiles: boolean) => {
@@ -404,7 +392,10 @@ export default function TrackDetailPage() {
 											Duration:
 										</span>
 										<span className="font-medium font-mono">
-											{formatDuration(track.duration)}
+											{formatClock(
+												track.duration,
+												"--:--",
+											)}
 										</span>
 									</div>
 									{track.track_position && (
@@ -488,9 +479,7 @@ export default function TrackDetailPage() {
 										{isPlaying && (
 											<div className="flex items-center gap-2">
 												<span className="text-xs text-muted-foreground font-mono w-10">
-													{formatPlaybackTime(
-														currentTime,
-													)}
+													{formatClock(currentTime)}
 												</span>
 												<div className="flex-1 h-1.5 bg-muted rounded-full overflow-hidden">
 													<div
@@ -501,9 +490,7 @@ export default function TrackDetailPage() {
 													/>
 												</div>
 												<span className="text-xs text-muted-foreground font-mono w-10 text-right">
-													{formatPlaybackTime(
-														duration,
-													)}
+													{formatClock(duration)}
 												</span>
 											</div>
 										)}
@@ -633,7 +620,7 @@ export default function TrackDetailPage() {
 								mediaType="track"
 								mediaId={track.id}
 								files={files?.files || []}
-								grabMode={files?.grab_mode}
+								downloadMode={files?.download_mode}
 								qualityCutoff={files?.quality_cutoff}
 							/>
 						)}
@@ -686,7 +673,10 @@ export default function TrackDetailPage() {
 											Duration
 										</span>
 										<p className="font-medium font-mono mt-1">
-											{formatDuration(track.duration)}
+											{formatClock(
+												track.duration,
+												"--:--",
+											)}
 										</p>
 									</div>
 									<div>

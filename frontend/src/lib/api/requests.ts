@@ -84,6 +84,7 @@ export async function getRequestCounts(): Promise<MediaRequestCount> {
 		pending: response.data.pending as number,
 		approved: response.data.approved as number,
 		denied: response.data.denied as number,
+		cancelled: response.data.cancelled as number,
 		total: response.data.total as number,
 	};
 }

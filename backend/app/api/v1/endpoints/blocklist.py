@@ -4,6 +4,7 @@ from pydantic import BaseModel
 import asyncpg
 
 from app.db import get_db
+from app.services import media_types
 from app.schemas.blocklist import (
     BlocklistEntry,
     BlocklistCreate,
@@ -28,8 +29,8 @@ class BlocklistReleaseRequest(BaseModel):
 
 
 def _normalize_blocklist_type(media_type: str) -> str:
-    """Music sub-types share the album blocklist scope."""
-    return "album" if media_type in ("music", "track", "album") else media_type
+    """The media type a blocklist entry is stored as. Music sub-types share the album scope."""
+    return media_types.downloadKey(media_type) or media_type
 
 
 @router.get("/", response_model=List[BlocklistEntry])
@@ -72,23 +73,23 @@ async def get_blocklist(
     return [BlocklistEntry(**entry) for entry in entries]
 
 
-_TITLE_TABLES = {"movie": "movies", "show": "shows", "anime": "anime", "album": "albums"}
-
-
 async def _attach_media_titles(conn: asyncpg.Connection, entries: List[dict]) -> None:
     """Add each entry's library item title, with one query per media type in the page."""
     idsByType: dict = {}
     for entry in entries:
-        if entry.get("media_type") in _TITLE_TABLES and entry.get("media_id") is not None:
-            idsByType.setdefault(entry["media_type"], set()).add(entry["media_id"])
+        mediaType = media_types.get(entry.get("media_type"))
+        if mediaType is not None and entry.get("media_id") is not None:
+            idsByType.setdefault(mediaType, set()).add(entry["media_id"])
     titles = {}
     for mediaType, ids in idsByType.items():
         rows = await conn.fetch(
-            f"SELECT id, title FROM {_TITLE_TABLES[mediaType]} WHERE id = ANY($1::int[])", list(ids)
+            f"SELECT id, {mediaType.titleColumn} AS title FROM {mediaType.table} WHERE id = ANY($1::int[])",
+            list(ids),
         )
-        titles.update({(mediaType, row["id"]): row["title"] for row in rows})
+        titles.update({(mediaType.key, row["id"]): row["title"] for row in rows})
     for entry in entries:
-        entry["media_title"] = titles.get((entry.get("media_type"), entry.get("media_id")))
+        mediaType = media_types.get(entry.get("media_type"))
+        entry["media_title"] = titles.get((mediaType.key, entry.get("media_id"))) if mediaType else None
 
 
 @router.get("/count", response_model=dict)
@@ -121,7 +122,7 @@ async def get_media_blocklist(
     """
     Get all blocklisted releases for a specific media item
     """
-    valid_types = ["movie", "show", "anime", "album"]
+    valid_types = [mediaType.key for mediaType in media_types.DOWNLOAD_TYPES]
     if media_type not in valid_types:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -137,7 +138,9 @@ async def get_media_blocklist(
         media_type,
         media_id,
     )
-    return [BlocklistEntry(**dict(row)) for row in rows]
+    entries = [dict(row) for row in rows]
+    await _attach_media_titles(conn, entries)
+    return [BlocklistEntry(**entry) for entry in entries]
 
 
 @router.get("/{blocklist_id}", response_model=BlocklistEntry)
@@ -357,7 +360,7 @@ async def clear_media_blocklist(
     """
     Clear all blocklist entries for a specific media item
     """
-    valid_types = ["movie", "show", "anime", "album"]
+    valid_types = [mediaType.key for mediaType in media_types.DOWNLOAD_TYPES]
     if media_type not in valid_types:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

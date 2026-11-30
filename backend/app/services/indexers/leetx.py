@@ -3,6 +3,7 @@ from typing import List, Optional, Dict
 from datetime import datetime
 from bs4 import BeautifulSoup
 
+from app.services import release_vocab
 from app.services.indexers.base import BaseIndexer, TorrentRelease
 from app.services.cloudflare.flaresolverr import flaresolverr
 from app.core.config import settings
@@ -271,8 +272,8 @@ class LeetxIndexer(BaseIndexer):
                 album=music_info.get("album"),
                 year=music_info.get("year"),
                 release_group=music_info.get("release_group"),
-                is_proper="PROPER" in title.upper(),
-                is_repack="REPACK" in title.upper(),
+                is_proper=release_vocab.isProper(title),
+                is_repack=release_vocab.isRepack(title),
             )
         else:
             quality_info = self.parse_quality(title)
@@ -289,17 +290,9 @@ class LeetxIndexer(BaseIndexer):
                 indexer=self.name,
                 origin_sites=["1337x"],
                 category=category,
-                quality=quality_info.get("quality"),
-                codec=quality_info.get("codec"),
-                source=quality_info.get("source"),
-                audio=quality_info.get("audio"),
-                audio_channels=quality_info.get("audio_channels"),
-                hdr=quality_info.get("hdr"),
-                edition=quality_info.get("edition"),
-                language=quality_info.get("language"),
-                release_group=quality_info.get("release_group"),
-                is_proper="PROPER" in title.upper(),
-                is_repack="REPACK" in title.upper(),
+                **quality_info,
+                is_proper=release_vocab.isProper(title),
+                is_repack=release_vocab.isRepack(title),
             )
 
     async def ensure_download_source(self, release: TorrentRelease) -> TorrentRelease:

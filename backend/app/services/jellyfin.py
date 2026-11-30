@@ -16,12 +16,12 @@ to a full POST /Library/Refresh only when Jellyfin rejects the targeted call.
 import json
 import logging
 import os
-from datetime import datetime
 from typing import Any, Dict, Iterable, List, Optional
 
 import redis
 
 from app.core.config import settings
+from app.core.clock import utcNowIso
 
 logger = logging.getLogger(__name__)
 
@@ -190,10 +190,14 @@ async def loadConfig(conn=None) -> Dict[str, Any]:
 
     apiKey = ""
     if values.get(SETTING_API_KEY):
-        from app.api.v1.endpoints.settings import decrypt_value
+        from cryptography.fernet import InvalidToken
 
-        decrypted = decrypt_value(values[SETTING_API_KEY])
-        apiKey = "" if decrypted == "***DECRYPTION_ERROR***" else decrypted
+        from app.core.security import decrypt_value
+
+        try:
+            apiKey = decrypt_value(values[SETTING_API_KEY])
+        except InvalidToken, ValueError:
+            apiKey = ""
 
     return {
         "enabled": str(values.get(SETTING_ENABLED, "")).lower() == "true",
@@ -289,7 +293,7 @@ async def recordStatus(state: str, message: str, pathCount: int) -> None:
             "state": state,
             "message": message,
             "pathCount": pathCount,
-            "timestamp": datetime.utcnow().isoformat() + "Z",
+            "timestamp": utcNowIso(),
         },
         expire=30 * 24 * 60 * 60,
     )

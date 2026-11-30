@@ -1,9 +1,11 @@
-from typing import List, Optional
+from typing import List, Optional, Tuple
 from datetime import datetime
 import re
 from bs4 import BeautifulSoup
 
+from app.services import release_vocab
 from app.services.indexers.base import BaseIndexer, TorrentRelease
+from app.services.release_language import detectLanguage
 from app.core.http_client import indexer_get
 
 
@@ -165,7 +167,7 @@ class NyaaIndexer(BaseIndexer):
             )
 
             # Parse anime-specific quality info
-            parsed = self._parse_anime_quality(title)
+            fields, parsed = self._parse_anime_quality(title)
 
             return TorrentRelease(
                 title=title,
@@ -180,12 +182,9 @@ class NyaaIndexer(BaseIndexer):
                 upload_date=upload_date,
                 category=category,
                 indexer=self.name,
-                quality=parsed.get("quality"),
-                codec=parsed.get("codec"),
-                source=parsed.get("source"),
-                audio=parsed.get("audio"),
-                language=parsed.get("language"),
-                release_group=parsed.get("release_group"),
+                **fields,
+                is_proper=release_vocab.isProper(title),
+                is_repack=release_vocab.isRepack(title),
                 uploader_badge=badge,
                 origin_sites=["nyaa"],
                 raw_data={
@@ -238,7 +237,7 @@ class NyaaIndexer(BaseIndexer):
                 badge = "nyaa_remake"
 
             # Parse anime-specific quality info
-            parsed = self._parse_anime_quality(title)
+            fields, parsed = self._parse_anime_quality(title)
 
             return TorrentRelease(
                 title=title,
@@ -254,12 +253,9 @@ class NyaaIndexer(BaseIndexer):
                 leechers=leechers,
                 upload_date=upload_date,
                 indexer=self.name,
-                quality=parsed.get("quality"),
-                codec=parsed.get("codec"),
-                source=parsed.get("source"),
-                audio=parsed.get("audio"),
-                language=parsed.get("language"),
-                release_group=parsed.get("release_group"),
+                **fields,
+                is_proper=release_vocab.isProper(title),
+                is_repack=release_vocab.isRepack(title),
                 raw_data={
                     "detail_url": guid,
                     "subtitle_type": parsed.get("subtitle_type"),
@@ -272,35 +268,23 @@ class NyaaIndexer(BaseIndexer):
         except Exception:
             return None
 
-    def _parse_anime_quality(self, title: str) -> dict:
+    def _parse_anime_quality(self, title: str) -> Tuple[dict, dict]:
         """
-        Parse anime-specific quality information from title
-        Detects: hardsub vs softsub, dual audio, dub vs sub, batch releases, fansub groups
+        Quality fields of an anime release name, and the anime details kept in raw_data:
+        hardsub or softsub, dual audio, batch releases and the audio and subtitle languages.
         """
         title_upper = title.upper()
+        fields = self.parse_quality(title)
 
-        # Use base quality parser
-        parsed = self.parse_quality(title)
-
-        # Detect audio and subtitle languages
-        audio_language = None
-        subtitle_language = None
-
-        # Detect if it's a dub (English audio)
+        # Untagged anime keeps its original Japanese audio. A dub or an English tag names English.
         is_dub = bool(re.search(r"\bDUB\b|\bDUBBED\b|\[DUB\]", title_upper))
-
-        # Try to detect audio language from common patterns
-        if "CHINESE" in title_upper or "MANDARIN" in title_upper or re.search(r"\[CH\]|\(CH\)", title_upper):
-            audio_language = "zh"
-        elif "KOREAN" in title_upper or re.search(r"\[KR\]|\(KR\)|K-", title_upper):
-            audio_language = "ko"
-        elif is_dub or "ENGLISH" in title_upper:
+        audio_language = detectLanguage(title, "ja")
+        if is_dub and audio_language == "ja":
             audio_language = "en"
-        else:
-            # Default to Japanese for anime
-            audio_language = "ja"
+        fields["language"] = audio_language
 
-        # Try to detect subtitle language
+        # Subtitle language from bracketed tags, English unless the release is raw.
+        subtitle_language = None
         if re.search(r"\[ENG\]|\(ENG\)|ENGLISH.*SUB", title_upper):
             subtitle_language = "en"
         elif re.search(r"\[ESP\]|\(ESP\)|SPANISH.*SUB", title_upper):
@@ -311,46 +295,31 @@ class NyaaIndexer(BaseIndexer):
             subtitle_language = "de"
         elif re.search(r"\[CHI\]|\(CHI\)|CHINESE.*SUB", title_upper):
             subtitle_language = "zh"
-        else:
-            # Default to English subtitles if not raw
-            if "RAW" not in title_upper:
-                subtitle_language = "en"
+        elif "RAW" not in title_upper:
+            subtitle_language = "en"
 
-        # Anime-specific subtitle detection
-        subtitle_type = None
+        # Subtitle type. Fansubs without a marker are usually softsubs, raws have none.
         if any(x in title_upper for x in ["SOFTSUB", "SOFT SUB", "[SOFTSUBS]", "SOFT SUBS"]):
             subtitle_type = "softsub"
         elif any(x in title_upper for x in ["HARDSUB", "HARD SUB", "[HARDSUBS]", "HARD SUBS"]):
             subtitle_type = "hardsub"
         elif any(x in title_upper for x in ["DUAL AUDIO", "DUAL-AUDIO", "DUALAUD", "DUAL.AUDIO"]):
             subtitle_type = "dual_audio"
-            is_dub = True  # Dual audio includes dub
-            is_sub = True  # And sub
-        elif "RAW" in title_upper or "[RAW]" in title_upper:
+            is_dub = True
+        elif re.search(r"\bRAW\b", title_upper):
             subtitle_type = "raw"
-            is_sub = False
         else:
-            # Default assumption: English fansubs are usually softsub
-            if is_sub:
-                subtitle_type = "softsub"
-            else:
-                subtitle_type = "hardsub"
+            subtitle_type = "softsub"
 
-        # Batch release detection
-        is_batch = bool(re.search(r"BATCH|COMPLETE|\d+-\d+|\d+~\d+|SEASON", title_upper))
-
-        # Parse release group from title (will be filtered by profile settings)
-        release_group = parsed.get("release_group")
-
-        parsed["subtitle_type"] = subtitle_type
-        parsed["is_batch"] = is_batch
-        parsed["is_dub"] = is_dub
-        parsed["is_sub"] = is_sub
-        parsed["release_group"] = release_group
-        parsed["audio_language"] = audio_language
-        parsed["subtitle_language"] = subtitle_language
-
-        return parsed
+        details = {
+            "subtitle_type": subtitle_type,
+            "is_batch": bool(re.search(r"BATCH|COMPLETE|\d+-\d+|\d+~\d+|SEASON", title_upper)),
+            "is_dub": is_dub,
+            "is_sub": subtitle_type != "raw",
+            "audio_language": audio_language,
+            "subtitle_language": subtitle_language,
+        }
+        return fields, details
 
     def _parse_date(self, date_str: str) -> Optional[datetime]:
         """

@@ -20,10 +20,8 @@ dependencies = [
     "flower>=2.2.0",
     # Authentication & Security
     "python-jose[cryptography]>=3.5.0",
-    "passlib[argon2]>=1.7.4",
     "argon2-cffi>=25.1.0",
     "python-multipart>=0.0.32",
-    "bcrypt>=5.0.0",
     "pyotp>=2.10.0",
     "webauthn>=3.0.1",
     "qrcode[pil]>=8.2",
@@ -59,8 +57,10 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
-    "pytest>=9.1.1",
-    "pytest-asyncio>=1.4.0",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    # ASGI test client for the API tests
+    "httpx>=0.29.0",
     "pytest-cov>=7.1.0",
     "black>=26.10.0",
     "isort>=9.0.2",
@@ -91,7 +91,17 @@ plugins = ["pydantic.mypy"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "session"
+asyncio_default_test_loop_scope = "session"
 testpaths = ["tests"]
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
+# The suite runs inside the backend container on a bind mount of the checkout, so it writes no cache there.
+addopts = "-p no:cacheprovider"
+# A deprecated call from Kinora's own code fails the test that reaches it.
+filterwarnings = [
+    "error::DeprecationWarning:app",
+    "error::pydantic.PydanticDeprecatedSince20",
+    "error::starlette.exceptions.StarletteDeprecationWarning",
+]

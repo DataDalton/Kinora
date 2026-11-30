@@ -14,10 +14,11 @@ so a failure here is also blocklisted by hash and recorded in download history.
 """
 
 import time
-from datetime import datetime
 
 from app.tasks.celery_app import celery_app, runAsync
+from app.tasks.jobs import recordTaskRun
 from app.db import get_pool
+from app.services import media_types
 from app.services.download_clients.qbittorrent import get_qbittorrent_client
 from app.services.media_profile import MediaProfile
 from app.services.torrent_validator import (
@@ -32,7 +33,7 @@ from app.services.torrent_validator import (
     STEP_FAILED,
     STEP_PENDING,
 )
-from app.core.cache import cacheSet
+from app.core.clock import utcNowIso
 
 
 @celery_app.task(name="app.tasks.validation_monitor.check_validating_torrents")
@@ -115,7 +116,7 @@ async def async_check_validating_torrents():
             "pending": pending_count,
             "validated": validated_count,
             "failed": failed_count,
-            "timestamp": datetime.utcnow().isoformat() + "Z",
+            "timestamp": utcNowIso(),
         }
 
     except Exception as e:
@@ -124,16 +125,7 @@ async def async_check_validating_torrents():
         return {"status": "error", "message": str(e)}
 
     finally:
-        elapsedMs = int((time.time() - startTime) * 1000)
-        await cacheSet(
-            f"task:last_run:{taskName}",
-            {
-                "timestamp": datetime.utcnow().isoformat() + "Z",
-                "status": status,
-                "durationMs": elapsedMs,
-            },
-            expire=86400,
-        )
+        await recordTaskRun(taskName, status, startTime)
 
 
 async def _mark_validated(client, torrent):
@@ -187,7 +179,7 @@ async def _get_profile_for_torrent(conn, torrent):
                 except ValueError, IndexError:
                     continue
 
-    table_name = {"movie": "movies", "show": "shows", "anime": "anime", "album": "albums"}.get(media_type)
+    table_name = media_types.itemTable(media_type)
     if not media_id or not table_name:
         return media_type, None
 

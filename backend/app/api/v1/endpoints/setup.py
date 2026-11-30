@@ -8,9 +8,6 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from typing import Optional, List
 from pydantic import BaseModel, Field
 import asyncpg
-from cryptography.fernet import Fernet
-import base64
-import hashlib
 import os
 from pathlib import Path
 
@@ -19,27 +16,19 @@ from app.api.v1.endpoints.auth import get_current_user, require_permission
 from app.schemas.user import UserWithPermissions
 from app.services.download_clients.qbittorrent import QBittorrentClient
 from app.core.config import settings
+from app.core.security import decrypt_value, encrypt_value
 from app.services.folder_selector import folderSelector
+from app.services import media_types
+from app.services.app_settings import INTERNAL_CATEGORY
 
 router = APIRouter()
 
 
-# Encryption key derived from SECRET_KEY
-def get_encryption_key() -> bytes:
-    """Generate encryption key from SECRET_KEY"""
-    return base64.urlsafe_b64encode(hashlib.sha256(settings.SECRET_KEY.encode()).digest())
+def _defaultMinutes(setting: str) -> str:
+    """The default interval of the scheduled job a setting controls, as the stored text."""
+    from app.tasks.jobs import JOBS
 
-
-def encrypt_value(value: str) -> str:
-    """Encrypt sensitive value"""
-    f = Fernet(get_encryption_key())
-    return f.encrypt(value.encode()).decode()
-
-
-def decrypt_value(encrypted_value: str) -> str:
-    """Decrypt sensitive value"""
-    f = Fernet(get_encryption_key())
-    return f.decrypt(encrypted_value.encode()).decode()
+    return str(next(job.defaultMinutes for job in JOBS if job.setting == setting))
 
 
 async def ensure_bundled_root_folders() -> None:
@@ -56,7 +45,7 @@ async def ensure_bundled_root_folders() -> None:
 
         media_root = settings.MEDIA_ROOT
         download_root = settings.DOWNLOADS_ROOT
-        folders = [("movies", "Movies"), ("shows", "TV Shows"), ("anime", "Anime"), ("music", "Music")]
+        folders = list(media_types.SCOPE_LABELS.items())
 
         pool = await get_pool()
         async with pool.acquire() as conn:
@@ -86,17 +75,13 @@ async def ensure_bundled_download_client() -> None:
     QBITTORRENT_AUTOCONFIG is on and no download client exists yet, so a manually
     configured client is never replaced. The client is registered with the seeded login,
     and ensure_qbittorrent_hardened then replaces the seeded password with the generated one.
+    Its automation settings start empty, so they read as the AutomationSettings defaults,
+    which point the VPN safety checks at the bundled gluetun control server.
     """
     if not settings.QBITTORRENT_AUTOCONFIG:
         return
     try:
-        import json
         from app.db import get_pool
-
-        # The bundled qBittorrent shares gluetun's network namespace, so point its VPN
-        # safety checks at the gluetun control server. The API key is read from the
-        # secrets volume at query time, so it is not stored here.
-        gluetun_automation = json.dumps({"gluetun_enabled": True, "gluetun_url": settings.GLUETUN_URL})
 
         pool = await get_pool()
         async with pool.acquire() as conn:
@@ -104,42 +89,21 @@ async def ensure_bundled_download_client() -> None:
             # check-then-insert cannot race into duplicate rows.
             async with conn.transaction():
                 await conn.execute("SELECT pg_advisory_xact_lock(4915623)")
-                existing = await conn.fetchrow(
-                    "SELECT id, client_type, automation_settings FROM download_clients ORDER BY id LIMIT 1"
-                )
-                if existing:
-                    # Backfill the gluetun defaults onto the bundled client when VPN was
-                    # never configured, so the authoritative VPN check works without manual
-                    # setup. A client the user has already configured is never overridden.
-                    automation = existing["automation_settings"]
-                    if isinstance(automation, str):
-                        try:
-                            automation = json.loads(automation)
-                        except Exception:
-                            automation = {}
-                    automation = automation or {}
-                    if existing["client_type"] == "qbittorrent" and not automation:
-                        await conn.execute(
-                            "UPDATE download_clients SET automation_settings = $1::jsonb WHERE id = $2",
-                            gluetun_automation,
-                            existing["id"],
-                        )
-                        print("[INIT] Backfilled gluetun defaults onto the bundled qBittorrent")
+                if await conn.fetchval("SELECT EXISTS (SELECT 1 FROM download_clients)"):
                     return
                 await conn.execute(
                     """
                     INSERT INTO download_clients (
                         name, client_type, host, port, username, encrypted_password,
-                        use_ssl, is_enabled, is_default, test_status, automation_settings
+                        use_ssl, is_enabled, is_default, test_status
                     )
-                    VALUES ($1, 'qbittorrent', $2, $3, $4, $5, FALSE, TRUE, TRUE, 'untested', $6::jsonb)
+                    VALUES ($1, 'qbittorrent', $2, $3, $4, $5, FALSE, TRUE, TRUE, 'untested')
                     """,
                     "qBittorrent (bundled)",
                     settings.QBITTORRENT_HOST,
                     settings.QBITTORRENT_PORT,
                     settings.QBITTORRENT_USERNAME,
                     encrypt_value(settings.QBITTORRENT_PASSWORD),
-                    gluetun_automation,
                 )
                 print(
                     f"[INIT] Registered bundled qBittorrent at "
@@ -367,12 +331,13 @@ async def get_setup_status(
     # Check for download client
     has_download_client = await conn.fetchval("SELECT EXISTS(SELECT 1 FROM download_clients WHERE is_enabled = TRUE)")
 
-    # Check for TMDB key
-    tmdb_key_row = await conn.fetchrow("SELECT value FROM app_settings WHERE key = 'tmdb_api_key'")
-    has_tmdb_key = bool(tmdb_key_row and tmdb_key_row["value"])
+    # The TMDB key is set in app_settings or in the environment, the same two places the TMDB client reads.
+    from app.services.metadata.tmdb import tmdbApiKey
+
+    has_tmdb_key = bool(await tmdbApiKey(conn))
 
     # Check for root folders - requires at least one active folder per media type
-    mediaTypes = ["movies", "shows", "anime", "music"]
+    mediaTypes = media_types.SCOPES
     hasAllFolders = True
     for mediaType in mediaTypes:
         folderCount = await conn.fetchval(
@@ -506,6 +471,8 @@ async def setup_tmdb(
             status_code=status.HTTP_400_BAD_REQUEST, detail=f"Failed to validate TMDB API key: {str(e)}"
         )
 
+    from app.services.metadata.tmdb import TMDB_API_KEY_SETTING
+
     # Save encrypted API key
     encrypted_key = encrypt_value(config.api_key)
 
@@ -516,7 +483,7 @@ async def setup_tmdb(
         VALUES ($1, $2, $3, $4, $5, $6)
         ON CONFLICT (key) DO UPDATE SET value = $2, updated_at = NOW()
         """,
-        "tmdb_api_key",
+        TMDB_API_KEY_SETTING,
         encrypted_key,
         "string",
         True,
@@ -560,14 +527,21 @@ async def mark_setup_complete(
             "true",
             "boolean",
             False,
-            "internal",
+            INTERNAL_CATEGORY,
             "Indicates if initial setup wizard has been completed",
         ),
         ("allow_user_registration", "true", "boolean", False, "system", "Allow new users to register accounts"),
-        ("rss_sync_interval", "15", "integer", False, "system", "RSS feed sync interval in minutes"),
+        (
+            "rss_sync_interval",
+            _defaultMinutes("rss_sync_interval"),
+            "integer",
+            False,
+            "system",
+            "RSS feed sync interval in minutes",
+        ),
         (
             "auto_search_interval",
-            "60",
+            _defaultMinutes("auto_search_interval"),
             "integer",
             False,
             "system",
@@ -575,7 +549,7 @@ async def mark_setup_complete(
         ),
         (
             "upgrade_search_interval",
-            "360",
+            _defaultMinutes("upgrade_search_interval"),
             "integer",
             False,
             "system",

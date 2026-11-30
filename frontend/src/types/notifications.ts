@@ -9,6 +9,10 @@ export interface AppNotification {
 	data: Record<string, unknown> | null;
 	read: boolean;
 	created_at: string;
+	// The page a click opens, built by the backend.
+	url: string;
+	// How the notification shows as a toast, or null when it never does.
+	toast: { persistent: boolean; sound: boolean; media: boolean } | null;
 }
 
 export interface NotificationsResponse {

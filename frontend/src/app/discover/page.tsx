@@ -1,14 +1,18 @@
 "use client";
 
 import { Suspense, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import { useRouter, useSearchParams } from "next/navigation";
 import { api } from "@/lib/api";
 import Link from "next/link";
 import Image from "next/image";
 import MediaDetailModal from "@/components/MediaDetailModal";
 import PageHeader from "@/components/PageHeader";
+import PosterPlaceholder from "@/components/PosterPlaceholder";
+import PreviewGrid from "@/components/PreviewGrid";
 import DiscoverMusicPanel from "./DiscoverMusicPanel";
+import { DiscoverGenre, useDiscoverGenres } from "./genres";
+import { pageWidthClass, posterGridStyle } from "@/lib/pageLayout";
 
 interface Media {
 	id: number;
@@ -32,15 +36,6 @@ const TABS = [
 ] as const;
 
 type TabKey = (typeof TABS)[number]["key"];
-
-const GENRES = [
-	{ key: "action", label: "Action" },
-	{ key: "comedy", label: "Comedy" },
-	{ key: "drama", label: "Drama" },
-	{ key: "scifi", label: "Sci-Fi" },
-	{ key: "horror", label: "Horror" },
-	{ key: "romance", label: "Romance" },
-];
 
 function DiscoverPageContent() {
 	const router = useRouter();
@@ -159,46 +154,24 @@ function DiscoverPageContent() {
 		onShows,
 	);
 
-	// Declared individually rather than mapped, so the hook call order stays fixed.
-	const actionGenre = useDiscoverQuery(
-		["genre", "action"],
-		"/discover/genre?genre=action",
-		onDiscover,
-	);
-	const comedyGenre = useDiscoverQuery(
-		["genre", "comedy"],
-		"/discover/genre?genre=comedy",
-		onDiscover,
-	);
-	const dramaGenre = useDiscoverQuery(
-		["genre", "drama"],
-		"/discover/genre?genre=drama",
-		onDiscover,
-	);
-	const scifiGenre = useDiscoverQuery(
-		["genre", "scifi"],
-		"/discover/genre?genre=scifi",
-		onDiscover,
-	);
-	const horrorGenre = useDiscoverQuery(
-		["genre", "horror"],
-		"/discover/genre?genre=horror",
-		onDiscover,
-	);
-	const romanceGenre = useDiscoverQuery(
-		["genre", "romance"],
-		"/discover/genre?genre=romance",
-		onDiscover,
-	);
-
-	const genreQueries = [
-		{ ...GENRES[0], query: actionGenre },
-		{ ...GENRES[1], query: comedyGenre },
-		{ ...GENRES[2], query: dramaGenre },
-		{ ...GENRES[3], query: scifiGenre },
-		{ ...GENRES[4], query: horrorGenre },
-		{ ...GENRES[5], query: romanceGenre },
-	];
+	// The genres come from the backend, so their rows load through one useQueries call.
+	const { data: genres = [] } = useDiscoverGenres();
+	const genreResults = useQueries({
+		queries: genres.map((genre: DiscoverGenre) => ({
+			queryKey: ["discover", "genre", genre.key],
+			queryFn: async () => {
+				const response = await api.get(
+					`/discover/genre?genre=${encodeURIComponent(genre.key)}`,
+				);
+				return response.data;
+			},
+			enabled: onDiscover,
+		})),
+	});
+	const genreQueries = genres.map((genre, index) => ({
+		...genre,
+		query: genreResults[index],
+	}));
 
 	const getPosterUrl = (path: string | null, isAnime: boolean = false) => {
 		if (!path) return "/placeholder-poster.svg";
@@ -214,11 +187,19 @@ function DiscoverPageContent() {
 	};
 
 	const renderGenreCard = (genre: string, genreData: any, title: string) => {
-		const posters =
-			genreData?.results?.slice(0, 4).map((item: Media) => {
-				const isAnime = item.media_type === "anime";
-				return getPosterUrl(item.poster_path, isAnime);
-			}) || [];
+		const results: Media[] = genreData?.results?.slice(0, 4) || [];
+		// Four cells once results arrive. A cell with no poster shows the placeholder.
+		const posters: (string | null)[] =
+			results.length === 0
+				? []
+				: Array.from({ length: 4 }, (_, idx) => {
+						const item = results[idx];
+						if (!item?.poster_path) return null;
+						return getPosterUrl(
+							item.poster_path,
+							item.media_type === "anime",
+						);
+					});
 
 		return (
 			<Link
@@ -227,13 +208,17 @@ function DiscoverPageContent() {
 				className="relative rounded-lg overflow-hidden aspect-3/2 group hover:shadow-xl transition transform hover:scale-105"
 			>
 				<div className="absolute inset-0 grid grid-cols-2 grid-rows-2 gap-1">
-					{posters.map((poster: string, idx: number) => (
-						<div
-							key={idx}
-							className="bg-cover bg-center"
-							style={{ backgroundImage: `url(${poster})` }}
-						/>
-					))}
+					{posters.map((poster, idx) =>
+						poster ? (
+							<div
+								key={idx}
+								className="bg-cover bg-center"
+								style={{ backgroundImage: `url(${poster})` }}
+							/>
+						) : (
+							<PosterPlaceholder key={idx} />
+						),
+					)}
 					{posters.length === 0 && (
 						<div className="col-span-2 row-span-2 bg-linear-to-br from-gray-700 to-gray-900" />
 					)}
@@ -256,8 +241,9 @@ function DiscoverPageContent() {
 			{loading ? (
 				<div className="text-center py-12">Loading...</div>
 			) : items && items.length > 0 ? (
-				<div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
-					{items.slice(0, 12).map((item) => {
+				<PreviewGrid
+					items={items}
+					renderItem={(item) => {
 						const isAnime = item.media_type === "anime";
 						return (
 							<div
@@ -269,16 +255,20 @@ function DiscoverPageContent() {
 								className="bg-card text-card-foreground rounded-lg shadow overflow-hidden hover:shadow-lg transition cursor-pointer"
 							>
 								<div className="relative aspect-2/3">
-									<Image
-										src={getPosterUrl(
-											item.poster_path,
-											isAnime,
-										)}
-										alt={getTitle(item)}
-										fill
-										sizes="(max-width: 640px) 50vw, (max-width: 1024px) 33vw, 20vw"
-										className="object-cover"
-									/>
+									{item.poster_path ? (
+										<Image
+											src={getPosterUrl(
+												item.poster_path,
+												isAnime,
+											)}
+											alt={getTitle(item)}
+											fill
+											sizes="(max-width: 640px) 50vw, (max-width: 1024px) 33vw, 20vw"
+											className="object-cover"
+										/>
+									) : (
+										<PosterPlaceholder className="absolute inset-0" />
+									)}
 								</div>
 								<div className="p-3">
 									<h3
@@ -307,8 +297,8 @@ function DiscoverPageContent() {
 								</div>
 							</div>
 						);
-					})}
-				</div>
+					}}
+				/>
 			) : (
 				<div className="text-center py-12 text-muted-foreground">
 					No content available
@@ -320,6 +310,7 @@ function DiscoverPageContent() {
 	return (
 		<div className="min-h-screen">
 			<PageHeader
+				width="wide"
 				title="Discover"
 				description="Explore trending and popular content across all categories"
 				gradientFrom="cyan-600/10"
@@ -327,7 +318,7 @@ function DiscoverPageContent() {
 				gradientTo="indigo-600/10"
 			/>
 
-			<div className="container mx-auto px-6 pt-6">
+			<div className={`${pageWidthClass("wide")} pt-6`}>
 				<div className="flex gap-1 border-b border-border">
 					{TABS.map((tab) => {
 						const active = activeTab === tab.key;
@@ -348,14 +339,14 @@ function DiscoverPageContent() {
 				</div>
 			</div>
 
-			<div className="container mx-auto px-6 py-8">
+			<div className={`${pageWidthClass("wide")} py-8`}>
 				{activeTab === "discover" && (
 					<>
 						<div className="mb-12">
 							<h2 className="text-2xl font-bold mb-4">
 								Browse by Category
 							</h2>
-							<div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-4">
+							<div className="grid gap-4" style={posterGridStyle}>
 								{genreQueries.map((genre) =>
 									renderGenreCard(
 										genre.key,

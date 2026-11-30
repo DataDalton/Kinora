@@ -1,7 +1,6 @@
 from typing import Dict, Set, Callable, Any, Optional
-import asyncio
 import json
-from datetime import datetime
+from app.core.clock import utcNowIso, utcNowNaive
 
 
 class WebTransportManager:
@@ -22,7 +21,7 @@ class WebTransportManager:
         self.active_sessions[session_id] = {
             "user_id": user_id,
             "session": session,
-            "connected_at": datetime.utcnow(),
+            "connected_at": utcNowNaive(),
         }
 
         if user_id not in self.user_sessions:
@@ -93,7 +92,7 @@ class WebTransportManager:
                 "torrent_hash": torrent_hash,
                 "progress": progress,
                 "download_speed": speed,
-                "timestamp": datetime.utcnow().isoformat(),
+                "timestamp": utcNowIso(),
             },
         )
 
@@ -108,7 +107,7 @@ class WebTransportManager:
                 "media_type": media_type,
                 "media_id": media_id,
                 "title": title,
-                "timestamp": datetime.utcnow().isoformat(),
+                "timestamp": utcNowIso(),
             },
         )
 
@@ -122,7 +121,7 @@ class WebTransportManager:
                 "type": "search_complete",
                 "query": query,
                 "results_count": results_count,
-                "timestamp": datetime.utcnow().isoformat(),
+                "timestamp": utcNowIso(),
             },
         )
 
@@ -143,7 +142,7 @@ class WebTransportManager:
                 "torrent_hash": torrent_hash,
                 "step": step,
                 "report": report,
-                "timestamp": datetime.utcnow().isoformat(),
+                "timestamp": utcNowIso(),
             },
         )
 
@@ -162,7 +161,7 @@ class WebTransportManager:
                 "type": "vpn_alert",
                 "severity": severity,
                 "message": message,
-                "timestamp": datetime.utcnow().isoformat(),
+                "timestamp": utcNowIso(),
             },
         )
 
@@ -175,7 +174,7 @@ class WebTransportManager:
             {
                 "type": "notification",
                 "notification": notification,
-                "timestamp": datetime.utcnow().isoformat(),
+                "timestamp": utcNowIso(),
             },
         )
 
@@ -190,7 +189,7 @@ class WebTransportManager:
                 "media_id": media_id,
                 "media_type": media_type,
                 "title": title,
-                "timestamp": datetime.utcnow().isoformat(),
+                "timestamp": utcNowIso(),
             },
         )
 
@@ -203,7 +202,7 @@ class WebTransportManager:
             {
                 "type": "rss_update",
                 "new_releases": new_releases_count,
-                "timestamp": datetime.utcnow().isoformat(),
+                "timestamp": utcNowIso(),
             },
         )
 
@@ -230,7 +229,7 @@ class WebTransportManager:
                 "speed": speed,
                 "frame": frame,
                 "bitrate": bitrate,
-                "timestamp": datetime.utcnow().isoformat(),
+                "timestamp": utcNowIso(),
             },
         )
 
@@ -253,7 +252,7 @@ class WebTransportManager:
                 "media_title": media_title,
                 "success": success,
                 "error_message": error_message,
-                "timestamp": datetime.utcnow().isoformat(),
+                "timestamp": utcNowIso(),
             },
         )
 

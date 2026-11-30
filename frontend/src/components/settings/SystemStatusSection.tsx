@@ -28,7 +28,8 @@ import {
 	Download,
 	Globe,
 } from "lucide-react";
-import { formatDistanceToNow } from "date-fns";
+import { formatMilliseconds, relativeTime } from "@/lib/format";
+import { cardGridStyle, pageWidthClass } from "@/lib/pageLayout";
 
 // Status color utilities for service status
 function getServiceStatusColor(status: ServiceStatusLevel): string {
@@ -144,27 +145,6 @@ function getApiStatusBg(status: ApiStatusLevel): string {
 	}
 }
 
-// Format duration in milliseconds to human-readable string
-function formatDuration(ms: number | null): string {
-	if (ms === null) return "-";
-	if (ms < 1000) return `${ms}ms`;
-	const seconds = Math.floor(ms / 1000);
-	if (seconds < 60) return `${seconds}s`;
-	const minutes = Math.floor(seconds / 60);
-	const remainingSeconds = seconds % 60;
-	return `${minutes}m ${remainingSeconds}s`;
-}
-
-// Format relative time from ISO string
-function formatRelativeTime(isoString: string | null): string {
-	if (!isoString) return "Never";
-	try {
-		return formatDistanceToNow(new Date(isoString), { addSuffix: true });
-	} catch {
-		return "Unknown";
-	}
-}
-
 // Service status icon component
 function ServiceStatusIcon({ status }: { status: ServiceStatusLevel }) {
 	switch (status) {
@@ -213,8 +193,8 @@ function CoreServiceCard({
 		<div
 			className={`bg-card border rounded-lg p-4 ${getServiceStatusBg(service.status)}`}
 		>
-			<div className="flex items-center justify-between mb-3">
-				<div className="flex items-center gap-3">
+			<div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+				<div className="flex items-center gap-3 min-w-0">
 					<div className="p-2 bg-primary/10 rounded-lg">{icon}</div>
 					<div>
 						<h3 className="font-semibold">{title}</h3>
@@ -252,8 +232,8 @@ function DownloadClientCard({ client }: { client: DownloadClientStatus }) {
 		<div
 			className={`bg-card border rounded-lg p-4 ${getDownloadClientStatusBg(client.status)}`}
 		>
-			<div className="flex items-center justify-between">
-				<div className="flex items-center gap-3">
+			<div className="flex flex-wrap items-center justify-between gap-2">
+				<div className="flex items-center gap-3 min-w-0">
 					<div className="p-2 bg-primary/10 rounded-lg">
 						<Download className="w-5 h-5 text-primary" />
 					</div>
@@ -299,8 +279,8 @@ function ExternalApiCard({
 		<div
 			className={`bg-card border rounded-lg p-4 ${getApiStatusBg(api.status)}`}
 		>
-			<div className="flex items-center justify-between">
-				<div className="flex items-center gap-3">
+			<div className="flex flex-wrap items-center justify-between gap-2">
+				<div className="flex items-center gap-3 min-w-0">
 					<div className="p-2 bg-primary/10 rounded-lg">
 						<Globe className="w-5 h-5 text-primary" />
 					</div>
@@ -327,7 +307,7 @@ function ExternalApiCard({
 			</div>
 			{api.lastChecked && (
 				<div className="text-xs text-muted-foreground mt-2">
-					Last checked: {formatRelativeTime(api.lastChecked)}
+					Last checked: {relativeTime(api.lastChecked, "Never")}
 				</div>
 			)}
 			{api.message && (
@@ -350,7 +330,7 @@ function CeleryTasksTable({ tasks }: { tasks: CeleryTaskStatus[] }) {
 	}
 
 	return (
-		<div className="bg-card border border-border rounded-lg overflow-hidden">
+		<div className="bg-card border border-border rounded-lg overflow-x-auto">
 			<table className="w-full">
 				<thead className="bg-muted">
 					<tr>
@@ -392,13 +372,13 @@ function CeleryTasksTable({ tasks }: { tasks: CeleryTaskStatus[] }) {
 								{task.schedule}
 							</td>
 							<td className="px-4 py-3 whitespace-nowrap text-sm text-muted-foreground">
-								{formatRelativeTime(task.lastRunTime)}
+								{relativeTime(task.lastRunTime, "Never")}
 							</td>
 							<td className="px-4 py-3 whitespace-nowrap text-sm text-muted-foreground">
-								{formatDuration(task.lastDurationMs)}
+								{formatMilliseconds(task.lastDurationMs)}
 							</td>
 							<td className="px-4 py-3 whitespace-nowrap text-sm text-muted-foreground">
-								{formatRelativeTime(task.nextRunTime)}
+								{relativeTime(task.nextRunTime, "Never")}
 							</td>
 							<td className="px-4 py-3 whitespace-nowrap">
 								<span
@@ -433,7 +413,7 @@ function CeleryTasksTable({ tasks }: { tasks: CeleryTaskStatus[] }) {
 function LoadingSkeleton() {
 	return (
 		<div className="space-y-8 animate-pulse">
-			<div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+			<div className="grid gap-4" style={cardGridStyle}>
 				{[1, 2, 3].map((i) => (
 					<div
 						key={i}
@@ -441,7 +421,7 @@ function LoadingSkeleton() {
 					/>
 				))}
 			</div>
-			<div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+			<div className="grid gap-4" style={cardGridStyle}>
 				{[1, 2, 3].map((i) => (
 					<div
 						key={i}
@@ -492,6 +472,7 @@ export default function SystemStatusSection() {
 	return (
 		<div>
 			<PageHeader
+				width="wide"
 				title="System Status"
 				description="Monitor core services, background tasks, and external integrations"
 				gradientFrom="violet-600/10"
@@ -499,8 +480,8 @@ export default function SystemStatusSection() {
 				gradientTo="indigo-600/10"
 			/>
 
-			<div className="p-8">
-				<div className="max-w-7xl mx-auto">
+			<div className={`${pageWidthClass("wide")} py-8`}>
+				<div>
 					{/* Controls */}
 					<div className="flex items-center justify-between mb-6">
 						<div className="flex items-center gap-4">
@@ -570,7 +551,10 @@ export default function SystemStatusSection() {
 									<Server className="w-5 h-5" />
 									Core Services
 								</h2>
-								<div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+								<div
+									className="grid gap-4"
+									style={cardGridStyle}
+								>
 									<CoreServiceCard
 										service={systemStatus.database}
 										icon={
@@ -612,7 +596,10 @@ export default function SystemStatusSection() {
 										<Activity className="w-5 h-5" />
 										Queue Status
 									</h2>
-									<div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+									<div
+										className="grid gap-4"
+										style={cardGridStyle}
+									>
 										{systemStatus.queues.map((queue) => (
 											<div
 												key={queue.name}
@@ -649,7 +636,10 @@ export default function SystemStatusSection() {
 										No download clients configured
 									</div>
 								) : (
-									<div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+									<div
+										className="grid gap-4"
+										style={cardGridStyle}
+									>
 										{systemStatus.downloadClients.map(
 											(client) => (
 												<DownloadClientCard
@@ -674,7 +664,10 @@ export default function SystemStatusSection() {
 										No external APIs configured
 									</div>
 								) : (
-									<div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+									<div
+										className="grid gap-4"
+										style={cardGridStyle}
+									>
 										{Object.entries(
 											systemStatus.externalApis,
 										).map(([key, api]) => (

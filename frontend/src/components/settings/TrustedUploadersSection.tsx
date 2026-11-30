@@ -16,6 +16,10 @@ import { api } from "@/lib/api";
 import PageHeader from "@/components/PageHeader";
 import ConfirmModal from "@/components/ConfirmModal";
 import { useToast } from "@/components/toast/ToastProvider";
+import { useTrustTemplates } from "@/lib/trustTemplates";
+
+// The Kinora list category is the one edited on this page.
+const LIST_CATEGORY = "kinora_list";
 
 interface TrustedUploader {
 	id: number;
@@ -40,19 +44,6 @@ const EMPTY_DRAFT: EntryDraft = {
 	enabled: true,
 };
 
-// Categories trusted without a list entry. They come from the sites themselves, so they
-// cannot be edited here.
-const FIXED_CATEGORIES = [
-	{
-		name: "ext.to verified",
-		description: "Accounts with ext.to's Trusted Uploader badge",
-	},
-	{
-		name: "Nyaa trusted",
-		description: "Uploads Nyaa's staff mark trusted (green rows)",
-	},
-];
-
 // The Kinora trusted list. Each entry holds the name ext.to shows for a verified account
 // and the name 1337x shows, since one uploader can use a different name on each site.
 export default function TrustedUploadersSection() {
@@ -62,6 +53,13 @@ export default function TrustedUploadersSection() {
 	const [draft, setDraft] = useState<EntryDraft>(EMPTY_DRAFT);
 	const [pendingDelete, setPendingDelete] = useState<TrustedUploader | null>(
 		null,
+	);
+
+	const trust = useTrustTemplates();
+	// Categories trusted without a list entry. They come from the sites and from the
+	// indexer tiers, so they cannot be edited here.
+	const fixedCategories = (trust?.uploader_categories || []).filter(
+		(category) => category.trusted && category.key !== LIST_CATEGORY,
 	);
 
 	const { data: entries } = useQuery({
@@ -228,7 +226,7 @@ export default function TrustedUploadersSection() {
 							Always Trusted
 						</h2>
 						<div className="space-y-4">
-							{FIXED_CATEGORIES.map((category) => (
+							{fixedCategories.map((category) => (
 								<div
 									key={category.name}
 									className="bg-card text-card-foreground border-border border rounded-lg p-4 shadow-sm flex items-center justify-between"

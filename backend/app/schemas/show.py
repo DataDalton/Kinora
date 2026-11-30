@@ -1,6 +1,6 @@
 from datetime import datetime
 from typing import Optional, List, Dict, Any
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ConfigDict
 
 
 class EpisodeBase(BaseModel):
@@ -25,8 +25,7 @@ class Episode(EpisodeBase):
     quality_detected: Optional[str] = None
     tmdb_id: Optional[int] = None
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class SeasonBase(BaseModel):
@@ -49,8 +48,7 @@ class Season(SeasonBase):
     tmdb_id: Optional[int] = None
     episodes: Optional[List[Episode]] = []
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class ShowBase(BaseModel):
@@ -109,5 +107,4 @@ class Show(ShowBase):
     updated_at: datetime
     seasons: Optional[List[Season]] = []
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)

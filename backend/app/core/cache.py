@@ -38,7 +38,7 @@ async def closeCacheClient():
     global cacheClient
 
     if cacheClient:
-        await cacheClient.close()
+        await cacheClient.aclose()
         cacheClient = None
 
 

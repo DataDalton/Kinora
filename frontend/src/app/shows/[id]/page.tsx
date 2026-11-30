@@ -12,6 +12,7 @@ import InteractiveSearchModal from "@/components/InteractiveSearchModal";
 import ManualImportModal from "@/components/ManualImportModal";
 import MonitoringOptionsDropdown from "@/components/MonitoringOptionsDropdown";
 import DownloadHistoryPanel from "@/components/DownloadHistoryPanel";
+import MeshHintsPanel from "@/components/MeshHintsPanel";
 import TagsEditor from "@/components/TagsEditor";
 import CastCrewSection from "@/components/CastCrewSection";
 import SeasonEpisodeList from "@/components/SeasonEpisodeList";
@@ -33,6 +34,7 @@ import {
 	Building2,
 } from "lucide-react";
 import Link from "next/link";
+import { MediaStatusBadge, StatusBadge } from "@/components/StatusBadge";
 
 interface Show {
 	id: number;
@@ -106,6 +108,8 @@ export default function ShowDetailPage() {
 
 	const [showDeleteModal, setShowDeleteModal] = useState(false);
 	const [showInteractiveSearch, setShowInteractiveSearch] = useState(false);
+	// The release title a better-release hint opened the interactive search with.
+	const [hintQuery, setHintQuery] = useState<string | null>(null);
 	const [showManualImport, setShowManualImport] = useState(false);
 	const { canManage: canManageMedia } = usePermissions();
 
@@ -215,35 +219,6 @@ export default function ShowDetailPage() {
 			return `${runtime[0]} min/ep`;
 		}
 		return "Unknown";
-	};
-
-	const getStatusBadge = (status: string, inProduction: boolean) => {
-		if (inProduction) {
-			return (
-				<span className="px-3 py-1 text-sm rounded bg-green-500/20 text-green-400 border border-green-500/50 font-medium">
-					Continuing
-				</span>
-			);
-		}
-		if (status === "downloading") {
-			return (
-				<span className="px-3 py-1 text-sm rounded bg-blue-500/20 text-blue-400 border border-blue-500/50 font-medium">
-					Downloading
-				</span>
-			);
-		}
-		if (status === "wanted") {
-			return (
-				<span className="px-3 py-1 text-sm rounded bg-yellow-500/20 text-yellow-400 border border-yellow-500/50 font-medium">
-					Wanted
-				</span>
-			);
-		}
-		return (
-			<span className="px-3 py-1 text-sm rounded bg-gray-500/20 text-gray-400 border border-gray-500/50 font-medium">
-				Ended
-			</span>
-		);
 	};
 
 	const parseGenres = (genres: Show["genres"]): string[] => {
@@ -500,9 +475,17 @@ export default function ShowDetailPage() {
 											<span className="text-sm text-muted-foreground">
 												Status
 											</span>
-											{getStatusBadge(
-												show.status,
-												show.in_production,
+											{show.in_production ? (
+												<StatusBadge
+													label="Continuing"
+													tone="green"
+													size="large"
+												/>
+											) : (
+												<MediaStatusBadge
+													status={show.status}
+													size="large"
+												/>
 											)}
 										</div>
 										<div className="flex justify-between items-center">
@@ -717,6 +700,16 @@ export default function ShowDetailPage() {
 							{/* Tags */}
 							<TagsEditor mediaType="show" mediaId={show.id} />
 
+							{/* Better releases mesh members have */}
+							<MeshHintsPanel
+								mediaType="show"
+								mediaId={show.id}
+								onSearch={(query) => {
+									setHintQuery(query);
+									setShowInteractiveSearch(true);
+								}}
+							/>
+
 							{/* Download History */}
 							<DownloadHistoryPanel
 								mediaType="show"
@@ -737,13 +730,17 @@ export default function ShowDetailPage() {
 			/>
 
 			<InteractiveSearchModal
+				key={hintQuery ?? "item"}
 				isOpen={showInteractiveSearch}
-				onClose={() => setShowInteractiveSearch(false)}
+				onClose={() => {
+					setShowInteractiveSearch(false);
+					setHintQuery(null);
+				}}
 				mediaType="show"
 				mediaId={show.id}
 				mediaTitle={show.title}
 				mediaPoster={show.poster_path}
-				searchQuery={show.title}
+				searchQuery={hintQuery ?? show.title}
 			/>
 
 			<ManualImportModal

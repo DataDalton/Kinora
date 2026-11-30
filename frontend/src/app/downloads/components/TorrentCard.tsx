@@ -38,7 +38,7 @@ import {
 	formatEta,
 	formatRatio,
 	describeShareLimit,
-} from "./format";
+} from "@/lib/format";
 import PieceMap from "./PieceMap";
 
 // A control action the page runs and tracks. reached describes the torrent state that
@@ -62,7 +62,8 @@ interface TorrentCardProps {
 	onEditSpeedLimits: () => void;
 }
 
-const STATE_COLORS: Record<string, string> = {
+// Badge colors for each torrent state, shared with the Activity page.
+export const TORRENT_STATE_COLORS: Record<string, string> = {
 	downloading: "bg-blue-500/15 text-blue-500",
 	seeding: "bg-green-500/15 text-green-500",
 	paused: "bg-gray-500/15 text-gray-400",
@@ -335,95 +336,116 @@ export default function TorrentCard({
 		onClick: () => onAction(action),
 	});
 
+	// Clicking anywhere on the name, progress or metrics opens the details. A click that
+	// ends a text selection, such as copying the torrent name, leaves them as they are.
+	const toggleFromSummary = () => {
+		if (window.getSelection()?.toString()) return;
+		setExpanded((e) => !e);
+	};
+
 	return (
 		<div className="bg-card text-card-foreground rounded-lg shadow p-4">
-			<div className="flex justify-between items-start gap-3 mb-2">
-				<div className="flex-1 min-w-0">
-					<div className="flex items-center gap-2 flex-wrap">
-						<h3 className="font-semibold text-sm truncate max-w-full">
-							{torrent.name}
-						</h3>
-						<span
-							className={`px-2 py-0.5 text-xs rounded ${STATE_COLORS[torrent.state] || "bg-muted"}`}
-						>
-							{torrent.state}
-						</span>
-						{torrent.media_type && (
-							<span className="px-2 py-0.5 text-xs rounded bg-muted capitalize">
-								{torrent.media_type}
+			<div className="cursor-pointer" onClick={toggleFromSummary}>
+				<div className="flex justify-between items-start gap-3 mb-2">
+					<div className="flex-1 min-w-0">
+						<div className="flex items-center gap-2 flex-wrap">
+							<h3 className="font-semibold text-sm truncate max-w-full">
+								{torrent.name}
+							</h3>
+							<span
+								className={`px-2 py-0.5 text-xs rounded ${TORRENT_STATE_COLORS[torrent.state] || "bg-muted"}`}
+							>
+								{torrent.state}
 							</span>
-						)}
-						{torrent.force_start && (
-							<span className="px-2 py-0.5 text-xs rounded bg-amber-500/15 text-amber-500">
-								force
-							</span>
-						)}
-						{torrent.super_seeding && (
-							<span className="px-2 py-0.5 text-xs rounded bg-fuchsia-500/15 text-fuchsia-500">
-								super-seed
-							</span>
-						)}
+							{torrent.media_type && (
+								<span className="px-2 py-0.5 text-xs rounded bg-muted capitalize">
+									{torrent.media_type}
+								</span>
+							)}
+							{torrent.force_start && (
+								<span className="px-2 py-0.5 text-xs rounded bg-amber-500/15 text-amber-500">
+									force
+								</span>
+							)}
+							{torrent.super_seeding && (
+								<span className="px-2 py-0.5 text-xs rounded bg-fuchsia-500/15 text-fuchsia-500">
+									super-seed
+								</span>
+							)}
+						</div>
+						<div className="flex gap-3 text-xs text-muted-foreground mt-1 flex-wrap">
+							{torrent.indexer && (
+								<span className="px-2 py-0.5 bg-muted rounded">
+									{torrent.indexer}
+								</span>
+							)}
+							{torrent.quality && <span>{torrent.quality}</span>}
+							<span>{formatBytes(torrent.size)}</span>
+							{torrent.category && (
+								<span>· {torrent.category}</span>
+							)}
+						</div>
 					</div>
-					<div className="flex gap-3 text-xs text-muted-foreground mt-1 flex-wrap">
-						{torrent.indexer && (
-							<span className="px-2 py-0.5 bg-muted rounded">
-								{torrent.indexer}
-							</span>
+					<button
+						onClick={(event) => {
+							// The summary around this button toggles on click too.
+							event.stopPropagation();
+							setExpanded((e) => !e);
+						}}
+						className="p-1 rounded hover:bg-accent cursor-pointer flex-shrink-0"
+						aria-label={expanded ? "Collapse" : "Expand"}
+					>
+						{expanded ? (
+							<ChevronUp className="w-5 h-5" />
+						) : (
+							<ChevronDown className="w-5 h-5" />
 						)}
-						{torrent.quality && <span>{torrent.quality}</span>}
-						<span>{formatBytes(torrent.size)}</span>
-						{torrent.category && <span>· {torrent.category}</span>}
+					</button>
+				</div>
+
+				{/* Progress */}
+				<div className="flex items-center gap-3 mb-2">
+					<div className="flex-1 bg-secondary rounded-full h-2 overflow-hidden">
+						<div
+							className={`h-2 rounded-full transition-all ${isSeeding ? "bg-green-500" : "bg-primary"}`}
+							style={{ width: `${progressPct}%` }}
+						/>
 					</div>
-				</div>
-				<button
-					onClick={() => setExpanded((e) => !e)}
-					className="p-1 rounded hover:bg-accent cursor-pointer flex-shrink-0"
-					aria-label={expanded ? "Collapse" : "Expand"}
-				>
-					{expanded ? (
-						<ChevronUp className="w-5 h-5" />
-					) : (
-						<ChevronDown className="w-5 h-5" />
-					)}
-				</button>
-			</div>
-
-			{/* Progress */}
-			<div className="flex items-center gap-3 mb-2">
-				<div className="flex-1 bg-secondary rounded-full h-2 overflow-hidden">
-					<div
-						className={`h-2 rounded-full transition-all ${isSeeding ? "bg-green-500" : "bg-primary"}`}
-						style={{ width: `${progressPct}%` }}
-					/>
-				</div>
-				<span className="text-sm font-medium min-w-[3.5rem] text-right">
-					{progressPct.toFixed(1)}%
-				</span>
-			</div>
-
-			{/* Metrics */}
-			<div className="flex gap-4 text-xs text-muted-foreground flex-wrap">
-				<span className="text-blue-500">
-					↓ {formatSpeed(torrent.download_speed)}
-				</span>
-				<span className="text-emerald-500">
-					↑ {formatSpeed(torrent.upload_speed)}
-				</span>
-				<span className="flex items-center gap-1">
-					<Gauge className="w-3 h-3" /> {formatRatio(torrent.ratio)}
-					<span className="opacity-60">
-						/ {describeShareLimit(torrent.ratio_limit, "ratio")}
+					<span className="text-sm font-medium min-w-[3.5rem] text-right">
+						{progressPct.toFixed(1)}%
 					</span>
-				</span>
-				<span className="flex items-center gap-1">
-					<Timer className="w-3 h-3" /> {formatEta(torrent.eta)}
-				</span>
-				<span className="flex items-center gap-1">
-					<Users className="w-3 h-3" /> {torrent.num_complete}/
-					{torrent.num_incomplete} swarm
-				</span>
-				<span>avail {torrent.availability.toFixed(2)}</span>
-				<span>▲ {formatBytes(torrent.uploaded)}</span>
+				</div>
+
+				{/* Metrics */}
+				<div className="flex gap-4 text-xs text-muted-foreground flex-wrap">
+					<span className="text-blue-500">
+						↓ {formatSpeed(torrent.download_speed)}
+					</span>
+					<span className="text-emerald-500">
+						↑ {formatSpeed(torrent.upload_speed)}
+					</span>
+					<span className="flex items-center gap-1">
+						<Gauge className="w-3 h-3" />{" "}
+						{formatRatio(torrent.ratio)}
+						<span className="opacity-60">
+							/{" "}
+							{describeShareLimit(
+								torrent.ratio_limit,
+								"ratio",
+								torrent.global_ratio_limit,
+							)}
+						</span>
+					</span>
+					<span className="flex items-center gap-1">
+						<Timer className="w-3 h-3" /> {formatEta(torrent.eta)}
+					</span>
+					<span className="flex items-center gap-1">
+						<Users className="w-3 h-3" /> {torrent.num_complete}/
+						{torrent.num_incomplete} swarm
+					</span>
+					<span>avail {torrent.availability.toFixed(2)}</span>
+					<span>▲ {formatBytes(torrent.uploaded)}</span>
+				</div>
 			</div>
 
 			{torrent.validation_step && <ValidationPanel torrent={torrent} />}

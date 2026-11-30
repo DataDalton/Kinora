@@ -5,7 +5,9 @@ import { api } from "@/lib/api";
 import Link from "next/link";
 import Image from "next/image";
 import PageHeader from "@/components/PageHeader";
+import { mediaItemPath, mediaTypeIcon, useMediaTypes } from "@/lib/mediaTypes";
 import { Film, Tv, Sparkles, Music2 } from "lucide-react";
+import { pageWidthClass, posterGridStyle } from "@/lib/pageLayout";
 
 interface RecentItem {
 	id: number;
@@ -49,6 +51,7 @@ export default function HomePage() {
 		},
 	});
 
+	const { data: mediaCatalog } = useMediaTypes();
 	const { data: recentItems } = useQuery({
 		queryKey: ["recent-all"],
 		queryFn: async () => {
@@ -114,38 +117,17 @@ export default function HomePage() {
 	};
 
 	const getMediaIcon = (mediaType: string) => {
-		switch (mediaType) {
-			case "movie":
-				return <Film className="w-3 h-3" />;
-			case "show":
-				return <Tv className="w-3 h-3" />;
-			case "anime":
-				return <Sparkles className="w-3 h-3" />;
-			case "album":
-				return <Music2 className="w-3 h-3" />;
-			default:
-				return null;
-		}
+		const Icon = mediaTypeIcon(mediaType);
+		return <Icon className="w-3 h-3" />;
 	};
 
-	const getMediaLink = (item: RecentItem) => {
-		switch (item.mediaType) {
-			case "movie":
-				return `/movies/${item.id}`;
-			case "show":
-				return `/shows/${item.id}`;
-			case "anime":
-				return `/anime/${item.id}`;
-			case "album":
-				return `/music/albums/${item.id}`;
-			default:
-				return "#";
-		}
-	};
+	const getMediaLink = (item: RecentItem) =>
+		mediaItemPath(mediaCatalog, item.mediaType, item.id) ?? "#";
 
 	return (
 		<div className="min-h-screen">
 			<PageHeader
+				width="wide"
 				title="Dashboard"
 				description="Overview of your media library"
 				gradientFrom="indigo-600/10"
@@ -154,7 +136,7 @@ export default function HomePage() {
 			/>
 
 			{/* Content Section */}
-			<div className="container mx-auto px-6 py-8">
+			<div className={`${pageWidthClass("wide")} py-8`}>
 				<div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
 					<Link
 						href="/movies"
@@ -230,7 +212,7 @@ export default function HomePage() {
 						<h2 className="text-2xl font-bold mb-4">
 							Recently Added
 						</h2>
-						<div className="grid grid-cols-2 md:grid-cols-6 gap-4">
+						<div className="grid gap-4" style={posterGridStyle}>
 							{recentItems.map((item) => (
 								<Link
 									key={`${item.mediaType}-${item.id}`}

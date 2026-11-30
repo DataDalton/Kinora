@@ -5,11 +5,10 @@ Runs the smart seeding and reliability rules engine on a fixed interval.
 """
 
 import time
-from datetime import datetime
 
 from app.tasks.celery_app import celery_app, runAsync
+from app.tasks.jobs import recordTaskRun
 from app.services.seeding_rules import run_seeding_rules
-from app.core.cache import cacheSet
 
 
 @celery_app.task(name="app.tasks.seeding_monitor.evaluate_seeding_rules")
@@ -32,13 +31,4 @@ async def _run():
         print(f"Seeding rules error: {e}")
         return {"status": "error", "message": str(e)}
     finally:
-        elapsedMs = int((time.time() - startTime) * 1000)
-        await cacheSet(
-            f"task:last_run:{taskName}",
-            {
-                "timestamp": datetime.utcnow().isoformat() + "Z",
-                "status": status,
-                "durationMs": elapsedMs,
-            },
-            expire=86400,
-        )
+        await recordTaskRun(taskName, status, startTime)

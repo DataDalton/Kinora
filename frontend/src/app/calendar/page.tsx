@@ -12,12 +12,12 @@ import {
 	endOfMonth,
 	endOfWeek,
 	format,
-	formatDistanceToNow,
 	isSameMonth,
 	parseISO,
 	startOfMonth,
 	startOfWeek,
 } from "date-fns";
+import { relativeTime } from "@/lib/format";
 import {
 	CalendarDays,
 	ChevronLeft,
@@ -27,10 +27,6 @@ import {
 	Download,
 	AlertTriangle,
 	EyeOff,
-	Film,
-	Tv,
-	Sparkles,
-	Music2,
 	List,
 	LayoutGrid,
 	Bookmark,
@@ -41,6 +37,8 @@ import { api } from "@/lib/api";
 import PageHeader from "@/components/PageHeader";
 import { usePermissions } from "@/contexts/PermissionContext";
 import { createLocalStorageStore } from "@/lib/localStorageStore";
+import { mediaTypeIcon, useMediaTypes } from "@/lib/mediaTypes";
+import { pageWidthClass } from "@/lib/pageLayout";
 
 type MediaType = "movie" | "show" | "anime" | "album";
 type EntryStatus =
@@ -56,6 +54,8 @@ interface CalendarEntry {
 	key: string;
 	mediaType: MediaType;
 	mediaId: number;
+	// The item's detail page, from the backend.
+	itemUrl: string;
 	episodeId: number | null;
 	artistId?: number | null;
 	title: string;
@@ -93,18 +93,6 @@ const MONTH_CELL_LIMIT = 3;
 
 // Screens at or below this width open in the agenda view unless a view was chosen.
 const PHONE_MEDIA_QUERY = "(max-width: 767px)";
-
-const MEDIA_TYPES: {
-	type: MediaType;
-	label: string;
-	permission: string;
-	icon: typeof Film;
-}[] = [
-	{ type: "movie", label: "Movies", permission: "movies", icon: Film },
-	{ type: "show", label: "Shows", permission: "shows", icon: Tv },
-	{ type: "anime", label: "Anime", permission: "anime", icon: Sparkles },
-	{ type: "album", label: "Music", permission: "music", icon: Music2 },
-];
 
 const STATUS_STYLES: Record<
 	EntryStatus,
@@ -171,19 +159,6 @@ function subscribePhoneQuery(onChange: () => void) {
 	return () => query.removeEventListener("change", onChange);
 }
 
-function entryHref(entry: CalendarEntry): string {
-	switch (entry.mediaType) {
-		case "movie":
-			return `/movies/${entry.mediaId}`;
-		case "show":
-			return `/shows/${entry.mediaId}`;
-		case "anime":
-			return `/anime/${entry.mediaId}`;
-		case "album":
-			return `/music/album/${entry.mediaId}`;
-	}
-}
-
 function imageSrc(entry: CalendarEntry): string {
 	if (!entry.imageUrl) return "/placeholder-poster.svg";
 	if (entry.imageUrl.startsWith("http")) return entry.imageUrl;
@@ -222,7 +197,7 @@ function MediaIcon({
 	type: MediaType;
 	className: string;
 }) {
-	const Icon = MEDIA_TYPES.find((m) => m.type === type)?.icon ?? Film;
+	const Icon = mediaTypeIcon(type);
 	return <Icon className={className} />;
 }
 
@@ -238,7 +213,7 @@ function NextSearch({ entry }: { entry: CalendarEntry }) {
 			title={format(when, "PPpp")}
 		>
 			<Icon className="w-3 h-3" />
-			{label} {formatDistanceToNow(when, { addSuffix: true })}
+			{label} {relativeTime(entry.nextSearchAt)}
 		</span>
 	);
 }
@@ -267,7 +242,7 @@ function AgendaEntry({ entry }: { entry: CalendarEntry }) {
 	const episode = episodeLabel(entry);
 	return (
 		<Link
-			href={entryHref(entry)}
+			href={entry.itemUrl}
 			className={`flex items-center gap-4 bg-card text-card-foreground rounded-lg shadow p-4 hover:bg-accent/50 transition ${
 				entry.monitored ? "" : "opacity-50"
 			}`}
@@ -338,7 +313,7 @@ function MonthCellEntry({ entry }: { entry: CalendarEntry }) {
 		.join(" · ");
 	return (
 		<Link
-			href={entryHref(entry)}
+			href={entry.itemUrl}
 			title={tooltip}
 			className={`flex items-center gap-1 px-1.5 py-0.5 text-xs rounded ${style.className} ${
 				entry.monitored ? "" : "opacity-50"
@@ -378,8 +353,17 @@ function CalendarContent() {
 		() => new Set(),
 	);
 
-	const viewableTypes = MEDIA_TYPES.filter(
-		(m) => permissionsLoading || canView(m.permission),
+	// The calendar lists the media types that download, labeled by their library.
+	const { data: mediaCatalog } = useMediaTypes();
+	const calendarTypes = (mediaCatalog?.media_types ?? [])
+		.filter((m) => m.download_as === m.key)
+		.map((m) => ({
+			type: m.key as MediaType,
+			label: m.scope_label,
+			icon: mediaTypeIcon(m.key),
+		}));
+	const viewableTypes = calendarTypes.filter(
+		(m) => permissionsLoading || canView(m.type),
 	);
 	const selectedTypes = viewableTypes
 		.map((m) => m.type)
@@ -485,6 +469,7 @@ function CalendarContent() {
 	return (
 		<div className="min-h-screen">
 			<PageHeader
+				width="wide"
 				title="Calendar"
 				description="Upcoming and recent releases across your library"
 				gradientFrom="cyan-600/10"
@@ -492,7 +477,7 @@ function CalendarContent() {
 				gradientTo="indigo-600/10"
 			/>
 
-			<div className="container mx-auto px-6 py-8">
+			<div className={`${pageWidthClass("wide")} py-8`}>
 				{/* Range navigation and view switch */}
 				<div className="flex flex-col md:flex-row md:items-center gap-4 mb-6">
 					<div className="flex items-center gap-2">
@@ -587,7 +572,9 @@ function CalendarContent() {
 					)}
 				</div>
 
-				{selectedTypes.length === 0 ? (
+				{!mediaCatalog ? (
+					<div className="text-center py-12">Loading calendar...</div>
+				) : selectedTypes.length === 0 ? (
 					<div className="bg-card text-card-foreground rounded-lg shadow p-12 text-center">
 						<h2 className="text-2xl font-bold mb-4">
 							No Media Types Selected

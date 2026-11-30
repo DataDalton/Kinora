@@ -15,12 +15,13 @@ import asyncpg
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app.api.v1.endpoints.auth import get_current_user
-from app.core.cache import cacheGet
 from app.db import get_db
 from app.schemas.user import UserWithPermissions
 from app.services.media_status import ACTIVE_DOWNLOAD_STATUSES
+from app.services import media_types
 from app.services import download_episodes
 from app.services.search_backoff import nextEligibleSql
+from app.tasks import jobs
 
 router = APIRouter()
 
@@ -36,16 +37,8 @@ MAX_RANGE_DAYS = 100
 DEFAULT_DAYS_BEFORE = 7
 DEFAULT_DAYS_AFTER = 28
 
-# Seconds between dispatcher ticks, the soonest a due task can fire.
-DISPATCHER_TICK_SECONDS = 60
-
-# Calendar media type -> view permission prefix.
-MEDIA_PERMISSION_PREFIX = {
-    "movie": "movies",
-    "show": "shows",
-    "anime": "anime",
-    "album": "music",
-}
+# Calendar media type -> view permission prefix. The calendar lists the types that download.
+MEDIA_PERMISSION_PREFIX = {mediaType.key: mediaType.scope for mediaType in media_types.DOWNLOAD_TYPES}
 
 # Calendar media type -> dispatcher key of the task that searches for it. Movies and
 # albums have a backoff-scheduled search. Missing episodes are picked up by the RSS check.
@@ -172,43 +165,30 @@ def entryStatus(day: date, today: date, hasFile: bool, downloading: bool, monito
     return "waiting"
 
 
-async def _loadTaskSchedules(conn: asyncpg.Connection) -> Dict[str, Dict[str, float]]:
+async def _loadTaskSchedules(conn: asyncpg.Connection) -> Dict[str, Dict[str, Any]]:
     """
-    Last dispatch time and interval in seconds for each task behind SEARCH_TASK_KEYS,
+    Last dispatch time and interval in seconds for each job behind SEARCH_TASK_KEYS,
     read from the same cache markers and app settings the dispatcher uses.
     """
-    from app.tasks.dispatcher import SCHEDULED_TASKS
-
-    taskKeys = set(SEARCH_TASK_KEYS.values())
-    settingKeys = [SCHEDULED_TASKS[k]["setting"] for k in taskKeys if "setting" in SCHEDULED_TASKS[k]]
-    settingRows = await conn.fetch("SELECT key, value FROM app_settings WHERE key = ANY($1)", settingKeys)
-    settingValues = {row["key"]: row["value"] for row in settingRows}
-
+    intervals = await jobs.loadIntervals(conn)
     schedules = {}
-    for taskKey in taskKeys:
-        spec = SCHEDULED_TASKS[taskKey]
-        try:
-            minutes = int(settingValues.get(spec.get("setting", "")) or spec["default_minutes"])
-        except TypeError, ValueError:
-            minutes = spec["default_minutes"]
-        lastDispatch = await cacheGet(f"dispatch:last:{taskKey}")
+    for taskKey in set(SEARCH_TASK_KEYS.values()):
+        job = jobs.JOBS_BY_KEY[taskKey]
         schedules[taskKey] = {
-            "lastDispatch": float(lastDispatch) if isinstance(lastDispatch, (int, float)) else None,
-            "intervalSeconds": max(1, minutes) * 60,
+            "job": job,
+            "lastDispatch": await jobs.lastDispatch(taskKey),
+            "intervalSeconds": jobs.intervalSeconds(job, intervals),
         }
     return schedules
 
 
 def _nextRunAt(schedule: Dict[str, Any], notBefore: Optional[datetime], nowTs: float) -> datetime:
     """
-    First run of a dispatched task at or after notBefore. Runs fall on the last dispatch
-    plus whole intervals. An overdue or never-dispatched task fires on the next tick.
+    First run of a dispatched job at or after notBefore. Runs fall on the job's next run
+    plus whole intervals.
     """
     intervalSeconds = schedule["intervalSeconds"]
-    lastDispatch = schedule["lastDispatch"]
-    nextTs = lastDispatch + intervalSeconds if lastDispatch is not None else nowTs
-    if nextTs < nowTs + DISPATCHER_TICK_SECONDS:
-        nextTs = nowTs + DISPATCHER_TICK_SECONDS
+    nextTs = jobs.nextRun(schedule["job"], schedule["lastDispatch"], intervalSeconds, nowTs)
     if notBefore is not None:
         notBeforeTs = (
             notBefore.replace(tzinfo=timezone.utc).timestamp() if notBefore.tzinfo is None else notBefore.timestamp()
@@ -297,7 +277,7 @@ async def get_calendar(
             else:
                 dateKind = "release"
             hasFile = bool(row["has_file"])
-            downloading = bool(row["downloading"]) or row["status"] in ("downloading", "processing")
+            downloading = bool(row["downloading"]) or row["status"] in ACTIVE_DOWNLOAD_STATUSES
             entryState = entryStatus(day, today, hasFile, downloading, row["monitored"])
             entries.append(
                 {
@@ -357,7 +337,7 @@ async def get_calendar(
         for row in await conn.fetch(ALBUM_SQL, *queryArgs):
             day = row["calendar_date"]
             hasFile = bool(row["has_file"])
-            downloading = bool(row["downloading"]) or row["status"] in ("downloading", "processing")
+            downloading = bool(row["downloading"]) or row["status"] in ACTIVE_DOWNLOAD_STATUSES
             entryState = entryStatus(day, today, hasFile, downloading, row["monitored"])
             entries.append(
                 {
@@ -384,6 +364,8 @@ async def get_calendar(
                 }
             )
 
+    for entry in entries:
+        entry["itemUrl"] = media_types.itemPath(entry["mediaType"], entry["mediaId"])
     entries.sort(key=lambda e: (e["date"], e["title"] or "", e["seasonNumber"] or 0, e["episodeNumber"] or 0))
     return {
         "start": rangeStart.isoformat(),

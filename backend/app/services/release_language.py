@@ -9,78 +9,14 @@ or French releases.
 """
 
 import re
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
-MULTI_LANGUAGE = "multi"
+from app.services.languages import BRACKET_CODES, MULTI_LANGUAGE, releaseTokens
+from app.services.release_vocab import TITLE_END_TOKENS
 
 # Language assumed when a release name carries no language tag. Scene and P2P
 # naming leaves English and original-language releases untagged.
 UNTAGGED_LANGUAGE = "en"
-
-# Release name tokens that name an audio language, mapped to ISO 639-1 codes.
-LANGUAGE_TOKENS = {
-    "ENGLISH": "en",
-    "ENG": "en",
-    "SPANISH": "es",
-    "SPA": "es",
-    "ESP": "es",
-    "CASTELLANO": "es",
-    "LATINO": "es",
-    "FRENCH": "fr",
-    "TRUEFRENCH": "fr",
-    "FRE": "fr",
-    "FRA": "fr",
-    "VFF": "fr",
-    "VFQ": "fr",
-    "VF": "fr",
-    "VF2": "fr",
-    "GERMAN": "de",
-    "GER": "de",
-    "DEU": "de",
-    "ITALIAN": "it",
-    "ITA": "it",
-    "JAPANESE": "ja",
-    "JPN": "ja",
-    "JAP": "ja",
-    "KOREAN": "ko",
-    "KOR": "ko",
-    "CHINESE": "zh",
-    "CHI": "zh",
-    "CHS": "zh",
-    "CHT": "zh",
-    "MANDARIN": "zh",
-    "CANTONESE": "zh",
-    "PORTUGUESE": "pt",
-    "POR": "pt",
-    "RUSSIAN": "ru",
-    "RUS": "ru",
-    "HINDI": "hi",
-    "HIN": "hi",
-    "ARABIC": "ar",
-    "ARA": "ar",
-    "DUTCH": "nl",
-    "DUT": "nl",
-    "NLD": "nl",
-    "FLEMISH": "nl",
-    "POLISH": "pl",
-    "POL": "pl",
-    "TURKISH": "tr",
-    "TUR": "tr",
-    "SWEDISH": "sv",
-    "NORWEGIAN": "no",
-    "DANISH": "da",
-    "FINNISH": "fi",
-    "CZECH": "cs",
-    "HUNGARIAN": "hu",
-    "GREEK": "el",
-    "HEBREW": "he",
-    "UKRAINIAN": "uk",
-    "THAI": "th",
-    "VIETNAMESE": "vi",
-    "INDONESIAN": "id",
-    "TAMIL": "ta",
-    "TELUGU": "te",
-}
 
 # Tokens that mark a release as carrying more than one audio language.
 MULTI_TOKENS = {"MULTI", "DUAL"}
@@ -91,43 +27,7 @@ DUAL_LANGUAGE_TOKEN = "DL"
 # Tokens that turn the language before them into a subtitle language, as in ENG SUBS.
 SUBTITLE_TOKENS = {"SUB", "SUBS", "SUBBED", "SUBTITLE", "SUBTITLES", "SUBTITLED"}
 
-# Tokens that only appear in the quality part of a release name.
-QUALITY_TOKENS = {
-    "4K",
-    "8K",
-    "UHD",
-    "BLURAY",
-    "BLU",
-    "BDRIP",
-    "BRRIP",
-    "BDREMUX",
-    "REMUX",
-    "WEB",
-    "WEBDL",
-    "WEBRIP",
-    "HDRIP",
-    "HDTV",
-    "SDTV",
-    "PDTV",
-    "DVDRIP",
-    "DVD",
-    "DVDSCR",
-    "HDCAM",
-    "CAM",
-    "TELESYNC",
-    "X264",
-    "X265",
-    "H264",
-    "H265",
-    "HEVC",
-    "AV1",
-    "XVID",
-}
-
-# ISO 639-1 codes accepted inside brackets anywhere in the name, as in [FR].
-BRACKET_CODES = set(LANGUAGE_TOKENS.values())
-
-_tokenSplit = re.compile(r"[^A-Z0-9]+")
+_tokenPattern = re.compile(r"[A-Z0-9]+")
 _resolutionToken = re.compile(r"^\d{3,4}[PI]$")
 _yearToken = re.compile(r"^(19|20)\d{2}$")
 _episodeToken = re.compile(r"^(S\d{1,2}(E\d{1,4})*|\d{1,2}X\d{2,3})$")
@@ -135,17 +35,18 @@ _bracketCode = re.compile(r"\[([A-Z]{2})\]")
 
 
 def _isQualityToken(token: str) -> bool:
-    return token in QUALITY_TOKENS or bool(_resolutionToken.match(token))
+    return token in TITLE_END_TOKENS or bool(_resolutionToken.match(token))
 
 
-def tagAreaTokens(title: str) -> List[str]:
+def _titleEnd(title: str) -> Tuple[List[str], List[int], Optional[int]]:
     """
-    Return the tokens of a release name that come after the media title.
-
-    Returns an empty list when the name has no year, episode, or quality marker,
-    since the title end cannot be located.
+    Tokens of a release name, the character offset of each, and the index of the token
+    that ends the media title, which is None when the name has no year, episode or
+    quality marker.
     """
-    tokens = [t for t in _tokenSplit.split((title or "").upper()) if t]
+    matches = list(_tokenPattern.finditer((title or "").upper()))
+    tokens = [m.group(0) for m in matches]
+    offsets = [m.start() for m in matches]
 
     qualityIndex = next((i for i, t in enumerate(tokens) if _isQualityToken(t)), None)
     episodeIndex = next((i for i, t in enumerate(tokens) if _episodeToken.match(t)), None)
@@ -158,12 +59,32 @@ def tagAreaTokens(title: str) -> List[str]:
         if _yearToken.match(tokens[i]):
             yearIndex = i
 
-    # Markers that end the title are themselves skipped. The first quality token
-    # can never be a language, so starting after it loses nothing.
     markers = [i for i in (yearIndex, episodeIndex, qualityIndex) if i is not None]
-    if not markers:
-        return []
-    return tokens[min(markers) + 1 :]
+    return tokens, offsets, (min(markers) if markers else None)
+
+
+def tagAreaTokens(title: str) -> List[str]:
+    """
+    Return the tokens of a release name that come after the media title.
+
+    Returns an empty list when the name has no year, episode, or quality marker,
+    since the title end cannot be located.
+    """
+    tokens, _offsets, end = _titleEnd(title)
+    # The marker that ends the title is itself skipped. The first quality token can
+    # never be a language, so starting after it loses nothing.
+    return [] if end is None else tokens[end + 1 :]
+
+
+def tagAreaText(title: str) -> str:
+    """
+    The upper case release name from the marker that ends the media title onward, with
+    its punctuation kept, or the whole name when no marker is found. Quality words are
+    read from here, so a title such as Mr Hollands Opus never names an audio codec.
+    """
+    upper = (title or "").upper()
+    _tokens, offsets, end = _titleEnd(title)
+    return upper if end is None else upper[offsets[end] :]
 
 
 def detectLanguages(title: str) -> List[str]:
@@ -173,17 +94,18 @@ def detectLanguages(title: str) -> List[str]:
     a subtitle token are left out.
     """
     tokens = tagAreaTokens(title)
+    languageTokens = releaseTokens()
     found: List[str] = []
     for i, token in enumerate(tokens):
         # DL after a language, as in GERMAN.DL, marks a dual language release. DL on its
         # own is part of WEB-DL and is ignored.
         previousToken = tokens[i - 1] if i > 0 else None
-        isDualLanguage = token == DUAL_LANGUAGE_TOKEN and previousToken in LANGUAGE_TOKENS
+        isDualLanguage = token == DUAL_LANGUAGE_TOKEN and previousToken in languageTokens
         if token in MULTI_TOKENS or isDualLanguage:
             if MULTI_LANGUAGE not in found:
                 found.append(MULTI_LANGUAGE)
             continue
-        code = LANGUAGE_TOKENS.get(token)
+        code = languageTokens.get(token)
         if code is None:
             continue
         nextToken = tokens[i + 1] if i + 1 < len(tokens) else None
@@ -194,13 +116,14 @@ def detectLanguages(title: str) -> List[str]:
     return found
 
 
-def detectLanguage(title: str) -> str:
+def detectLanguage(title: str, untagged: str = UNTAGGED_LANGUAGE) -> str:
     """
     Return one language code for a release name.
 
     Returns the multi marker when the name has MULTI or DUAL or names more than one
     language, the single language code when it names one, a bracketed code such as
-    [FR] when the tag area names none, and the untagged default otherwise.
+    [FR] when the tag area names none, and the untagged language otherwise. Anime sites
+    pass Japanese as the untagged language, since untagged anime keeps its original audio.
     """
     found = detectLanguages(title)
     if MULTI_LANGUAGE in found or len(found) > 1:
@@ -214,7 +137,7 @@ def detectLanguage(title: str) -> str:
         if code in BRACKET_CODES:
             return code
 
-    return UNTAGGED_LANGUAGE
+    return untagged
 
 
 def languageAllowed(language: Optional[str], allowedLanguages: Optional[List[str]]) -> bool:

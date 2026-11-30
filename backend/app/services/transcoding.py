@@ -1,17 +1,166 @@
 import asyncio
 import subprocess
-import re
 import json
-import platform
 from pathlib import Path
 from typing import Dict, Optional, List, Callable, Any
 import asyncpg
-from datetime import datetime
 
 from app.db import get_pool
+from app.services import media_types, release_vocab
 
 # Seconds an ffprobe call may run before it is stopped.
 FFPROBE_TIMEOUT_SECONDS = 30
+
+# Video encoders a profile can choose, with the encoder each hardware type swaps in. A
+# hardware type with no entry for a codec encodes it on the CPU.
+VIDEO_CODECS = (
+    {
+        "value": "libx264",
+        "label": "H.264 (libx264)",
+        "hardware": {"nvidia": "h264_nvenc", "intel": "h264_qsv", "amd": "h264_vaapi"},
+    },
+    {
+        "value": "libx265",
+        "label": "H.265 (libx265)",
+        "hardware": {"nvidia": "hevc_nvenc", "intel": "hevc_qsv", "amd": "hevc_vaapi"},
+    },
+    {"value": "libaom-av1", "label": "AV1", "hardware": {"nvidia": "av1_nvenc", "intel": "av1_qsv"}},
+    {"value": "libvpx-vp9", "label": "VP9", "hardware": {"intel": "vp9_qsv", "amd": "vp9_vaapi"}},
+)
+CONTAINERS = (
+    {"value": "mkv", "label": "MKV"},
+    {"value": "mp4", "label": "MP4"},
+    {"value": "webm", "label": "WebM"},
+)
+# Quality modes, each with the range its value must fall in. Lossless takes no value.
+QUALITY_MODES = (
+    {"value": "crf", "label": "CRF (Constant Rate Factor)", "min": 0, "max": 51},
+    {"value": "bitrate", "label": "Bitrate", "min": 100, "max": 100000},
+    {"value": "lossless", "label": "Lossless", "min": None, "max": None},
+)
+AUDIO_CODECS = (
+    {"value": "aac", "label": "AAC"},
+    {"value": "opus", "label": "Opus"},
+    {"value": "flac", "label": "FLAC"},
+    {"value": "copy", "label": "Copy (no re-encode)"},
+)
+# Channel layouts with the channel count ffmpeg is given. original keeps the source layout.
+AUDIO_CHANNELS = (
+    {"value": "original", "label": "Original", "count": None},
+    {"value": "mono", "label": "Mono", "count": 1},
+    {"value": "stereo", "label": "Stereo", "count": 2},
+    {"value": "2.0", "label": "2.0", "count": 2},
+    {"value": "5.1", "label": "5.1", "count": 6},
+    {"value": "7.1", "label": "7.1", "count": 8},
+)
+# Output resolutions. Each one scales to its nominal height and keeps the aspect ratio.
+TRANSCODE_RESOLUTIONS = ("2160p", "1080p", "720p", "480p")
+RESOLUTIONS = ({"value": "original", "label": "Original"},) + tuple(
+    {"value": value, "label": "4K (2160p)" if value == "2160p" else value} for value in TRANSCODE_RESOLUTIONS
+)
+HARDWARE_TYPES = ("cpu", "nvidia", "intel", "amd")
+TRIGGER_TYPES = (
+    {"value": "on_download", "label": "On Download"},
+    {"value": "on_import", "label": "On Import"},
+    {"value": "scheduled", "label": "Scheduled"},
+)
+OUTPUT_ACTIONS = (
+    {"value": "replace", "label": "Replace original file"},
+    {"value": "new_file", "label": "Create new file"},
+)
+RULE_MEDIA_TYPES = ("movie", "show", "anime")
+
+# Settings a new transcoding profile starts with.
+PROFILE_DEFAULTS = {
+    "container": "mkv",
+    "video_codec": "libx265",
+    "video_quality_mode": "crf",
+    "video_quality_value": 23,
+    "video_preset": "medium",
+    "audio_codec": "aac",
+    "audio_bitrate": 192,
+    "audio_channels": "original",
+    "resolution": "original",
+    "fps": "original",
+}
+# Settings a new rule starts with.
+RULE_DEFAULTS = {"trigger_type": "on_download", "output_action": "replace", "media_types": list(RULE_MEDIA_TYPES)}
+
+# Profile columns checked against the option tables, with the table each must come from.
+_PROFILE_CHOICES = {
+    "container": CONTAINERS,
+    "video_codec": VIDEO_CODECS,
+    "video_quality_mode": QUALITY_MODES,
+    "audio_codec": AUDIO_CODECS,
+    "audio_channels": AUDIO_CHANNELS,
+    "resolution": RESOLUTIONS,
+}
+
+
+def values(table) -> tuple:
+    """The values of an option table."""
+    return tuple(entry["value"] for entry in table)
+
+
+def transcodingOptions() -> Dict[str, Any]:
+    """Every option the transcoding page offers, with the defaults new profiles and rules start with."""
+    return {
+        "video_codecs": [{"value": c["value"], "label": c["label"]} for c in VIDEO_CODECS],
+        "containers": list(CONTAINERS),
+        "quality_modes": list(QUALITY_MODES),
+        "audio_codecs": list(AUDIO_CODECS),
+        "audio_channels": [{"value": c["value"], "label": c["label"]} for c in AUDIO_CHANNELS],
+        "resolutions": list(RESOLUTIONS),
+        "trigger_types": list(TRIGGER_TYPES),
+        "output_actions": list(OUTPUT_ACTIONS),
+        "media_types": list(RULE_MEDIA_TYPES),
+        "profile_defaults": PROFILE_DEFAULTS,
+        "rule_defaults": RULE_DEFAULTS,
+    }
+
+
+def validateProfileSettings(settings: Dict[str, Any]) -> None:
+    """
+    Raise ValueError when a profile setting is not one the option tables offer, or when the
+    quality value is outside its mode's range. Settings left out or None are not checked.
+    """
+    for column, table in _PROFILE_CHOICES.items():
+        value = settings.get(column)
+        if value is not None and value not in values(table):
+            raise ValueError(f"{column} must be one of {', '.join(values(table))}")
+    hardware = settings.get("hardware_accel_type")
+    if hardware is not None and hardware not in HARDWARE_TYPES:
+        raise ValueError(f"hardware_accel_type must be one of {', '.join(HARDWARE_TYPES)}")
+    mode = next((m for m in QUALITY_MODES if m["value"] == settings.get("video_quality_mode")), None)
+    quality = settings.get("video_quality_value")
+    if mode and mode["min"] is not None and quality is not None and not mode["min"] <= quality <= mode["max"]:
+        raise ValueError(f"video_quality_value for {mode['value']} must be between {mode['min']} and {mode['max']}")
+
+
+def jsonValue(value: Any) -> Any:
+    """
+    A jsonb column as a Python value. Rows written before the pool's codec handled encoding
+    hold the JSON text as a jsonb string, which decodes to a str and is parsed here.
+    """
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except ValueError:
+            return value
+    return value
+
+
+# jsonb columns of the transcoding tables.
+_JSON_COLUMNS = ("custom_ffmpeg_args", "profile_snapshot", "conditions")
+
+
+def rowDict(row) -> Dict[str, Any]:
+    """A transcoding table row as a dict with its jsonb columns read as Python values."""
+    data = dict(row)
+    for column in _JSON_COLUMNS:
+        if column in data:
+            data[column] = jsonValue(data[column])
+    return data
 
 
 class HardwareAccelerationService:
@@ -363,45 +512,19 @@ class FFmpegService:
 
         cmd.extend(["-i", input_path])
 
-        # Video codec
-        video_codec = profile.get("video_codec", "libx264")
-        if hardware_accel_type == "nvidia":
-            codec_map = {
-                "libx264": "h264_nvenc",
-                "libx265": "hevc_nvenc",
-                "h264": "h264_nvenc",
-                "h265": "hevc_nvenc",
-                "hevc": "hevc_nvenc",
-                "av1": "av1_nvenc",
-            }
-            video_codec = codec_map.get(video_codec.lower(), video_codec)
-        elif hardware_accel_type == "intel":
-            codec_map = {
-                "libx264": "h264_qsv",
-                "libx265": "hevc_qsv",
-                "h264": "h264_qsv",
-                "h265": "hevc_qsv",
-                "hevc": "hevc_qsv",
-                "av1": "av1_qsv",
-                "vp9": "vp9_qsv",
-            }
-            video_codec = codec_map.get(video_codec.lower(), video_codec)
-        elif hardware_accel_type == "amd":
-            codec_map = {
-                "libx264": "h264_vaapi",
-                "libx265": "hevc_vaapi",
-                "h264": "h264_vaapi",
-                "h265": "hevc_vaapi",
-                "hevc": "hevc_vaapi",
-                "vp9": "vp9_vaapi",
-            }
-            video_codec = codec_map.get(video_codec.lower(), video_codec)
+        # Video codec, swapped for the hardware encoder of the chosen device when it has one
+        video_codec = profile.get("video_codec") or PROFILE_DEFAULTS["video_codec"]
+        codec = next((c for c in VIDEO_CODECS if c["value"] == video_codec), None)
+        if codec and hardware_accel_type:
+            video_codec = codec["hardware"].get(hardware_accel_type, video_codec)
 
         cmd.extend(["-c:v", video_codec])
 
         # Video quality
-        quality_mode = profile.get("video_quality_mode", "crf")
-        quality_value = profile.get("video_quality_value", 23)
+        quality_mode = profile.get("video_quality_mode") or PROFILE_DEFAULTS["video_quality_mode"]
+        quality_value = profile.get("video_quality_value")
+        if quality_value is None:
+            quality_value = PROFILE_DEFAULTS["video_quality_value"]
 
         if quality_mode == "crf":
             cmd.extend(["-crf", str(quality_value)])
@@ -425,24 +548,15 @@ class FFmpegService:
 
         # Resolution
         resolution = profile.get("resolution")
-        if resolution and resolution != "original":
-            resolution_map = {
-                "1080p": "scale=-2:1080",
-                "720p": "scale=-2:720",
-                "4k": "scale=-2:2160",
-                "480p": "scale=-2:480",
-                "2160p": "scale=-2:2160",
-            }
-            scale_filter = resolution_map.get(resolution.lower())
-            if scale_filter:
-                cmd.extend(["-vf", scale_filter])
+        if resolution in TRANSCODE_RESOLUTIONS:
+            cmd.extend(["-vf", f"scale=-2:{release_vocab.resolutionHeight(resolution)}"])
 
         # FPS
         if profile.get("fps") and profile.get("fps") != "original":
             cmd.extend(["-r", profile["fps"]])
 
         # Audio codec
-        audio_codec = profile.get("audio_codec", "aac")
+        audio_codec = profile.get("audio_codec") or PROFILE_DEFAULTS["audio_codec"]
         if audio_codec == "copy":
             cmd.extend(["-c:a", "copy"])
         else:
@@ -451,20 +565,12 @@ class FFmpegService:
                 cmd.extend(["-b:a", f"{profile['audio_bitrate']}k"])
 
         # Audio channels
-        if profile.get("audio_channels"):
-            channels_map = {
-                "mono": "1",
-                "stereo": "2",
-                "2.0": "2",
-                "5.1": "6",
-                "7.1": "8",
-            }
-            channels = channels_map.get(profile["audio_channels"].lower())
-            if channels:
-                cmd.extend(["-ac", channels])
+        channels = next((c["count"] for c in AUDIO_CHANNELS if c["value"] == profile.get("audio_channels")), None)
+        if channels:
+            cmd.extend(["-ac", str(channels)])
 
         # Container format
-        container = profile.get("container", "mkv")
+        container = profile.get("container") or PROFILE_DEFAULTS["container"]
         if container and not output_path.endswith(f".{container}"):
             output_path = str(Path(output_path).with_suffix(f".{container}"))
 
@@ -556,6 +662,119 @@ class FFmpegService:
         await asyncio.gather(read_progress(), proc.wait())
 
         return proc.returncode == 0
+
+
+# Job statuses that keep a file from getting another job. A file reaches the rule check more
+# than once, since a restart recovers an import mid-flight and scheduled rules rescan the
+# library, and a second encode would write the path the first one is still writing.
+ACTIVE_JOB_STATUSES = ("pending", "queued", "processing", "completed")
+
+
+class JobExistsError(Exception):
+    """The input file already has an active or completed job."""
+
+    def __init__(self, jobId: int):
+        super().__init__(f"Transcoding job {jobId} already covers this file")
+        self.jobId = jobId
+
+
+def _outputPath(inputPath: Path, container: Optional[str], baseName: str) -> str:
+    """The encode's target beside the input, with the profile container's extension."""
+    suffix = f".{container}" if container else inputPath.suffix
+    return str(inputPath.parent / f"{baseName}_transcoded{suffix}")
+
+
+async def createJob(
+    conn: asyncpg.Connection,
+    *,
+    inputPath: str,
+    profileId: int,
+    userId: Optional[int] = None,
+    mediaId: Optional[int] = None,
+    mediaType: Optional[str] = None,
+    outputAction: str = "replace",
+    useMediaProfileNaming: bool = True,
+    outputPath: Optional[str] = None,
+    hardwareAccelType: Optional[str] = None,
+    hardwareAccelDevice: Optional[int] = None,
+) -> Dict[str, Any]:
+    """
+    Create and queue one transcoding job, for the jobs endpoint and for rules alike.
+
+    The job freezes the profile's settings, so editing the profile later does not change an
+    encode already queued. Hardware acceleration comes from the request when it names a
+    type, and from the profile otherwise. userId is None for a job a rule created.
+    Raises FileNotFoundError for a missing input, LookupError for an unknown profile and
+    JobExistsError when the file already has a job.
+    """
+    source = Path(inputPath)
+    if not source.exists():
+        raise FileNotFoundError(f"Input file not found: {inputPath}")
+
+    profileRow = await conn.fetchrow("SELECT * FROM transcoding_profiles WHERE id = $1", profileId)
+    if not profileRow:
+        raise LookupError(f"Transcoding profile with id {profileId} not found")
+    # Row timestamps are not settings and are left out of the frozen copy.
+    snapshot = {key: value for key, value in rowDict(profileRow).items() if key not in ("created_at", "updated_at")}
+
+    existingJob = await conn.fetchval(
+        "SELECT id FROM transcoding_jobs WHERE input_path = $1 AND status = ANY($2::text[]) LIMIT 1",
+        inputPath,
+        list(ACTIVE_JOB_STATUSES),
+    )
+    if existingJob:
+        raise JobExistsError(existingJob)
+
+    mediaTitle = None
+    table = media_types.itemTable(mediaType) if mediaType in RULE_MEDIA_TYPES else None
+    if mediaId and table:
+        mediaTitle = await conn.fetchval(f"SELECT title FROM {table} WHERE id = $1", mediaId)
+
+    if useMediaProfileNaming and mediaTitle:
+        target = _outputPath(source, snapshot.get("container"), mediaTitle)
+    elif outputPath and not useMediaProfileNaming:
+        target = outputPath
+    else:
+        target = _outputPath(source, snapshot.get("container"), source.stem)
+
+    if not hardwareAccelType:
+        hardwareAccelType = snapshot.get("hardware_accel_type")
+        hardwareAccelDevice = snapshot.get("hardware_accel_device")
+
+    row = await conn.fetchrow(
+        """
+        INSERT INTO transcoding_jobs (
+            user_id, media_id, media_type, media_title, input_path, output_path,
+            output_action, use_media_profile_naming, profile_id, profile_snapshot,
+            hardware_accel_type, hardware_accel_device, status, progress, file_size_input
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 'pending', 0, $13)
+        RETURNING *
+        """,
+        userId,
+        mediaId,
+        mediaType,
+        mediaTitle,
+        inputPath,
+        target,
+        outputAction,
+        useMediaProfileNaming,
+        profileId,
+        snapshot,
+        hardwareAccelType,
+        hardwareAccelDevice,
+        source.stat().st_size,
+    )
+
+    from app.tasks.transcoding import transcode_media_task
+
+    task = transcode_media_task.delay(row["id"])
+    row = await conn.fetchrow(
+        "UPDATE transcoding_jobs SET celery_task_id = $1, status = 'queued' WHERE id = $2 RETURNING *",
+        task.id,
+        row["id"],
+    )
+    return rowDict(row)
 
 
 hardware_accel_service = HardwareAccelerationService()

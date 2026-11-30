@@ -28,7 +28,8 @@ import DeleteTorrentModal from "./components/DeleteTorrentModal";
 import LimitsModal from "./components/LimitsModal";
 import TransferChart from "./components/TransferChart";
 import ConnectionSafetyBanner from "./components/ConnectionSafetyBanner";
-import { formatSpeed } from "./components/format";
+import { formatSpeed } from "@/lib/format";
+import { pageWidthClass } from "@/lib/pageLayout";
 
 const GROUPS: { key: TorrentGroup; label: string }[] = [
 	{ key: "downloading", label: "Downloading" },
@@ -242,7 +243,7 @@ export default function DownloadsPage() {
 	const altSpeedPending = ALT_SPEED_KEY in pendingActions;
 
 	return (
-		<div className="container mx-auto px-6 py-8">
+		<div className={`${pageWidthClass("wide")} py-8`}>
 			{!configured && !isLoading ? (
 				<div className="bg-card text-card-foreground rounded-lg shadow p-12 text-center">
 					<h2 className="text-2xl font-bold mb-4">

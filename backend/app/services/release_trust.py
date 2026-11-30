@@ -42,8 +42,10 @@ from typing import Dict, Iterable, List, Optional, Tuple
 
 TEMPLATES = ("trusted", "balanced", "open")
 DEFAULT_TEMPLATE_FOR_NEW_PROFILES = "trusted"
-
-BALANCED_SOURCES = {"1337x", "yts", "nyaa"}
+# How a profile with no template, or one this version does not know, is treated. Profiles
+# saved before templates existed have none and keep downloading as before.
+FALLBACK_TEMPLATE = "open"
+TEMPLATE_LABELS = {"trusted": "Trusted", "balanced": "Balanced", "open": "Open"}
 
 # Canonical site keys, with a readable name for the UI and the tier each belongs to.
 SITES: Dict[str, Tuple[str, str]] = {
@@ -90,13 +92,16 @@ _SITE_PATTERNS = [
     ("ext", "ext"),
 ]
 
-CATEGORY_LABELS = {
-    "kinora_list": "Kinora trusted list",
-    "ext_verified": "ext.to verified",
-    "nyaa_trusted": "Nyaa trusted",
-    "indexer_trusted": "Trusted indexer",
-    None: "Unverified",
-}
+# Uploader categories in the order the editor lists them, as (key, label, description). The
+# None key is the category of every upload no trusted category covers.
+UPLOADER_CATEGORIES = (
+    ("kinora_list", "Kinora trusted list", "Names on the Kinora trusted list"),
+    ("ext_verified", "ext.to verified", "Accounts with ext.to's Trusted Uploader badge"),
+    ("nyaa_trusted", "Nyaa trusted", "Uploads Nyaa's staff mark trusted (green rows)"),
+    ("indexer_trusted", "Trusted indexer", "Every release from an indexer you put in the trusted tier"),
+    (None, "Unverified", "Uploads no trusted category covers"),
+)
+CATEGORY_LABELS = {key: label for key, label, _ in UPLOADER_CATEGORIES}
 _CATEGORY_RANK = {"indexer_trusted": 4, "kinora_list": 3, "ext_verified": 2, "nyaa_trusted": 1}
 
 CUSTOM_SITE_PREFIX = "custom:"
@@ -286,7 +291,7 @@ async def annotate(releases: List, trustedList: Optional[List[dict]] = None) -> 
 
 def isAllowed(release, template: Optional[str]) -> Tuple[bool, Optional[str]]:
     """Whether a profile's template allows a release, with the reason when it does not. Call annotate first."""
-    template = template if template in TEMPLATES else "open"
+    template = template if template in TEMPLATES else FALLBACK_TEMPLATE
     if _inactiveCustomSite(release):
         return False, "The indexer this release came from was deleted or is turned off"
     if template == "open":
@@ -330,6 +335,32 @@ async def _loadCustomSites() -> None:
         print(f"Could not load user-defined indexer tiers: {e}")
 
 
+def _joinNames(names: List[str]) -> str:
+    """Names joined for a sentence, such as 1337x, YTS or Nyaa."""
+    if len(names) < 2:
+        return "".join(names)
+    return ", ".join(names[:-1]) + " or " + names[-1]
+
+
+def templateOptions() -> List[dict]:
+    """Each template with its label and the description the profile editor shows."""
+    balancedNames = [name for name, tier in SITES.values() if tier == "balanced"]
+    descriptions = {
+        "trusted": "Only uploaders in a trusted category, on any site. The safest choice.",
+        "balanced": f"Trusted uploaders anywhere, plus any uploader on {_joinNames(balancedNames)}.",
+        "open": "Every release from every site, the open tier sites included.",
+    }
+    return [
+        {
+            "value": template,
+            "label": TEMPLATE_LABELS[template],
+            "description": descriptions[template]
+            + (" The default for new profiles." if template == DEFAULT_TEMPLATE_FOR_NEW_PROFILES else ""),
+        }
+        for template in TEMPLATES
+    ]
+
+
 def describeTemplate(template: str) -> dict:
     """
     Tables the profile editor shows for a template: every site with its tier, and the
@@ -346,7 +377,7 @@ def describeTemplate(template: str) -> dict:
         "template": template,
         "sources": sources,
         "uploader_categories": [
-            {"key": key, "name": CATEGORY_LABELS[key], "trusted": key is not None}
-            for key in ("kinora_list", "ext_verified", "nyaa_trusted", "indexer_trusted", None)
+            {"key": key, "name": label, "description": description, "trusted": key is not None}
+            for key, label, description in UPLOADER_CATEGORIES
         ],
     }

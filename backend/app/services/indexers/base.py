@@ -1,30 +1,10 @@
-import re
 from abc import ABC, abstractmethod
 from typing import List, Dict, Any, Optional
 from dataclasses import dataclass, field
 from datetime import datetime
 
+from app.services import release_vocab
 from app.services.release_language import detectLanguage
-
-_CAM_TOKENS = {"CAM", "CAMRIP", "HDCAM", "CAMHD"}
-_TELESYNC_TOKENS = {"TS", "HDTS", "TELESYNC", "TSRIP", "PDVD", "PREDVD", "TC", "HDTC", "TELECINE"}
-_SCREENER_TOKENS = {"DVDSCR", "SCREENER", "SCR", "BDSCR", "WEBSCR"}
-
-
-def detect_theater_source(title: Optional[str]) -> Optional[str]:
-    """
-    CAM, TELESYNC, DVDSCR or SCREENER when the title marks a theater recording or
-    screener, matched as whole words so DTS, SHORTS or CAMERON never count. Checked
-    before any other source, so Movie.2024.CAM.BluRay is a CAM.
-    """
-    tokens = set(re.split(r"[^A-Z0-9]+", (title or "").upper()))
-    if tokens & _CAM_TOKENS:
-        return "CAM"
-    if tokens & _TELESYNC_TOKENS:
-        return "TELESYNC"
-    if tokens & _SCREENER_TOKENS:
-        return "DVDSCR" if "DVDSCR" in tokens else "SCREENER"
-    return None
 
 
 @dataclass
@@ -154,166 +134,17 @@ class BaseIndexer(ABC):
         """
         pass
 
-    def parse_quality(self, title: str) -> Dict[str, Optional[str]]:
+    # Language a release name without a language tag is assumed to carry.
+    untaggedLanguage = "en"
+
+    def parse_quality(self, title: str) -> Dict[str, Any]:
         """
-        Parse quality information from release title
-        Extracts: resolution, codec, source, audio codec, audio channels, HDR, edition, language
+        Quality fields of a video release name, read by the shared release parser, plus
+        its audio language.
         """
-        import re
-
-        title_upper = title.upper()
-
-        # Resolution (4320p, 2160p, 1080p, 720p, 576p, 480p, 360p, 240p)
-        quality = None
-        if any(x in title_upper for x in ["8K", "4320P"]):
-            quality = "4320p"
-        elif any(x in title_upper for x in ["4K", "2160P", "UHD"]):
-            quality = "2160p"
-        elif "1080P" in title_upper:
-            quality = "1080p"
-        elif "720P" in title_upper:
-            quality = "720p"
-        elif "576P" in title_upper:
-            quality = "576p"
-        elif "480P" in title_upper:
-            quality = "480p"
-        elif "360P" in title_upper:
-            quality = "360p"
-        elif "240P" in title_upper:
-            quality = "240p"
-
-        # Codec (AV1, HEVC, x265, H265, x264, H264, XVID)
-        codec = None
-        if "AV1" in title_upper:
-            codec = "AV1"
-        elif "HEVC" in title_upper:
-            codec = "HEVC"
-        elif "X265" in title_upper:
-            codec = "x265"
-        elif "H.265" in title_upper or "H265" in title_upper:
-            codec = "H265"
-        elif "H.264" in title_upper or "H264" in title_upper:
-            codec = "H264"
-        elif "X264" in title_upper:
-            codec = "x264"
-        elif "XVID" in title_upper or "DIVX" in title_upper:
-            codec = "XVID"
-        elif "VP9" in title_upper:
-            codec = "VP9"
-
-        # Source (REMUX, BLURAY, WEB-DL, WEBRIP, DVD, HDTV, SDTV, DVDSCR, SCREENER, TELESYNC, CAM)
-        # Theater recordings are checked first and as whole words, so a title such as
-        # Movie.2024.CAM.BluRay is labeled CAM and words like DTS or CAMERON never match.
-        source = detect_theater_source(title_upper)
-        if source is not None:
-            pass  # A theater recording keeps that label whatever else the title says.
-        elif "REMUX" in title_upper:
-            source = "REMUX"
-        elif "BLURAY" in title_upper or "BLU-RAY" in title_upper or "BDRIP" in title_upper or "BRRip" in title_upper:
-            source = "BLURAY"
-        elif "WEB-DL" in title_upper or "WEBDL" in title_upper or "WEB.DL" in title_upper:
-            source = "WEB-DL"
-        elif "WEBRIP" in title_upper or "WEB-RIP" in title_upper or "WEB.RIP" in title_upper:
-            source = "WEBRIP"
-        elif "DVD-SCR" in title_upper or "DVDSCREENER" in title_upper:
-            source = "DVDSCR"
-        elif "DVDRIP" in title_upper or "DVD-RIP" in title_upper:
-            source = "DVD"
-        elif "HDTV" in title_upper:
-            source = "HDTV"
-        elif "SDTV" in title_upper:
-            source = "SDTV"
-        elif "DVD" in title_upper:
-            source = "DVD"
-
-        # Audio Codec (FLAC, TrueHD, Dolby Atmos, DTS-HD MA, DTS, AC3, AAC, MP3)
-        # Check most specific patterns first
-        audio = None
-        if "FLAC" in title_upper:
-            audio = "FLAC"
-        elif "TRUEHD" in title_upper or "TRUE-HD" in title_upper or "TRUE HD" in title_upper:
-            audio = "TrueHD"
-        elif "ATMOS" in title_upper or "DOLBY ATMOS" in title_upper:
-            audio = "Dolby Atmos"
-        elif (
-            "DTS-HD.MA" in title_upper
-            or "DTS.HD.MA" in title_upper
-            or "DTSHD.MA" in title_upper
-            or "DTS-HD MA" in title_upper
-            or "DTSHDMA" in title_upper
-        ):
-            audio = "DTS-HD MA"
-        elif "DTS" in title_upper:
-            audio = "DTS"
-        elif "AC3" in title_upper or "DD5.1" in title_upper or "DD+" in title_upper or "DD5 1" in title_upper:
-            audio = "AC3"
-        elif "AAC" in title_upper:
-            audio = "AAC"
-        elif "MP3" in title_upper:
-            audio = "MP3"
-
-        # Audio Channels (Atmos, 7.1, 5.1, 2.0)
-        audio_channels = None
-        if "ATMOS" in title_upper or "DOLBY ATMOS" in title_upper:
-            audio_channels = "Atmos"
-        elif "7.1" in title or "7 1" in title_upper:
-            audio_channels = "7.1"
-        elif "5.1" in title or "5 1" in title_upper:
-            audio_channels = "5.1"
-        elif "2.0" in title or "STEREO" in title_upper:
-            audio_channels = "2.0"
-
-        # HDR Format (Dolby Vision, HDR10+, HDR10, SDR)
-        hdr = None
-        if (
-            "DOLBY VISION" in title_upper
-            or "DOLBYVISION" in title_upper
-            or "DV" in title_upper
-            or "DOVI" in title_upper
-        ):
-            hdr = "Dolby Vision"
-        elif "HDR10+" in title_upper or "HDR10PLUS" in title_upper:
-            hdr = "HDR10+"
-        elif "HDR10" in title_upper or "HDR" in title_upper:
-            hdr = "HDR10"
-        elif "SDR" in title_upper:
-            hdr = "SDR"
-
-        # Edition (IMAX, Remastered, Director's Cut, Unrated, Extended, Theatrical)
-        edition = None
-        if "IMAX" in title_upper:
-            edition = "IMAX"
-        elif "REMASTERED" in title_upper:
-            edition = "Remastered"
-        elif "DIRECTOR" in title_upper and "CUT" in title_upper:
-            edition = "Director's Cut"
-        elif "UNRATED" in title_upper:
-            edition = "Unrated"
-        elif "EXTENDED" in title_upper:
-            edition = "Extended"
-        elif "THEATRICAL" in title_upper:
-            edition = "Theatrical"
-
-        # Language from the tag area after the media title, English when untagged
-        language = detectLanguage(title)
-
-        # Release group (usually at the end in brackets or after dash)
-        release_group = None
-        group_match = re.search(r"-([A-Za-z0-9]+)$", title) or re.search(r"\[([A-Za-z0-9]+)\]$", title)
-        if group_match:
-            release_group = group_match.group(1)
-
-        return {
-            "quality": quality,
-            "codec": codec,
-            "source": source,
-            "audio": audio,
-            "audio_channels": audio_channels,
-            "hdr": hdr,
-            "edition": edition,
-            "language": language,
-            "release_group": release_group,
-        }
+        parsed = release_vocab.parseVideoTitle(title)
+        parsed["language"] = detectLanguage(title, self.untaggedLanguage)
+        return parsed
 
     def parse_size(self, size_str: str) -> Optional[int]:
         """
@@ -350,37 +181,8 @@ class BaseIndexer(ABC):
 
         title_upper = title.upper()
 
-        # Audio Format. FLAC and ALAC are checked before DSD/SACD so a PCM rip of an
-        # SACD titled "... SACD ... FLAC" is read as FLAC, while a pure "[DSD 64]" or
-        # "SACD" release with no PCM format falls through to DSD.
-        audio_format = None
-        is_lossless = False
-
-        if "FLAC" in title_upper:
-            audio_format = "FLAC"
-            is_lossless = True
-        elif "ALAC" in title_upper:
-            audio_format = "ALAC"
-            is_lossless = True
-        elif "WAV" in title_upper:
-            audio_format = "WAV"
-            is_lossless = True
-        elif "APE" in title_upper:
-            audio_format = "APE"
-            is_lossless = True
-        elif "DSD" in title_upper or "DSF" in title_upper or "DFF" in title_upper or "SACD" in title_upper:
-            audio_format = "DSD"
-            is_lossless = True
-        elif "MP3" in title_upper:
-            audio_format = "MP3"
-        elif "AAC" in title_upper:
-            audio_format = "AAC"
-        elif "OGG" in title_upper or "VORBIS" in title_upper:
-            audio_format = "OGG"
-        elif "OPUS" in title_upper:
-            audio_format = "OPUS"
-        elif "WMA" in title_upper:
-            audio_format = "WMA"
+        audio_format = release_vocab.musicFormat(title)
+        is_lossless = release_vocab.isLosslessMusicFormat(audio_format)
 
         # Lossless indicators.
         if "LOSSLESS" in title_upper or "HI-RES" in title_upper or "HIRES" in title_upper:
@@ -476,11 +278,7 @@ class BaseIndexer(ABC):
             # Clean up album name (remove year, format indicators)
             album = re.sub(r"\s*[\[\(].*$", "", album).strip()
 
-        # Release group
-        release_group = None
-        group_match = re.search(r"-([A-Za-z0-9]+)$", title) or re.search(r"\[([A-Za-z0-9]+)\]$", title)
-        if group_match:
-            release_group = group_match.group(1)
+        release_group = release_vocab.releaseGroup(title)
 
         from app.services import music_quality
 

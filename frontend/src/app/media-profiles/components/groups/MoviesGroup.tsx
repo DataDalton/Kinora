@@ -1,20 +1,13 @@
 "use client";
 import NamingPreview from "../shared/NamingPreview";
+import AutoSizeTextarea from "../shared/AutoSizeTextarea";
+import SizeLimitFields from "../shared/SizeLimitFields";
 
 import { useState } from "react";
 import { useModalDismiss } from "@/hooks/useModalDismiss";
 import { X } from "lucide-react";
 import { MediaProfileFormData, MoviesTab } from "../types";
-import {
-	RESOLUTIONS,
-	VIDEO_CODECS,
-	SOURCES,
-	AUDIO_CODECS,
-	AUDIO_CHANNELS,
-	HDR_FORMATS,
-	SPECIAL_EDITIONS,
-	MOVIE_PRESETS,
-} from "../constants";
+import { type NamingPreset, useProfileOptions } from "../profileOptions";
 import { useIndexerOptions } from "../useIndexerOptions";
 import QualityCheckboxList from "../shared/QualityCheckboxList";
 
@@ -24,123 +17,13 @@ interface MoviesGroupProps {
 	activeTab: MoviesTab;
 }
 
-const MOVIE_TOKENS = [
-	{
-		token: "{Movie Title}",
-		description: "Full movie title",
-		example: "The Dark Knight",
-	},
-	{
-		token: "{Movie CleanTitle}",
-		description: "Clean title without special chars",
-		example: "The Dark Knight",
-	},
-	{
-		token: "{Movie TitleThe}",
-		description: 'Title with "The" at end',
-		example: "Dark Knight, The",
-	},
-	{
-		token: "{Release Year}",
-		description: "Movie release year",
-		example: "2008",
-	},
-	{ token: "{TmdbId}", description: "TMDB database ID", example: "155" },
-	{
-		token: "{ImdbId}",
-		description: "IMDB database ID",
-		example: "tt0468569",
-	},
-	{
-		token: "{Edition Tags}",
-		description: "Edition info",
-		example: "IMAX Extended",
-	},
-	{
-		token: "{Quality Full}",
-		description: "Full quality string",
-		example: "Bluray-1080p",
-	},
-	{
-		token: "{Quality Title}",
-		description: "Quality title",
-		example: "Bluray 1080p",
-	},
-	{
-		token: "{Quality Source}",
-		description: "Source type",
-		example: "Bluray",
-	},
-	{
-		token: "{Quality Resolution}",
-		description: "Resolution",
-		example: "1080p",
-	},
-	{
-		token: "{MediaInfo VideoCodec}",
-		description: "Video codec",
-		example: "x265",
-	},
-	{
-		token: "{MediaInfo VideoBitDepth}",
-		description: "Bit depth",
-		example: "10",
-	},
-	{
-		token: "{MediaInfo VideoDynamicRangeType}",
-		description: "HDR type",
-		example: "HDR10",
-	},
-	{
-		token: "{MediaInfo AudioCodec}",
-		description: "Audio codec",
-		example: "DTS-HD MA",
-	},
-	{
-		token: "{MediaInfo AudioChannels}",
-		description: "Audio channels",
-		example: "5.1",
-	},
-	{
-		token: "{MediaInfo AudioLanguages}",
-		description: "Audio languages",
-		example: "EN",
-	},
-	{
-		token: "{MediaInfo SubtitleLanguages}",
-		description: "Subtitle languages",
-		example: "EN ES",
-	},
-	{
-		token: "{Release Group}",
-		description: "Release group name",
-		example: "SPARKS",
-	},
-];
-
-const formatSize = (mb: number | null): string => {
-	if (mb === null || mb === 0) return "0 MB";
-	if (mb >= 1024) {
-		return `${(mb / 1024).toFixed(1)} GB`;
-	}
-	return `${mb} MB`;
-};
-
-const parseSizeInput = (value: string): number => {
-	const match = value.match(/^(\d+(?:\.\d+)?)\s*(GB|MB)?$/i);
-	if (!match) return 0;
-	const num = parseFloat(match[1]);
-	const unit = match[2]?.toUpperCase();
-	if (unit === "GB") return Math.round(num * 1024);
-	return Math.round(num);
-};
-
 export default function MoviesGroup({
 	formData,
 	setFormData,
 	activeTab,
 }: MoviesGroupProps) {
-	const movieIndexerOptions = useIndexerOptions("movies");
+	const { options } = useProfileOptions();
+	const movieIndexerOptions = useIndexerOptions("movie");
 	const [showBuilder, setShowBuilder] = useState(false);
 	const [activeField, setActiveField] = useState<"folder" | "file">("file");
 	const builderBackdropProps = useModalDismiss({
@@ -163,7 +46,7 @@ export default function MoviesGroup({
 		}
 	};
 
-	const applyPreset = (preset: (typeof MOVIE_PRESETS)[0]) => {
+	const applyPreset = (preset: NamingPreset) => {
 		setFormData({
 			...formData,
 			movie_folder_format: preset.folder,
@@ -255,7 +138,7 @@ export default function MoviesGroup({
 
 					{/* Resolutions */}
 					<QualityCheckboxList
-						items={RESOLUTIONS}
+						items={options.resolutions}
 						selected={formData.movie_resolutions}
 						onChange={(items) =>
 							setFormData({
@@ -269,7 +152,7 @@ export default function MoviesGroup({
 
 					{/* Video Codecs */}
 					<QualityCheckboxList
-						items={VIDEO_CODECS}
+						items={options.codecs}
 						selected={formData.movie_codecs}
 						onChange={(items) =>
 							setFormData({ ...formData, movie_codecs: items })
@@ -280,7 +163,7 @@ export default function MoviesGroup({
 
 					{/* Sources */}
 					<QualityCheckboxList
-						items={SOURCES}
+						items={options.sources}
 						selected={formData.movie_sources}
 						onChange={(items) =>
 							setFormData({ ...formData, movie_sources: items })
@@ -291,7 +174,7 @@ export default function MoviesGroup({
 
 					{/* Audio Codecs */}
 					<QualityCheckboxList
-						items={AUDIO_CODECS}
+						items={options.audio_codecs}
 						selected={formData.movie_audio_codecs}
 						onChange={(items) =>
 							setFormData({
@@ -305,7 +188,7 @@ export default function MoviesGroup({
 
 					{/* Audio Channels */}
 					<QualityCheckboxList
-						items={AUDIO_CHANNELS}
+						items={options.audio_channels}
 						selected={formData.movie_audio_channels}
 						onChange={(items) =>
 							setFormData({
@@ -319,7 +202,7 @@ export default function MoviesGroup({
 
 					{/* HDR Formats */}
 					<QualityCheckboxList
-						items={HDR_FORMATS}
+						items={options.hdr_formats}
 						selected={formData.movie_hdr_formats}
 						onChange={(items) =>
 							setFormData({
@@ -333,7 +216,7 @@ export default function MoviesGroup({
 
 					{/* Special Editions */}
 					<QualityCheckboxList
-						items={SPECIAL_EDITIONS}
+						items={options.editions}
 						selected={formData.movie_editions}
 						onChange={(items) =>
 							setFormData({ ...formData, movie_editions: items })
@@ -356,110 +239,18 @@ export default function MoviesGroup({
 						</p>
 					</div>
 
-					{/* Size Limits */}
-					<div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-						<div>
-							<label className="block text-sm font-semibold mb-2">
-								Minimum Size
-							</label>
-							<div className="space-y-2">
-								<input
-									type="range"
-									min="0"
-									max="102400"
-									step="100"
-									value={formData.movie_min_size || 0}
-									onChange={(e) => {
-										const newMin = parseInt(e.target.value);
-										setFormData({
-											...formData,
-											movie_min_size: newMin,
-											movie_max_size:
-												formData.movie_max_size &&
-												formData.movie_max_size < newMin
-													? newMin
-													: formData.movie_max_size,
-										});
-									}}
-									className="w-full h-2 bg-background rounded-lg appearance-none cursor-pointer accent-primary"
-								/>
-								<input
-									type="text"
-									value={formatSize(formData.movie_min_size)}
-									onChange={(e) => {
-										const newMin = parseSizeInput(
-											e.target.value,
-										);
-										setFormData({
-											...formData,
-											movie_min_size: newMin,
-											movie_max_size:
-												formData.movie_max_size &&
-												formData.movie_max_size < newMin
-													? newMin
-													: formData.movie_max_size,
-										});
-									}}
-									className="w-full px-4 py-2.5 border-input bg-background text-foreground border rounded-lg focus:ring-2 focus:ring-primary"
-									placeholder="e.g., 500 MB or 2 GB"
-								/>
-							</div>
-							<p className="text-xs text-muted-foreground mt-1">
-								Minimum file size for movies
-							</p>
-						</div>
-
-						<div>
-							<label className="block text-sm font-semibold mb-2">
-								Maximum Size
-							</label>
-							<div className="space-y-2">
-								<input
-									type="range"
-									min={formData.movie_min_size || 0}
-									max="102400"
-									step="100"
-									value={
-										formData.movie_max_size ||
-										formData.movie_min_size ||
-										0
-									}
-									onChange={(e) => {
-										const newMax = parseInt(e.target.value);
-										setFormData({
-											...formData,
-											movie_max_size: Math.max(
-												newMax,
-												formData.movie_min_size || 0,
-											),
-										});
-									}}
-									className="w-full h-2 bg-background rounded-lg appearance-none cursor-pointer accent-primary"
-								/>
-								<input
-									type="text"
-									value={formatSize(formData.movie_max_size)}
-									onChange={(e) => {
-										const newMax = parseSizeInput(
-											e.target.value,
-										);
-										setFormData({
-											...formData,
-											movie_max_size: Math.max(
-												newMax,
-												formData.movie_min_size || 0,
-											),
-										});
-									}}
-									className="w-full px-4 py-2.5 border-input bg-background text-foreground border rounded-lg focus:ring-2 focus:ring-primary"
-									placeholder="e.g., 5 GB or 5000 MB"
-								/>
-							</div>
-							<p className="text-xs text-muted-foreground mt-1">
-								Maximum file size for movies
-							</p>
-						</div>
-					</div>
+					<SizeLimitFields
+						minSize={formData.movie_min_size}
+						maxSize={formData.movie_max_size}
+						onChange={(minSize, maxSize) =>
+							setFormData({
+								...formData,
+								movie_min_size: minSize,
+								movie_max_size: maxSize,
+							})
+						}
+						itemLabel="movie"
+					/>
 				</div>
 			)}
 
@@ -527,7 +318,7 @@ export default function MoviesGroup({
 								Open Builder
 							</button>
 						</div>
-						<textarea
+						<AutoSizeTextarea
 							value={formData.movie_naming_format}
 							onChange={(e) =>
 								setFormData({
@@ -576,18 +367,20 @@ export default function MoviesGroup({
 											Quick Presets
 										</h4>
 										<div className="flex flex-wrap gap-2">
-											{MOVIE_PRESETS.map((preset) => (
-												<button
-													key={preset.name}
-													type="button"
-													onClick={() =>
-														applyPreset(preset)
-													}
-													className="px-3 py-1.5 text-xs bg-muted hover:bg-muted/80 rounded-lg cursor-pointer"
-												>
-													{preset.name}
-												</button>
-											))}
+											{options.naming_presets.movie.map(
+												(preset) => (
+													<button
+														key={preset.name}
+														type="button"
+														onClick={() =>
+															applyPreset(preset)
+														}
+														className="px-3 py-1.5 text-xs bg-muted hover:bg-muted/80 rounded-lg cursor-pointer"
+													>
+														{preset.name}
+													</button>
+												),
+											)}
 										</div>
 									</div>
 
@@ -596,7 +389,7 @@ export default function MoviesGroup({
 										<h4 className="font-semibold text-sm mb-2">
 											Current Format
 										</h4>
-										<textarea
+										<AutoSizeTextarea
 											value={
 												activeField === "folder"
 													? formData.movie_folder_format
@@ -628,26 +421,30 @@ export default function MoviesGroup({
 											Available Tokens
 										</h4>
 										<div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-											{MOVIE_TOKENS.map((item) => (
-												<button
-													key={item.token}
-													type="button"
-													onClick={() =>
-														insertToken(item.token)
-													}
-													className="flex flex-col items-start p-3 bg-muted/50 hover:bg-muted rounded-lg border border-border cursor-pointer text-left"
-												>
-													<code className="text-xs font-mono text-primary">
-														{item.token}
-													</code>
-													<span className="text-xs text-muted-foreground mt-1">
-														{item.description}
-													</span>
-													<span className="text-xs text-muted-foreground/70 mt-0.5">
-														e.g., {item.example}
-													</span>
-												</button>
-											))}
+											{options.naming_tokens.movie.map(
+												(item) => (
+													<button
+														key={item.token}
+														type="button"
+														onClick={() =>
+															insertToken(
+																item.token,
+															)
+														}
+														className="flex flex-col items-start p-3 bg-muted/50 hover:bg-muted rounded-lg border border-border cursor-pointer text-left"
+													>
+														<code className="text-xs font-mono text-primary">
+															{item.token}
+														</code>
+														<span className="text-xs text-muted-foreground mt-1">
+															{item.description}
+														</span>
+														<span className="text-xs text-muted-foreground/70 mt-0.5">
+															e.g., {item.example}
+														</span>
+													</button>
+												),
+											)}
 										</div>
 									</div>
 								</div>

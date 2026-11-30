@@ -1,6 +1,11 @@
 from pydantic import BaseModel, Field, ConfigDict
-from typing import Optional, Any, Dict
+from typing import Optional, Any, Dict, Literal
 from datetime import datetime
+
+# Every status a media request can be in. A request starts pending, and an approver
+# approves or denies it, or its requester cancels it while it is still pending.
+REQUEST_STATUSES = ("pending", "approved", "denied", "cancelled")
+RequestStatus = Literal[REQUEST_STATUSES]
 
 
 class MediaRequestCreate(BaseModel):
@@ -33,7 +38,7 @@ class MediaRequestResponse(BaseModel):
     posterPath: Optional[str] = Field(default=None, validation_alias="poster_path")
     year: Optional[int] = None
     overview: Optional[str] = None
-    status: str
+    status: RequestStatus
     requestNotes: Optional[str] = Field(default=None, validation_alias="request_notes")
     requestedAt: datetime = Field(validation_alias="requested_at")
     reviewedAt: Optional[datetime] = Field(default=None, validation_alias="reviewed_at")
@@ -57,4 +62,5 @@ class MediaRequestCount(BaseModel):
     pending: int
     approved: int
     denied: int
+    cancelled: int
     total: int

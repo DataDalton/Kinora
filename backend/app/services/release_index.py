@@ -8,15 +8,22 @@ looks for without any dedicated crawling.
 
 All write paths are best effort and never raise: losing an index write must never
 break a search or a download.
+
+Rows can also come from mesh members' release facts, see app.services.mesh.facts. Such a
+row has mesh_origin_key set, is found by searches only while the mesh and its use switch
+are on, and is replaced by this instance's own row the moment a source of its own lists
+the torrent.
 """
 
 import hashlib
 import re
 from functools import lru_cache
-from typing import List, Optional
+from typing import Dict, List, Optional
 
+from app.services import media_types
 from app.db import get_pool
 from app.services.indexers.base import TorrentRelease
+from app.services.mesh.privacy import indexerSharesIn, sharingPolicy
 from app.services.release_language import detectLanguage
 
 # Columns written on insert, in the order used by _releaseToRow.
@@ -59,12 +66,37 @@ _INSERT_COLUMNS = [
     "year",
     "uploader_badge",
     "origin_sites",
+    "mesh_source",
+    "seed_sources",
 ]
+
+# The seed_sources parameter maps each source in the batch that listed the release to
+# whether it showed seeders. The stored column maps each source currently showing seeders
+# to the Unix time its run of such listings began, which reports.deadHashes compares with
+# a dead report's time.
+_SEED_SOURCES_PARAM = f"${_INSERT_COLUMNS.index('seed_sources') + 1}::jsonb"
+_NOW_EPOCH = "EXTRACT(EPOCH FROM NOW())::bigint"
+_INSERT_VALUES = [f"${i + 1}" for i in range(len(_INSERT_COLUMNS))]
+_INSERT_VALUES[_INSERT_COLUMNS.index("seed_sources")] = f"""(
+    SELECT COALESCE(jsonb_object_agg(s.key, {_NOW_EPOCH}), '{{}}'::jsonb)
+    FROM jsonb_each({_SEED_SOURCES_PARAM}) s WHERE s.value = 'true'::jsonb
+)"""
 
 _UPSERT_SQL = f"""
     INSERT INTO releases ({", ".join(_INSERT_COLUMNS)})
-    VALUES ({", ".join(f"${i + 1}" for i in range(len(_INSERT_COLUMNS)))})
+    VALUES ({", ".join(_INSERT_VALUES)})
     ON CONFLICT (dedupe_key) DO UPDATE SET
+        -- Sources not in this batch keep their entry. A source with seeders keeps the start of
+        -- its run or starts one now, and a source without seeders is dropped.
+        seed_sources = (
+            SELECT COALESCE(jsonb_object_agg(e.key, e.value), '{{}}'::jsonb) FROM (
+                SELECT o.key, o.value FROM jsonb_each(COALESCE(releases.seed_sources, '{{}}'::jsonb)) o
+                WHERE NOT ({_SEED_SOURCES_PARAM} ? o.key)
+                UNION ALL
+                SELECT n.key, COALESCE(releases.seed_sources -> n.key, to_jsonb({_NOW_EPOCH}))
+                FROM jsonb_each({_SEED_SOURCES_PARAM}) n WHERE n.value = 'true'::jsonb
+            ) e
+        ),
         seeders = EXCLUDED.seeders,
         leechers = EXCLUDED.leechers,
         magnet_link = COALESCE(EXCLUDED.magnet_link, releases.magnet_link),
@@ -81,6 +113,8 @@ _UPSERT_SQL = f"""
             WHEN EXCLUDED.origin_sites IS NULL OR cardinality(EXCLUDED.origin_sites) = 0 THEN releases.origin_sites
             ELSE EXCLUDED.origin_sites
         END,
+        -- The first shareable source is kept, so a later private listing never replaces it.
+        mesh_source = COALESCE(releases.mesh_source, EXCLUDED.mesh_source),
         last_seen_at = NOW()
 """
 
@@ -112,8 +146,8 @@ def dedupeKey(release: TorrentRelease) -> str:
     return hashlib.sha1(basis.encode("utf-8")).hexdigest()
 
 
-def _releaseToRow(release: TorrentRelease) -> tuple:
-    """Map a TorrentRelease onto the insert column order."""
+def _releaseToRow(release: TorrentRelease, shares: bool = False) -> tuple:
+    """Map a TorrentRelease onto the insert column order. shares marks its indexer as allowed to share to the mesh."""
     return (
         dedupeKey(release),
         release.info_hash.lower() if release.info_hash else None,
@@ -153,6 +187,7 @@ def _releaseToRow(release: TorrentRelease) -> tuple:
         release.year,
         release.uploader_badge,
         list(release.origin_sites or []),
+        (release.indexer or "unknown")[:50] if shares else None,
     )
 
 
@@ -209,20 +244,31 @@ async def upsertReleases(releases: List[TorrentRelease]) -> int:
         return 0
 
     rows = {}
-    for release in releases:
-        if not release or not release.title:
-            continue
-        # Last occurrence wins within a batch so a row with a resolved magnet
-        # replaces an earlier bare one.
-        rows[dedupeKey(release)] = _releaseToRow(release)
-
-    if not rows:
-        return 0
-
+    seedSources: Dict[str, Dict[str, bool]] = {}
     try:
         pool = await get_pool()
         async with pool.acquire() as conn:
-            await conn.executemany(_UPSERT_SQL, list(rows.values()))
+            policy = await sharingPolicy(conn)
+            for release in releases:
+                if not release or not release.title:
+                    continue
+                # Last occurrence wins within a batch so a row with a resolved magnet
+                # replaces an earlier bare one.
+                key = dedupeKey(release)
+                rows[key] = _releaseToRow(release, indexerSharesIn(policy, release.indexer, None))
+                # Every source in the batch is kept, so two sites listing one torrent are both seen.
+                sources = seedSources.setdefault(key, {})
+                if release.info_hash:
+                    sources[(release.indexer or "unknown")[:50]] = (release.seeders or 0) > 0
+            if not rows:
+                return 0
+            async with conn.transaction():
+                # A row made from mesh members' facts gives way to this instance's own observation.
+                await conn.execute(
+                    "DELETE FROM releases WHERE dedupe_key = ANY($1::text[]) AND mesh_origin_key IS NOT NULL",
+                    list(rows),
+                )
+                await conn.executemany(_UPSERT_SQL, [row + (seedSources[key],) for key, row in rows.items()])
         return len(rows)
     except Exception as e:
         print(f"Release index write failed ({len(rows)} rows): {e}")
@@ -256,7 +302,7 @@ def _mediaTypeFilter(media_type: Optional[str]):
     """
     if media_type == "anime":
         return "AND (indexer = 'Nyaa' OR category = 'anime')", []
-    if media_type in ("music", "album", "track"):
+    if media_types.profilePrefix(media_type) == "music":
         return "AND (category = 'music' OR audio_format IS NOT NULL)", []
     if media_type in ("movie", "show"):
         return "AND (category IS DISTINCT FROM 'music')", []
@@ -280,6 +326,10 @@ async def searchLocal(
     2160p filter also returns releases titled "4K" or "UHD", which ingest parsing
     already normalized. Results are ordered by seed count as last recorded.
     Returns [] on any failure.
+
+    While the mesh and its release facts use switch are on, rows known only from mesh
+    members are included, and a seeder refresh newer than a row's last listing supplies
+    its seeders and keeps it inside max_age_days while the trackers still list seeders.
     """
     tokens = normalizeTitle(query).split()
     if not tokens:
@@ -301,27 +351,36 @@ async def searchLocal(
         params.append(quality)
         qualityClause = f"AND quality = ${len(params)}"
 
-    ageClause = ""
-    if max_age_days is not None:
-        params.append(max_age_days)
-        ageClause = f"AND last_seen_at > NOW() - (${len(params)} * INTERVAL '1 day')"
-
-    params.append(limit)
-
-    sql = f"""
-        SELECT * FROM releases
-        WHERE {" AND ".join(conditions)}
-        {typeClause}
-        {qualityClause}
-        {ageClause}
-        ORDER BY seeders DESC, last_seen_at DESC
-        LIMIT ${len(params)}
-    """
-
     try:
         pool = await get_pool()
         async with pool.acquire() as conn:
+            useMesh = await _meshFactsOn(conn)
+            # A seeder refresh result counts when it is newer than the row's own listing.
+            trackerNewer = "(tracker_seen_at IS NOT NULL AND tracker_seen_at > last_seen_at)"
+            meshClause = "" if useMesh else "AND mesh_origin_key IS NULL"
+            seedersOrder = f"CASE WHEN {trackerNewer} THEN tracker_seeders ELSE seeders END" if useMesh else "seeders"
+            ageClause = ""
+            if max_age_days is not None:
+                params.append(max_age_days)
+                seen = (
+                    "GREATEST(last_seen_at, CASE WHEN tracker_seeders > 0 THEN tracker_seen_at END)"
+                    if useMesh
+                    else "last_seen_at"
+                )
+                ageClause = f"AND {seen} > NOW() - (${len(params)} * INTERVAL '1 day')"
+            params.append(limit)
+            sql = f"""
+                SELECT * FROM releases
+                WHERE {" AND ".join(conditions)}
+                {typeClause}
+                {qualityClause}
+                {ageClause}
+                {meshClause}
+                ORDER BY {seedersOrder} DESC, last_seen_at DESC
+                LIMIT ${len(params)}
+            """
             rows = await conn.fetch(sql, *params)
+            origins = await _meshOrigins(conn, rows) if useMesh else {}
         releases = []
         for row in rows:
             release = _rowToRelease(row)
@@ -331,11 +390,103 @@ async def searchLocal(
                 "last_seen_at": row["last_seen_at"].isoformat() if row["last_seen_at"] else None,
                 "from_index": True,
             }
+            if useMesh and row["tracker_seen_at"] and row["tracker_seen_at"] > row["last_seen_at"]:
+                release.seeders = row["tracker_seeders"] or 0
+                release.leechers = row["tracker_leechers"] or 0
+                release.raw_data["tracker_seen_at"] = row["tracker_seen_at"].isoformat()
+            if row["mesh_origin_key"]:
+                release.raw_data["mesh"] = {
+                    "site": row["mesh_origin_site"],
+                    "members": row["mesh_origin_members"] or 1,
+                    **origins.get((row["mesh_origin_mesh"], row["mesh_origin_key"]), {}),
+                }
             releases.append(release)
         return releases
     except Exception as e:
         print(f"Release index search failed for '{query}': {e}")
         return []
+
+
+async def meshArrivals(sites: List[str], since, limit: int = 500) -> List[TorrentRelease]:
+    """
+    Releases known only from mesh members that a member named one of the sites for and that
+    arrived after since, oldest first, for the RSS task when members polled those feeds. They
+    are read in pages of limit rows, each after the last row of the one before, until every
+    arrival is read. Empty while the release facts use switch is off. Returns [] on any failure.
+    """
+    if not sites:
+        return []
+    try:
+        pool = await get_pool()
+        async with pool.acquire() as conn:
+            if not await _meshFactsOn(conn):
+                return []
+            rows = []
+            after = (None, None)
+            while True:
+                page = await conn.fetch(
+                    """
+                    SELECT * FROM releases
+                    WHERE mesh_origin_key IS NOT NULL AND mesh_origin_site = ANY($1::text[])
+                      AND first_seen_at > COALESCE($2::timestamp, NOW() - INTERVAL '1 hour')
+                      AND ($4::timestamp IS NULL OR (first_seen_at, id) > ($4::timestamp, $5::int))
+                    ORDER BY first_seen_at, id LIMIT $3
+                    """,
+                    list(sites),
+                    since,
+                    limit,
+                    *after,
+                )
+                rows.extend(page)
+                if len(page) < limit:
+                    break
+                after = (page[-1]["first_seen_at"], page[-1]["id"])
+            origins = await _meshOrigins(conn, rows)
+        releases = []
+        for row in rows:
+            release = _rowToRelease(row)
+            release.raw_data = {
+                "from_index": True,
+                "mesh": {
+                    "site": row["mesh_origin_site"],
+                    "members": row["mesh_origin_members"] or 1,
+                    **origins.get((row["mesh_origin_mesh"], row["mesh_origin_key"]), {}),
+                },
+            }
+            releases.append(release)
+        return releases
+    except Exception as e:
+        print(f"Could not read the releases members found in their feeds: {e}")
+        return []
+
+
+async def _meshFactsOn(conn) -> bool:
+    """Whether searches include rows from mesh members' facts and seeder refresh results now."""
+    try:
+        from app.services.mesh import facts
+
+        return await facts.useOn(conn)
+    except Exception as e:
+        print(f"Could not read the mesh release facts switch: {e}")
+        return False
+
+
+async def _meshOrigins(conn, rows) -> Dict[tuple, dict]:
+    """The mesh and member names for the rows known only from the mesh, by mesh id and member key."""
+    pairs = {(r["mesh_origin_mesh"], r["mesh_origin_key"]) for r in rows if r["mesh_origin_key"]}
+    if not pairs:
+        return {}
+    found = await conn.fetch(
+        """
+        SELECT mm.mesh_id, mm.public_key, mm.display_name, m.name AS mesh_name
+        FROM mesh_members mm JOIN meshes m ON m.id = mm.mesh_id
+        JOIN unnest($1::int[], $2::text[]) AS p(mesh_id, public_key)
+          ON p.mesh_id = mm.mesh_id AND p.public_key = mm.public_key
+        """,
+        [m for m, _k in pairs],
+        [k for _m, k in pairs],
+    )
+    return {(r["mesh_id"], r["public_key"]): {"member": r["display_name"], "mesh": r["mesh_name"]} for r in found}
 
 
 async def knownKeys(releases: List[TorrentRelease]) -> Optional[set]:

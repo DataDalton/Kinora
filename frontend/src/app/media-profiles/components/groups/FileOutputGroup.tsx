@@ -4,11 +4,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { FilePlus2, Lock, Plus, X } from "lucide-react";
 import { MediaProfileFormData } from "../types";
-import {
-	DEFAULT_NAMING,
-	DEFAULT_NEVER_IMPORT_EXTENSIONS,
-	FIXED_NEVER_IMPORT_EXTENSIONS,
-} from "../constants";
+import { useProfileOptions } from "../profileOptions";
 
 interface FileOutputGroupProps {
 	formData: MediaProfileFormData;
@@ -19,6 +15,7 @@ export default function FileOutputGroup({
 	formData,
 	setFormData,
 }: FileOutputGroupProps) {
+	const { options } = useProfileOptions();
 	const [newNeverImportExt, setNewNeverImportExt] = useState("");
 	const neverImport = formData.never_import_extensions || [];
 
@@ -29,7 +26,7 @@ export default function FileOutputGroup({
 		const normalized = ext.startsWith(".") ? ext : `.${ext}`;
 		if (
 			neverImport.includes(normalized) ||
-			FIXED_NEVER_IMPORT_EXTENSIONS.includes(normalized)
+			options.extensions.fixed_never_import.includes(normalized)
 		) {
 			return;
 		}
@@ -48,15 +45,16 @@ export default function FileOutputGroup({
 
 	// Selecting Jellyfin applies the Jellyfin Default naming presets to every media type.
 	const selectJellyfin = () => {
+		const naming = options.naming_defaults;
 		setFormData({
 			...formData,
 			media_server: "jellyfin",
-			movie_folder_format: DEFAULT_NAMING.movie.folder,
-			movie_naming_format: DEFAULT_NAMING.movie.file,
-			show_folder_format: DEFAULT_NAMING.show.folder,
-			show_naming_format: DEFAULT_NAMING.show.file,
-			anime_folder_format: DEFAULT_NAMING.anime.folder,
-			anime_naming_format: DEFAULT_NAMING.anime.file,
+			movie_folder_format: naming.movie_folder_format,
+			movie_naming_format: naming.movie_naming_format,
+			show_folder_format: naming.show_folder_format,
+			show_naming_format: naming.show_naming_format,
+			anime_folder_format: naming.anime_folder_format,
+			anime_naming_format: naming.anime_naming_format,
 		});
 	};
 
@@ -204,7 +202,7 @@ export default function FileOutputGroup({
 							setFormData({
 								...formData,
 								never_import_extensions: [
-									...DEFAULT_NEVER_IMPORT_EXTENSIONS,
+									...options.extensions.default_never_import,
 								],
 							})
 						}
@@ -241,13 +239,13 @@ export default function FileOutputGroup({
 					{neverImport.map((ext) => (
 						<span
 							key={ext}
-							className="inline-flex items-center gap-1 px-2 py-1 bg-destructive/20 text-destructive rounded text-sm"
+							className="inline-flex items-center gap-1 px-2 py-1 bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200 rounded text-sm"
 						>
 							{ext}
 							<button
 								type="button"
 								onClick={() => removeNeverImport(ext)}
-								className="hover:text-destructive/80 cursor-pointer"
+								className="hover:opacity-80 cursor-pointer"
 							>
 								<X className="w-3 h-3" />
 							</button>
@@ -264,7 +262,7 @@ export default function FileOutputGroup({
 					Always skipped, for every profile
 				</p>
 				<div className="flex flex-wrap gap-2">
-					{FIXED_NEVER_IMPORT_EXTENSIONS.map((ext) => (
+					{options.extensions.fixed_never_import.map((ext) => (
 						<span
 							key={ext}
 							className="inline-flex items-center gap-1 px-2 py-1 bg-muted text-muted-foreground rounded text-sm"

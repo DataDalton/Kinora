@@ -15,8 +15,15 @@ import json
 import time
 from typing import Any, Dict, List, Optional
 
+from app.services.indexers.names import BUILTIN_INDEXERS
 from app.core.cache import cacheGet, cacheIncr
-from app.services.indexers.custom.common import CustomIndexer, IndexerConfig, TRUST_TIERS, DEFAULT_TRUST_TIER
+from app.services.indexers.custom.common import (
+    DEFAULT_MIN_INTERVAL_SECONDS,
+    DEFAULT_TRUST_TIER,
+    TRUST_TIERS,
+    CustomIndexer,
+    IndexerConfig,
+)
 from app.services.indexers.custom.definition import DefinitionIndexer
 from app.services.indexers.custom.gazelle import GazelleIndexer
 from app.services.indexers.custom.privatelink import decryptText, encryptText
@@ -29,7 +36,7 @@ ADAPTERS = {
     for adapter in (Unit3dIndexer, GazelleIndexer, TorznabIndexer, RssFeedIndexer, DefinitionIndexer)
 }
 # Names a custom indexer may not take, because built-in indexers and the local index use them.
-RESERVED_NAMES = {"1337x", "yts", "nyaa", "ext.to", "local index", "unknown"}
+RESERVED_NAMES = {name.lower() for name in BUILTIN_INDEXERS} | {"local index", "unknown"}
 RELOAD_CHECK_SECONDS = 10
 MAX_AGE_SECONDS = 300
 _VERSION_KEY = "indexer:custom:version"
@@ -82,7 +89,9 @@ def configFromRow(row) -> IndexerConfig:
         enableRss=bool(row["enable_rss"]),
         trustTier=tier,
         isPrivate=bool(row["is_private"]),
-        minIntervalSeconds=float(row["min_interval_seconds"] or 0),
+        minIntervalSeconds=(
+            DEFAULT_MIN_INTERVAL_SECONDS if row["min_interval_seconds"] is None else float(row["min_interval_seconds"])
+        ),
         requestsPerMinute=row["requests_per_minute"],
         updatedAt=row["updated_at"],
     )

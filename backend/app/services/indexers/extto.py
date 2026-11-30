@@ -26,7 +26,7 @@ from urllib.parse import quote_plus
 from bs4 import BeautifulSoup
 
 from app.core.http_client import get_http_client, indexer_request_kwargs
-from app.services import release_trust
+from app.services import release_trust, release_vocab
 from app.services.cloudflare.flaresolverr import flaresolverr
 from app.services.indexers.base import BaseIndexer, TorrentRelease
 from app.services.indexers.leetx import _impersonate_for_ua
@@ -199,8 +199,8 @@ class ExtToIndexer(BaseIndexer):
             origin_sites=[site] if site else [],
             indexer=self.name,
             category=category,
-            is_proper="PROPER" in title.upper(),
-            is_repack="REPACK" in title.upper(),
+            is_proper=release_vocab.isProper(title),
+            is_repack=release_vocab.isRepack(title),
         )
         if category == "music":
             music = self.parse_music_quality(title)
@@ -221,15 +221,7 @@ class ExtToIndexer(BaseIndexer):
         quality = self.parse_quality(title)
         return TorrentRelease(
             **common,
-            quality=quality.get("quality"),
-            codec=quality.get("codec"),
-            source=quality.get("source"),
-            audio=quality.get("audio"),
-            audio_channels=quality.get("audio_channels"),
-            hdr=quality.get("hdr"),
-            edition=quality.get("edition"),
-            language=quality.get("language"),
-            release_group=quality.get("release_group"),
+            **quality,
         )
 
     @staticmethod

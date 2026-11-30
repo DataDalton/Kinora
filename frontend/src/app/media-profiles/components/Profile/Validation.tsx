@@ -14,43 +14,7 @@ import {
 	Lock,
 } from "lucide-react";
 import { SectionProps } from "../types";
-import { FIXED_NEVER_IMPORT_EXTENSIONS } from "../constants";
-
-// Default extensions for reference
-const DEFAULT_VIDEO_EXTENSIONS = [
-	".mkv",
-	".mp4",
-	".avi",
-	".m4v",
-	".mov",
-	".wmv",
-	".flv",
-	".webm",
-	".ts",
-];
-const DEFAULT_AUDIO_EXTENSIONS = [
-	".flac",
-	".mp3",
-	".m4a",
-	".aac",
-	".ogg",
-	".opus",
-	".wav",
-	".wma",
-];
-const DEFAULT_FORBIDDEN_EXTENSIONS = [
-	".exe",
-	".bat",
-	".cmd",
-	".sh",
-	".msi",
-	".dll",
-	".scr",
-	".com",
-	".ps1",
-	".vbs",
-	".jar",
-];
+import { choicesFor, useProfileOptions } from "../profileOptions";
 
 // Checks the backend runs on every torrent, for every profile, even with validation turned off.
 const ALWAYS_ON_RULES = [
@@ -59,43 +23,17 @@ const ALWAYS_ON_RULES = [
 	"An archive or disk image larger than every media file in the torrent",
 ];
 
-const FAILURE_ACTIONS = [
-	{
-		value: "pause_notify",
-		label: "Pause & Notify",
-		description: "Keep torrent paused and notify user for manual review",
-		icon: Pause,
-	},
-	{
-		value: "delete",
-		label: "Delete",
-		description: "Automatically delete torrent and downloaded files",
-		icon: Trash2,
-	},
-	{
-		value: "quarantine",
-		label: "Quarantine",
-		description: "Move to quarantine category for later review",
-		icon: FolderLock,
-	},
-];
-
-const VALIDATION_MODES = [
-	{
-		value: "allowlist",
-		label: "Allowlist",
-		description: "Only allow specific file extensions per media type",
-		icon: ShieldCheck,
-	},
-	{
-		value: "blocklist",
-		label: "Blocklist",
-		description: "Block specific file extensions, allow everything else",
-		icon: ShieldX,
-	},
-];
+// Icons for the choices. The labels and descriptions come from the backend.
+const CHOICE_ICONS: Record<string, typeof Shield> = {
+	pause_notify: Pause,
+	delete: Trash2,
+	quarantine: FolderLock,
+	allowlist: ShieldCheck,
+	blocklist: ShieldX,
+};
 
 export default function Validation({ formData, setFormData }: SectionProps) {
+	const { options } = useProfileOptions();
 	const [newForbiddenExt, setNewForbiddenExt] = useState("");
 	const [newMovieExt, setNewMovieExt] = useState("");
 	const [newShowExt, setNewShowExt] = useState("");
@@ -148,12 +86,13 @@ export default function Validation({ formData, setFormData }: SectionProps) {
 			| "anime_allowed_extensions"
 			| "music_allowed_extensions",
 	) => {
+		const allowed = options.extensions.default_allowed;
 		const defaults: Record<string, string[]> = {
-			forbidden_extensions: DEFAULT_FORBIDDEN_EXTENSIONS,
-			movie_allowed_extensions: DEFAULT_VIDEO_EXTENSIONS,
-			show_allowed_extensions: DEFAULT_VIDEO_EXTENSIONS,
-			anime_allowed_extensions: [".mkv", ".mp4", ".avi", ".m4v"],
-			music_allowed_extensions: DEFAULT_AUDIO_EXTENSIONS,
+			forbidden_extensions: options.extensions.default_forbidden,
+			movie_allowed_extensions: allowed.movie,
+			show_allowed_extensions: allowed.show,
+			anime_allowed_extensions: allowed.anime,
+			music_allowed_extensions: allowed.music,
 		};
 		setFormData({
 			...formData,
@@ -224,7 +163,7 @@ export default function Validation({ formData, setFormData }: SectionProps) {
 					))}
 				</ul>
 				<div className="flex flex-wrap gap-2">
-					{FIXED_NEVER_IMPORT_EXTENSIONS.map((ext) => (
+					{options.extensions.fixed_never_import.map((ext) => (
 						<span
 							key={ext}
 							className="inline-flex items-center gap-1 px-2 py-1 bg-muted text-muted-foreground rounded text-sm"
@@ -244,44 +183,45 @@ export default function Validation({ formData, setFormData }: SectionProps) {
 							Validation Mode
 						</h3>
 						<div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-							{VALIDATION_MODES.map((mode) => {
-								const Icon = mode.icon;
-								const isSelected =
-									formData.validation_mode === mode.value;
-								return (
-									<button
-										key={mode.value}
-										type="button"
-										onClick={() =>
-											setFormData({
-												...formData,
-												validation_mode: mode.value as
-													| "blocklist"
-													| "allowlist",
-											})
-										}
-										className={`p-4 rounded-lg border-2 text-left transition-all cursor-pointer ${
-											isSelected
-												? "border-primary bg-primary/10"
-												: "border-border hover:border-muted-foreground/50"
-										}`}
-									>
-										<div className="flex items-center gap-2 mb-2">
-											<Icon
-												className={`w-4 h-4 ${isSelected ? "text-primary" : "text-muted-foreground"}`}
-											/>
-											<span
-												className={`font-medium text-sm ${isSelected ? "text-primary" : ""}`}
-											>
-												{mode.label}
-											</span>
-										</div>
-										<p className="text-xs text-muted-foreground">
-											{mode.description}
-										</p>
-									</button>
-								);
-							})}
+							{choicesFor(options, "validation_mode").map(
+								(mode) => {
+									const Icon =
+										CHOICE_ICONS[mode.value] ?? Shield;
+									const isSelected =
+										formData.validation_mode === mode.value;
+									return (
+										<button
+											key={mode.value}
+											type="button"
+											onClick={() =>
+												setFormData({
+													...formData,
+													validation_mode: mode.value,
+												})
+											}
+											className={`p-4 rounded-lg border-2 text-left transition-all cursor-pointer ${
+												isSelected
+													? "border-primary bg-primary/10"
+													: "border-border hover:border-muted-foreground/50"
+											}`}
+										>
+											<div className="flex items-center gap-2 mb-2">
+												<Icon
+													className={`w-4 h-4 ${isSelected ? "text-primary" : "text-muted-foreground"}`}
+												/>
+												<span
+													className={`font-medium text-sm ${isSelected ? "text-primary" : ""}`}
+												>
+													{mode.label}
+												</span>
+											</div>
+											<p className="text-xs text-muted-foreground">
+												{mode.description}
+											</p>
+										</button>
+									);
+								},
+							)}
 						</div>
 					</div>
 
@@ -292,8 +232,12 @@ export default function Validation({ formData, setFormData }: SectionProps) {
 							On Validation Failure
 						</h3>
 						<div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-							{FAILURE_ACTIONS.map((action) => {
-								const Icon = action.icon;
+							{choicesFor(
+								options,
+								"validation_failure_action",
+							).map((action) => {
+								const Icon =
+									CHOICE_ICONS[action.value] ?? Shield;
 								const isSelected =
 									formData.validation_failure_action ===
 									action.value;
@@ -305,10 +249,7 @@ export default function Validation({ formData, setFormData }: SectionProps) {
 											setFormData({
 												...formData,
 												validation_failure_action:
-													action.value as
-														| "delete"
-														| "pause_notify"
-														| "quarantine",
+													action.value,
 											})
 										}
 										className={`p-4 rounded-lg border-2 text-left transition-all cursor-pointer ${
@@ -400,7 +341,7 @@ export default function Validation({ formData, setFormData }: SectionProps) {
 									(ext) => (
 										<span
 											key={ext}
-											className="inline-flex items-center gap-1 px-2 py-1 bg-destructive/20 text-destructive rounded text-sm"
+											className="inline-flex items-center gap-1 px-2 py-1 bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200 rounded text-sm"
 										>
 											{ext}
 											<button
@@ -411,7 +352,7 @@ export default function Validation({ formData, setFormData }: SectionProps) {
 														ext,
 													)
 												}
-												className="hover:text-destructive/80 cursor-pointer"
+												className="hover:opacity-80 cursor-pointer"
 											>
 												<X className="w-3 h-3" />
 											</button>

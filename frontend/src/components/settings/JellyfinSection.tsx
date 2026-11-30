@@ -153,6 +153,19 @@ export function JellyfinSection() {
 		},
 	});
 
+	const retryLinkMutation = useMutation({
+		mutationFn: async () => {
+			const response = await api.post("/settings/jellyfin/link");
+			return response.data as JellyfinConfig;
+		},
+		onSuccess: (saved) => queryClient.setQueryData(QUERY_KEY, saved),
+		onError: (error: any) => {
+			toast.error("Couldn't restart Jellyfin linking", {
+				description: error.response?.data?.detail,
+			});
+		},
+	});
+
 	const testMutation = useMutation({
 		mutationFn: async () => {
 			const response = await api.post("/settings/jellyfin/test", {
@@ -208,6 +221,8 @@ export function JellyfinSection() {
 								<JellyfinLoginCard
 									status={config.setup_status}
 									linked={config.api_key_set}
+									onRetry={() => retryLinkMutation.mutate()}
+									retrying={retryLinkMutation.isPending}
 								/>
 							)}
 

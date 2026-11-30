@@ -15,21 +15,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Iterator, Optional
 
-# Kinora media types to the media type names indexers are configured with.
-MEDIA_TYPE_SCOPE = {
-    "movie": "movies",
-    "movies": "movies",
-    "show": "shows",
-    "shows": "shows",
-    "episode": "shows",
-    "tv": "shows",
-    "anime": "anime",
-    "album": "music",
-    "music": "music",
-    "track": "music",
-}
-
-SCOPES = ("movies", "shows", "anime", "music")
+from app.services import media_types
 
 
 @dataclass
@@ -69,10 +55,10 @@ _current: contextvars.ContextVar[Optional[SearchContext]] = contextvars.ContextV
 def scopeFor(mediaType: Optional[str], category: Optional[str] = None) -> str:
     """The indexer scope for a Kinora media type or search category, movies when neither names one."""
     for value in (mediaType, category):
-        scope = MEDIA_TYPE_SCOPE.get((value or "").lower())
+        scope = media_types.scopeOf(value)
         if scope:
             return scope
-    return "movies"
+    return media_types.MOVIE.scope
 
 
 def current() -> Optional[SearchContext]:

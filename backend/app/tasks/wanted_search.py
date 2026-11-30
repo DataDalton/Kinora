@@ -1,19 +1,20 @@
 import asyncio
 import time
-from datetime import datetime
 from app.tasks.celery_app import celery_app, runAsync
+from app.tasks.jobs import recordTaskRun
 from app.db import get_pool
 from app.services.automation.search_engine import search_engine
 from app.services.media_profile import MediaProfile
+from app.services.media_status import ACTIVE_DOWNLOAD_SQL
 from app.services.search_backoff import eligibilityClause, recordSearchAttempt
-from app.core.cache import cacheSet
+from app.core.clock import utcNowIso
 
 
 @celery_app.task(name="app.tasks.wanted_search.search_wanted_media")
 def search_wanted_media():
     """
     Search for all wanted/missing media across indexers
-    Automatically selects and grabs best matches
+    Automatically selects and downloads best matches
     """
     return runAsync(async_search_wanted_media())
 
@@ -27,7 +28,7 @@ async def async_search_wanted_media():
     status = "success"
 
     try:
-        grabbed_count = 0
+        downloaded_count = 0
         searched_count = 0
 
         pool = await get_pool()
@@ -41,7 +42,7 @@ async def async_search_wanted_media():
                 FROM movies m
                 INNER JOIN media_profiles mp ON m.media_profile_id = mp.id
                 WHERE m.monitored = TRUE AND m.has_file = FALSE
-                  AND m.status NOT IN ('downloading', 'processing')
+                  AND m.status NOT IN {ACTIVE_DOWNLOAD_SQL}
                   AND {eligibilityClause("m", "release_date")}
                 ORDER BY m.last_search_at ASC NULLS FIRST, m.popularity DESC NULLS LAST
                 LIMIT 50
@@ -71,7 +72,6 @@ async def async_search_wanted_media():
                     torrent_hash = await search_engine.search_and_download(
                         query=query,
                         profile=profile,
-                        category="movies",
                         tags=["kinora", f"movie-{movie['id']}"],
                         media_type="movie",
                         history_conn=conn,
@@ -99,7 +99,7 @@ async def async_search_wanted_media():
                             movie["id"],
                         )
 
-                        grabbed_count += 1
+                        downloaded_count += 1
 
                 except Exception as e:
                     print(f"Error searching for {query}: {e}")
@@ -113,8 +113,8 @@ async def async_search_wanted_media():
         return {
             "status": "success",
             "items_searched": searched_count,
-            "items_grabbed": grabbed_count,
-            "timestamp": datetime.utcnow().isoformat() + "Z",
+            "items_downloaded": downloaded_count,
+            "timestamp": utcNowIso(),
         }
 
     except Exception as e:
@@ -123,13 +123,4 @@ async def async_search_wanted_media():
         return {"status": "error", "message": str(e)}
 
     finally:
-        elapsedMs = int((time.time() - startTime) * 1000)
-        await cacheSet(
-            f"task:last_run:{taskName}",
-            {
-                "timestamp": datetime.utcnow().isoformat() + "Z",
-                "status": status,
-                "durationMs": elapsedMs,
-            },
-            expire=86400,
-        )
+        await recordTaskRun(taskName, status, startTime)

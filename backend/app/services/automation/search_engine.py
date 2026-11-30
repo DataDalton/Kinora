@@ -7,10 +7,12 @@ Search strategy:
 3. Stop as soon as acceptable release is found
 """
 
-from typing import List, Optional
+from typing import List, Optional, Set, Tuple
 import asyncio
+import contextvars
 import hashlib
 
+from app.services import media_types, notifications
 from app.services.indexers.base import TorrentRelease
 from app.services import download_episodes
 from app.services.indexers.leetx import leetx_indexer
@@ -20,8 +22,12 @@ from app.services.indexers.extto import extto_indexer
 from app.services.indexers import search_context
 from app.services.indexers.custom import registry as custom_indexers
 from app.services.media_profile import MediaProfile, media_profile_service
-from app.services import music_quality
+from app.services import music_quality, release_vocab, seeding_rules
 from app.services import release_index
+from app.services import search_log
+from app.services.mesh import convergence, titles
+from app.services.mesh.records import SEARCH_SITES as BUILTIN_SITES
+from app.services.mesh.work import feedId
 from app.services.download_clients.qbittorrent import get_qbittorrent_client
 from app.core.cache import cacheGet, cacheSet
 from app.services.torrent_validator import validate_and_resume_torrent
@@ -30,47 +36,20 @@ from app.services import indexer_health
 from app.services import release_trust
 from app.services.folder_selector import folderSelector
 
-# Media type -> root_folders.media_type scope, and -> the item table that stores root_folder_id.
-_FOLDER_MEDIA_TYPE = {
-    "movie": "movies",
-    "show": "shows",
-    "anime": "anime",
-    "album": "music",
-    "music": "music",
-    "track": "music",
-}
-_ITEM_TABLE = {
-    "movie": "movies",
-    "show": "shows",
-    "anime": "anime",
-    "album": "albums",
-    "music": "albums",
-    "track": "albums",
-}
-
 # Query-side synonyms per resolution. Indexer search is a plain keyword match, so a
 # release titled "4K UHD" never matches a "2160p" query. Targeted sweeps expand each
-# resolution into every naming variant. Result parsing already normalizes these back
-# (parse_quality), so filtering and scoring are unaffected.
-RESOLUTION_QUERY_SYNONYMS = {
-    "4320p": ["4320p", "8K"],
-    "2160p": ["2160p", "4K", "UHD"],
-    "1080p": ["1080p"],
-    "720p": ["720p"],
-    "576p": ["576p"],
-    "480p": ["480p"],
-    "360p": ["360p"],
-    "240p": ["240p"],
-}
+# resolution into every word the release parser reads for it, so filtering and scoring
+# see the same value whichever word a title used.
+RESOLUTION_QUERY_SYNONYMS = release_vocab.RESOLUTION_WORDS
 
 # Local index rows older than this are not trusted for automated downloads, since
 # their recorded seed counts may no longer reflect the swarm.
 LOCAL_INDEX_MAX_AGE_DAYS = 7
 
 
-async def _resolve_grab_folder(conn, media_type, media_id):
+async def _resolve_download_folder(conn, media_type, media_id):
     """
-    Pick the paired root folder for an automated grab: the item's assigned folder when it has
+    Pick the paired root folder for an automated download: the item's assigned folder when it has
     one, else the configured selection for its type. The folder's download_path is where the
     torrent is added (same filesystem as root_path so the completed files hardlink into the
     library), and its id is recorded so the organizer knows where to place the release.
@@ -78,9 +57,9 @@ async def _resolve_grab_folder(conn, media_type, media_id):
     """
     if conn is None or not media_type:
         return None
-    folder_media_type = _FOLDER_MEDIA_TYPE.get(media_type, media_type)
+    folder_media_type = media_types.scopeOf(media_type) or media_type
     override = None
-    table = _ITEM_TABLE.get(media_type)
+    table = media_types.itemTable(media_type)
     if media_id is not None and table:
         try:
             override = await conn.fetchval(f"SELECT root_folder_id FROM {table} WHERE id = $1", media_id)
@@ -89,7 +68,7 @@ async def _resolve_grab_folder(conn, media_type, media_id):
     try:
         return await folderSelector.selectFolder(conn, mediaType=folder_media_type, overrideFolderId=override)
     except Exception as e:
-        print(f"Could not resolve grab folder for {media_type} {media_id}: {e}")
+        print(f"Could not resolve download folder for {media_type} {media_id}: {e}")
         return None
 
 
@@ -99,7 +78,7 @@ async def _record_download_history(
     release,
     media_id,
     media_type,
-    grab_mode="auto",
+    download_mode="auto",
     was_upgrade=False,
     root_folder_id=None,
     safety_template=None,
@@ -117,7 +96,7 @@ async def _record_download_history(
             INSERT INTO download_history (
                 media_id, media_type, torrent_hash, torrent_title, indexer,
                 quality, size, magnet_link, torrent_url, info_hash, status,
-                grab_mode, was_upgrade, root_folder_id, download_client, created_at,
+                download_mode, was_upgrade, root_folder_id, download_client, created_at,
                 uploader, trust_category, safety_template, origin_sites
             )
             VALUES (
@@ -132,7 +111,7 @@ async def _record_download_history(
                 magnet_link = COALESCE(EXCLUDED.magnet_link, download_history.magnet_link),
                 torrent_url = COALESCE(EXCLUDED.torrent_url, download_history.torrent_url),
                 info_hash = COALESCE(EXCLUDED.info_hash, download_history.info_hash),
-                grab_mode = EXCLUDED.grab_mode,
+                download_mode = EXCLUDED.download_mode,
                 was_upgrade = EXCLUDED.was_upgrade,
                 root_folder_id = COALESCE(EXCLUDED.root_folder_id, download_history.root_folder_id),
                 uploader = EXCLUDED.uploader,
@@ -151,7 +130,7 @@ async def _record_download_history(
             release.magnet,
             release.torrent_url,
             release.info_hash or torrent_hash,
-            grab_mode,
+            download_mode,
             was_upgrade,
             root_folder_id,
             release.uploader,
@@ -164,6 +143,41 @@ async def _record_download_history(
         print(f"Failed to record download history for {torrent_hash}: {e}")
 
 
+# The releases selection let through during one automatic download, so a fresh malware report
+# on the chosen one can fall back to another the profile scores the same, see mesh.holds.
+_selectionCandidates: contextvars.ContextVar[Optional[List[TorrentRelease]]] = contextvars.ContextVar(
+    "selectionCandidates", default=None
+)
+
+
+def _collectCandidates(releases: List[TorrentRelease]) -> None:
+    pool = _selectionCandidates.get()
+    if pool is not None:
+        pool.extend(releases)
+
+
+async def _malwareGate(conn, release, candidates, score, mediaType, mediaId, prepare):
+    """
+    The release an automatic download takes once a fresh malware report on its choice is
+    accounted for, or None while the download is held, see mesh.holds. Never raises.
+    """
+    from app.db import get_pool
+    from app.services.mesh import holds
+
+    def rank(candidate):
+        return convergence.rankKey(candidate)
+
+    try:
+        if conn is not None:
+            return await holds.gate(conn, release, candidates, score, rank, mediaType, mediaId, prepare)
+        pool = await get_pool()
+        async with pool.acquire() as poolConn:
+            return await holds.gate(poolConn, release, candidates, score, rank, mediaType, mediaId, prepare)
+    except Exception as e:
+        print(f"Could not check fresh malware reports for {release.title}: {e}")
+        return release
+
+
 # How many times a search picks again after its choice turns out to be blocklisted by hash.
 _BLOCKED_RESELECT_LIMIT = 3
 
@@ -173,22 +187,148 @@ SITE_CHECKS_PER_SELECTION = 3
 
 
 async def _isReleaseHashBlocked(conn, release, media_type, media_id) -> bool:
-    """True when the release's info hash, from the release or its magnet, is on the blocklist."""
+    """
+    True when the release's info hash, from the release or its magnet, is on the blocklist,
+    or a mesh member reported it as malware and this instance's own check of its file list
+    confirmed it. Only automatic downloads call this.
+    """
     from app.db import get_pool
     from app.services import hash_blocklist
+    from app.services.mesh import reports
 
     infoHash = release.info_hash or hash_blocklist.infoHashFromSource(release.magnet)
     if not infoHash:
         return False
+
+    async def check(checkConn) -> bool:
+        if await hash_blocklist.isHashBlocked(checkConn, infoHash, media_type, media_id):
+            return True
+        if await reports.isMalwareConfirmed(checkConn, hash_blocklist.normalizeHash(infoHash)):
+            print(f"Skipping {release.title}. Mesh members reported it as malware and Kinora's check confirmed it")
+            return True
+        return False
+
     try:
         if conn is not None:
-            return await hash_blocklist.isHashBlocked(conn, infoHash, media_type, media_id)
+            return await check(conn)
         pool = await get_pool()
         async with pool.acquire() as poolConn:
-            return await hash_blocklist.isHashBlocked(poolConn, infoHash, media_type, media_id)
+            return await check(poolConn)
     except Exception as e:
         print(f"Could not check the hash blocklist for {release.title}: {e}")
         return False
+
+
+def _releaseHash(release) -> str:
+    return (release.info_hash or "").lower()
+
+
+async def _meshScreen(
+    releases: List[TorrentRelease], mediaKey: Optional[str] = None
+) -> Tuple[List[TorrentRelease], Set[str]]:
+    """
+    Leave out releases mesh members reported as malware once this instance's own check of
+    the file list confirmed the report, and return the hashes to rank below alternatives,
+    for automatic selection: the ones reported dead and the reported ones whose check is
+    still pending, which are also moved to the front of the check queue. A report the check
+    found no forbidden files for changes nothing here. Releases without a known hash pass
+    through and are checked again by _isReleaseHashBlocked once their magnet is resolved.
+
+    Each release also gets the members' confirmations for the item, whether a member has it
+    now, their download speed and the release facts aged global keys agree on, which only break
+    ties between releases the profile scores the same, see convergence.rankKey. It gets what members agree its files hold, which the profile
+    scorer reads in place of the title's claims, see truth.scoringView, and the item
+    members agree an ambiguous name was matched to, see titles.hintMatches.
+    """
+    from app.db import get_pool
+    from app.services.mesh import globalrecords, globaluse, peers, reports, titles, truth, verify
+
+    hashes = [_releaseHash(r) for r in releases if r.info_hash]
+    if not hashes:
+        return releases, set()
+    try:
+        pool = await get_pool()
+        async with pool.acquire() as conn:
+            flags = await reports.releaseFlags(conn, hashes)
+            pending = [
+                h
+                for h, f in flags.items()
+                if reports.malwareCounts(f["malware"]) and f["malware"]["verification"] == "pending"
+            ]
+            await verify.prioritize(conn, pending)
+            # The releases most likely to be downloaded get the global reports at their key positions fetched.
+            likely = sorted((r for r in releases if r.info_hash), key=lambda r: -(r.seeders or 0))
+            await globaluse.requestReports(conn, [_releaseHash(r) for r in likely[: globaluse.LOOKUPS_PER_CALL]])
+            convergence.annotate(releases, await convergence.signals(conn, hashes, mediaKey))
+            convergence.annotateHave(releases, await peers.memberHashes(conn, hashes))
+            convergence.annotateGlobalFacts(
+                releases,
+                await globaluse.releaseFactKeys(
+                    conn, [(_releaseHash(r), globalrecords.titleDigest(r.title)) for r in releases if r.info_hash]
+                ),
+            )
+            truth.annotate(releases, await truth.consensus(conn, hashes))
+            titles.annotate(
+                releases, await titles.lookup(conn, hashes, [titles.nameDigest(r.title) for r in releases])
+            )
+            await titles.markLocalMatches(conn, releases)
+    except Exception as e:
+        print(f"Could not read mesh reports: {e}")
+        return releases, set()
+    if not flags:
+        return releases, set()
+
+    def confirmed(release) -> bool:
+        malware = (flags.get(_releaseHash(release)) or {}).get("malware")
+        return bool(malware and malware["verification"] == "confirmed")
+
+    kept = [r for r in releases if not confirmed(r)]
+    if len(kept) < len(releases):
+        print(f"Skipped {len(releases) - len(kept)} release(s) Kinora confirmed as malware that members reported")
+    return kept, {h for h, f in flags.items() if f["dead"]} | set(pending)
+
+
+def _preferAlive(releases: List[TorrentRelease], dead: Set[str]) -> List[TorrentRelease]:
+    """The releases not reported dead, or all of them when every one was."""
+    alive = [r for r in releases if _releaseHash(r) not in dead]
+    return alive or releases
+
+
+async def _meshCachedSites(query: str, scope: str, indexers) -> dict:
+    """The built-in indexers among indexers that the mesh search cache answers for this query. Never raises."""
+    names = [
+        indexer.name
+        for indexer in indexers
+        if getattr(indexer, "name", None) in BUILTIN_SITES and custom_indexers.byName(indexer.name) is not indexer
+    ]
+    if not names:
+        return {}
+    try:
+        from app.db import get_pool
+        from app.services.mesh import searchcache
+
+        pool = await get_pool()
+        async with pool.acquire() as conn:
+            return await searchcache.cachedSites(conn, query, scope, names)
+    except Exception as e:
+        print(f"Could not read the mesh search cache for '{query}': {e}")
+        return {}
+
+
+def _releaseSite(release) -> Optional[str]:
+    """The site a release was listed on, the one a member named for a release known only from the mesh."""
+    mesh = (release.raw_data or {}).get("mesh") if isinstance(release.raw_data, dict) else None
+    return mesh.get("site") if mesh else release.indexer
+
+
+async def _cachedReleases(query, media_type, cached, live, limit) -> List[TorrentRelease]:
+    """Index rows from the sites the search cache answered for, leaving out what the live sweep returned."""
+    liveKeys = {release_index.dedupeKey(r) for r in live}
+    rows = await release_index.searchLocal(query, media_type=media_type, limit=limit)
+    found = [r for r in rows if _releaseSite(r) in cached and release_index.dedupeKey(r) not in liveKeys]
+    for release in found:
+        release.raw_data = {**(release.raw_data or {}), "search_cache": True}
+    return await release_trust.annotate(found)
 
 
 async def _load_match_target(conn, media_type, media_id, query, episode_target=None):
@@ -207,12 +347,12 @@ async def _load_match_target(conn, media_type, media_id, query, episode_target=N
     if not media_id or media_type not in ("movie", "show", "anime", "album"):
         return None
     sql = {
-        "movie": "SELECT title, original_title, release_date AS item_date, metadata FROM movies WHERE id = $1",
-        "show": "SELECT title, original_title, first_air_date AS item_date, metadata FROM shows WHERE id = $1",
-        "anime": "SELECT title, original_title, release_date AS item_date, metadata FROM anime WHERE id = $1",
+        "movie": "SELECT title, original_title, release_date AS item_date, metadata, tmdb_id AS external_id FROM movies WHERE id = $1",
+        "show": "SELECT title, original_title, first_air_date AS item_date, metadata, tmdb_id AS external_id FROM shows WHERE id = $1",
+        "anime": "SELECT title, original_title, release_date AS item_date, metadata, anilist_id AS external_id FROM anime WHERE id = $1",
         "album": (
             "SELECT a.title, NULL AS original_title, a.release_date AS item_date, NULL::jsonb AS metadata, "
-            "ar.name AS artist FROM albums a LEFT JOIN artists ar ON ar.id = a.artist_id WHERE a.id = $1"
+            "ar.name AS artist, a.deezer_id AS external_id FROM albums a LEFT JOIN artists ar ON ar.id = a.artist_id WHERE a.id = $1"
         ),
     }[media_type]
     try:
@@ -258,6 +398,7 @@ async def _load_match_target(conn, media_type, media_id, query, episode_target=N
         singleEpisode=singleEpisode,
         episodes=episodes,
         artist=row["artist"] if media_type == "album" else None,
+        mediaKey=convergence.mediaKeyFor(media_type, row["external_id"]),
     )
 
 
@@ -299,7 +440,7 @@ async def _notify_template_blocked(media_type, media_id, query, rejected, templa
 
         name = {"trusted": "Trusted", "balanced": "Balanced"}.get(template or "", template or "")
         await create_notification(
-            type=f"template_blocked_{media_type}_{media_id}",
+            type=f"{notifications.TEMPLATE_BLOCKED_PREFIX}{media_type}_{media_id}",
             title=f"No allowed release for {query}",
             message=(
                 f"Found {rejected} release(s), none allowed by the {name} template. "
@@ -321,7 +462,7 @@ async def _fetch_blocklisted_titles(conn, media_type, media_id) -> set:
     """
     if conn is None or media_id is None or not media_type:
         return set()
-    normalized = "album" if media_type in ("music", "track", "album") else media_type
+    normalized = media_types.downloadKey(media_type) or media_type
     try:
         rows = await conn.fetch(
             "SELECT release_title FROM blocklist WHERE media_type = $1 AND media_id = $2",
@@ -448,17 +589,31 @@ class SearchEngine:
         if cached is not None:
             return [TorrentRelease.from_dict(item) for item in cached][:max_results]
 
-        if search_stats is not None:
+        # Built-in sites a mesh member searched for the same query lately are answered from the
+        # release index, which already holds that member's results, instead of searched again.
+        mesh_cached = await _meshCachedSites(query, scope, indexers)
+        if mesh_cached:
+            print(f"Search cache: {', '.join(sorted(mesh_cached))} searched for '{query}' by a mesh member lately")
+        live_indexers = [indexer for indexer in indexers if getattr(indexer, "name", None) not in mesh_cached]
+
+        if search_stats is not None and live_indexers:
             search_stats["live_queries"] = search_stats.get("live_queries", 0) + 1
 
-        for indexer in indexers:
+        # Errors of this sweep alone, so an indexer that failed an earlier sweep of the same
+        # search still counts as answering this one.
+        call_stats: dict = {}
+        task_names = {}
+        for indexer in live_indexers:
             task = asyncio.create_task(
-                self._search_indexer_with_retry(indexer, query, category, limit_per_indexer, max_retries, search_stats)
+                self._search_indexer_with_retry(indexer, query, category, limit_per_indexer, max_retries, call_stats)
             )
             tasks.append(task)
+            task_names[task] = getattr(indexer, "name", str(indexer))
 
-        # Run with timeout, preserving partial results
-        done, pending = await asyncio.wait(tasks, timeout=timeout, return_when=asyncio.ALL_COMPLETED)
+        # Run with timeout, preserving partial results. Every site may have been answered from the cache.
+        done, pending = (
+            await asyncio.wait(tasks, timeout=timeout, return_when=asyncio.ALL_COMPLETED) if tasks else (set(), set())
+        )
 
         # Cancel pending tasks
         for task in pending:
@@ -477,12 +632,25 @@ class SearchEngine:
             except Exception as e:
                 print(f"Indexer error: {e}")
 
+        call_errors = call_stats.get("indexer_errors", {})
+        if search_stats is not None and call_errors:
+            search_stats.setdefault("indexer_errors", {}).update(call_errors)
+
         # When every indexer failed or timed out, the empty result says nothing about
         # whether the item exists, so callers leave the search backoff unchanged.
-        if search_stats is not None and indexers:
-            failed = len(search_stats.get("indexer_errors", {})) + len(pending)
-            if not all_releases and failed >= len(indexers):
+        if search_stats is not None and live_indexers:
+            failed = len(call_errors) + len(pending)
+            if not all_releases and not mesh_cached and failed >= len(live_indexers):
                 search_stats["all_indexers_failed"] = True
+
+        # Each site that answered goes in the search log, which proactive indexing reads and
+        # the mesh node shares as finished searches.
+        answered = {
+            name: len(task.result())
+            for task, name in task_names.items()
+            if task in done and not task.cancelled() and task.exception() is None and name not in call_errors
+        }
+        await search_log.recordSearch(query, scope, answered)
 
         # Merge copies of the same torrent (by hash, or title and size) and set each
         # release's trust category, so a copy found through ext.to and through 1337x
@@ -492,6 +660,11 @@ class SearchEngine:
         # Persist everything the live sweep saw into the local release index so
         # future searches can answer locally.
         await release_index.upsertReleases(unique_releases)
+
+        # Rows for the sites answered from the cache join the result and are never written
+        # back, so a release known only from a member never becomes this instance's own.
+        if mesh_cached:
+            unique_releases += await _cachedReleases(query, media_type, mesh_cached, unique_releases, max_results)
 
         # Limit total results
         result = unique_releases[:max_results]
@@ -571,11 +744,14 @@ class SearchEngine:
         When site_deferred is a list, releases that pass every gate except a Balanced
         site rejection a detail page could reverse are added to it instead of dropped.
         """
-        template = getattr(profile, "safety_template", "open")
+        template = getattr(profile, "safety_template", release_trust.FALLBACK_TEMPLATE)
         filtered_releases = []
         for release in releases:
-            # Skip releases of a different title, year, season or episode.
-            if not release_matching.releaseMatches(release.title, match_target):
+            # Skip releases of a different title, year, season or episode. Members' agreed
+            # title match only helps a name the local matcher could not match.
+            if not release_matching.releaseMatches(release.title, match_target) and not titles.hintMatches(
+                release, match_target
+            ):
                 continue
             if match_target is not None and match_target.releaseCheck and not match_target.releaseCheck(release):
                 continue
@@ -613,6 +789,7 @@ class SearchEngine:
         if not filtered_releases:
             return None
 
+        _collectCandidates(filtered_releases)
         return media_profile_service.select_best_release(
             filtered_releases,
             profile,
@@ -632,7 +809,40 @@ class SearchEngine:
         match_target=None,
         rejection_stats: Optional[dict] = None,
     ) -> Optional[TorrentRelease]:
-        """_filter_and_select, then a detail-page site check of deferred releases that would outrank its pick."""
+        """
+        _filter_and_select, then a detail-page site check of deferred releases that would outrank
+        its pick. Releases mesh members reported as malware are left out once Kinora's own
+        check confirmed the report, and ones reported dead or with that check still pending
+        are chosen only when no other release qualifies.
+        """
+        releases, dead = await _meshScreen(releases, getattr(match_target, "mediaKey", None))
+        arguments = (
+            profile,
+            media_type,
+            preferred_uploaders,
+            blocked_uploaders,
+            blocklisted_titles,
+            match_target,
+            rejection_stats,
+        )
+        if dead:
+            best = await self._select_screened([r for r in releases if _releaseHash(r) not in dead], *arguments)
+            if best:
+                return best
+            releases = [r for r in releases if _releaseHash(r) in dead]
+        return await self._select_screened(releases, *arguments)
+
+    async def _select_screened(
+        self,
+        releases: List[TorrentRelease],
+        profile: MediaProfile,
+        media_type: Optional[str],
+        preferred_uploaders: Optional[List[str]],
+        blocked_uploaders: Optional[List[str]],
+        blocklisted_titles: Optional[set],
+        match_target=None,
+        rejection_stats: Optional[dict] = None,
+    ) -> Optional[TorrentRelease]:
         deferred: List[TorrentRelease] = []
         best = self._filter_and_select(
             releases,
@@ -663,7 +873,7 @@ class SearchEngine:
         SITE_CHECKS_PER_SELECTION of them, so a search costs at most that many page reads.
         Each site list read is stored in the release index so later searches already know it.
         """
-        template = getattr(profile, "safety_template", "open")
+        template = getattr(profile, "safety_template", release_trust.FALLBACK_TEMPLATE)
         bestRank = rank(best) if best is not None else None
         checked = 0
         for release in sorted(deferred, key=rank, reverse=True):
@@ -867,7 +1077,6 @@ class SearchEngine:
         query: str,
         profile: MediaProfile,
         save_path: Optional[str] = None,
-        category: Optional[str] = None,
         tags: Optional[List[str]] = None,
         preferred_uploaders: Optional[List[str]] = None,
         blocked_uploaders: Optional[List[str]] = None,
@@ -875,7 +1084,7 @@ class SearchEngine:
         history_conn=None,
         history_media_id: Optional[int] = None,
         current_quality: Optional[str] = None,
-        grab_mode: str = "auto",
+        download_mode: str = "auto",
         upgrade_allowed: Optional[bool] = None,
         search_stats: Optional[dict] = None,
         episode_target: Optional[dict] = None,
@@ -884,7 +1093,7 @@ class SearchEngine:
         Search with cascading quality, select best, and download.
         Returns torrent hash if successful. When history_conn and history_media_id
         are provided, records a download_history row (with the re-addable source).
-        When current_quality is provided, only grabs a release that is an upgrade;
+        When current_quality is provided, only downloads a release that is an upgrade;
         upgrade_allowed is the effective per-item decision (item override, else profile)
         and lets a per-item override drive the upgrade regardless of the profile default.
         episode_target (season, episode, absolute_episode) aims a show or anime search at
@@ -895,6 +1104,8 @@ class SearchEngine:
         """
         if search_stats is None:
             search_stats = {}
+        # The indexer search category and the download client category both come from the media type.
+        category = media_types.categoryOf(media_type)
         # Skip releases the user has blocklisted for this item (auto-search only).
         blocklisted_titles = set(await _fetch_blocklisted_titles(history_conn, media_type, history_media_id) or ())
         match_target = await _load_match_target(history_conn, media_type, history_media_id, query, episode_target)
@@ -904,6 +1115,8 @@ class SearchEngine:
             )
         # The item's ids, for indexers that search by IMDb, TMDB or TVDB id.
         itemContext = await search_context.forItem(history_conn, media_type, history_media_id, match_target)
+        candidates: List[TorrentRelease] = []
+        _selectionCandidates.set(candidates)
         for _attempt in range(_BLOCKED_RESELECT_LIMIT):
             with search_context.using(itemContext):
                 best_release = await self.cascading_search(
@@ -940,7 +1153,7 @@ class SearchEngine:
                 ):
                     return None
 
-            # Resolve the magnet on demand for the one release we are grabbing, then
+            # Resolve the magnet on demand for the one release we are downloading, then
             # skip it and pick again when its hash failed validation before.
             await self.resolve_download_source(best_release)
             if not await _isReleaseHashBlocked(history_conn, best_release, media_type, history_media_id):
@@ -948,6 +1161,27 @@ class SearchEngine:
             print(f"Skipping blocklisted torrent: {best_release.title}")
             blocklisted_titles.add((best_release.title or "").strip().lower())
         else:
+            _selectionCandidates.set(None)
+            return None
+        _selectionCandidates.set(None)
+
+        def score(release):
+            return media_profile_service.score_release(
+                release, profile, preferred_uploaders, blocked_uploaders, media_type
+            )
+
+        async def prepare(release) -> bool:
+            if current_quality and not media_profile_service.needs_upgrade(
+                current_quality, release.quality, profile, media_type, upgrade_allowed=upgrade_allowed
+            ):
+                return False
+            await self.resolve_download_source(release)
+            return not await _isReleaseHashBlocked(history_conn, release, media_type, history_media_id)
+
+        best_release = await _malwareGate(
+            history_conn, best_release, candidates, score, media_type, history_media_id, prepare
+        )
+        if best_release is None:
             return None
 
         # Prefer .torrent file if available, fallback to magnet
@@ -968,7 +1202,12 @@ class SearchEngine:
             # takes precedence.
             root_folder_id = None
             if save_path is None:
-                folder = await _resolve_grab_folder(history_conn, media_type, history_media_id)
+                folder = await _resolve_download_folder(history_conn, media_type, history_media_id)
+                if not await seeding_rules.folderHasRoom(history_conn, folder, best_release.size):
+                    print(
+                        f"Skipping {best_release.title}. The download folder would drop below the minimum free space"
+                    )
+                    return None
                 if folder:
                     save_path = folder["download_path"]
                     root_folder_id = folder["id"]
@@ -994,8 +1233,8 @@ class SearchEngine:
                     best_release,
                     history_media_id,
                     media_type or "movie",
-                    grab_mode=grab_mode,
-                    was_upgrade=(grab_mode == "upgrade"),
+                    download_mode=download_mode,
+                    was_upgrade=(download_mode == "upgrade"),
                     root_folder_id=root_folder_id,
                     safety_template=getattr(profile, "safety_template", None),
                 )
@@ -1015,12 +1254,17 @@ class SearchEngine:
             print(f"Error adding torrent to client: {e}")
             return None
 
-    async def get_rss_updates(self) -> List[TorrentRelease]:
+    async def get_rss_updates(
+        self, skip_feeds: Optional[Set[str]] = None, feed_counts: Optional[dict] = None
+    ) -> List[TorrentRelease]:
         """
         Get recent releases from all indexers (RSS monitoring).
         Pulls the newest-uploads stream per category so shows, anime, and music are
         covered rather than only movies, deduplicates across feeds, and persists
         everything into the local release index.
+
+        skip_feeds names built-in feeds a mesh member polls this time, see mesh.work.
+        feed_counts, when given, gets the item count of each built-in feed that answered.
         """
         # (indexer, category) per feed. 1337x new-upload listings are per category,
         # YTS covers movies, Nyaa's RSS covers anime.
@@ -1032,7 +1276,10 @@ class SearchEngine:
             (yts_indexer, None),
             (self.nyaa_indexer, None),
         ]
-        # User-defined indexers enabled for RSS read their own newest-uploads feed.
+        skip = skip_feeds or set()
+        feeds = [(indexer, category) for indexer, category in feeds if feedId(indexer.name, category) not in skip]
+        # User-defined indexers enabled for RSS read their own newest-uploads feed. They are
+        # never split with mesh members, since their feeds may carry passkeys.
         await custom_indexers.ensureLoaded()
         feeds.extend((indexer, None) for indexer in custom_indexers.rssIndexers())
 
@@ -1041,10 +1288,13 @@ class SearchEngine:
 
         all_releases = []
         seen_keys = set()
-        for result in results:
+        for (indexer, category), result in zip(feeds, results):
             if isinstance(result, Exception):
                 print(f"Indexer RSS error: {result}")
                 continue
+            feed = feedId(indexer.name, category) if custom_indexers.byName(indexer.name) is not indexer else None
+            if feed and feed_counts is not None:
+                feed_counts[feed] = len(result)
             for release in result:
                 key = release_index.dedupeKey(release)
                 if key in seen_keys:
@@ -1156,7 +1406,7 @@ class SearchEngine:
         if selected_indexers:
             print(f"Selected indexers: {selected_indexers}")
 
-        template = getattr(profile, "safety_template", "open")
+        template = getattr(profile, "safety_template", release_trust.FALLBACK_TEMPLATE)
 
         def music_filter(candidates, deferred):
             """
@@ -1191,6 +1441,7 @@ class SearchEngine:
                 elif min_tier is not None:
                     continue
                 (deferred if needsSiteCheck else kept).append(release)
+            _collectCandidates(kept)
             return kept
 
         def rank(release):
@@ -1198,14 +1449,15 @@ class SearchEngine:
 
         # Local index pass first: zero indexer round trips when the album is known.
         local_deferred: List[TorrentRelease] = []
-        local_candidates = music_filter(
+        local_screened, local_dead = await _meshScreen(
             await release_trust.annotate(
                 await release_index.searchLocal(
                     query, media_type="music", limit=200, max_age_days=LOCAL_INDEX_MAX_AGE_DAYS
                 )
             ),
-            local_deferred,
+            getattr(match_target, "mediaKey", None),
         )
+        local_candidates = _preferAlive(music_filter(local_screened, local_deferred), local_dead)
         if local_candidates or local_deferred:
             best_release = self._select_best_music_release(local_candidates, profile, preferred_uploaders)
             best_release = await self._confirm_deferred_sites(best_release, local_deferred, profile, rank)
@@ -1222,7 +1474,7 @@ class SearchEngine:
 
             releases = await self.search_all_indexers(
                 search_query,
-                category="music",
+                category=media_types.ALBUM.category,
                 limit_per_indexer=50,
                 media_type="music",
                 selected_indexers=selected_indexers,
@@ -1236,7 +1488,8 @@ class SearchEngine:
                 continue
 
             deferred: List[TorrentRelease] = []
-            filtered_releases = music_filter(releases, deferred)
+            releases, dead = await _meshScreen(releases, getattr(match_target, "mediaKey", None))
+            filtered_releases = _preferAlive(music_filter(releases, deferred), dead)
 
             if not filtered_releases and not deferred:
                 continue
@@ -1285,10 +1538,13 @@ class SearchEngine:
         return releases[0]
 
     def _music_rank(self, release: TorrentRelease, preferred_uploaders: Optional[List[str]] = None) -> tuple:
-        """Music ranking key, by quality tier, then preferred uploader, then seeders."""
+        """
+        Music ranking key, by quality tier, then preferred uploader, then seeders, with the
+        mesh confirmations and download speed breaking only a tie on all three.
+        """
         tier_score = music_quality.rank(self._release_tier(release))
         uploader_score = 1 if preferred_uploaders and release.uploader in preferred_uploaders else 0
-        return (tier_score, uploader_score, release.seeders or 0)
+        return (tier_score, uploader_score, release.seeders or 0, *convergence.rankKey(release))
 
     async def search_music_and_download(
         self,
@@ -1301,7 +1557,7 @@ class SearchEngine:
         history_conn=None,
         history_media_id: Optional[int] = None,
         current_quality: Optional[str] = None,
-        grab_mode: str = "auto",
+        download_mode: str = "auto",
         upgrade_allowed: Optional[bool] = None,
         search_stats: Optional[dict] = None,
     ) -> Optional[str]:
@@ -1310,17 +1566,19 @@ class SearchEngine:
         and download. Returns torrent hash if successful. When history_conn and
         history_media_id are provided, records a download_history row.
 
-        For an upgrade (grab_mode 'upgrade' with current_quality set as the album's
+        For an upgrade (download_mode 'upgrade' with current_quality set as the album's
         current tier), the search only considers tiers above the current one and only
         proceeds when the found release beats it.
         """
-        upgrade = grab_mode == "upgrade" and current_quality is not None
+        upgrade = download_mode == "upgrade" and current_quality is not None
         if search_stats is None:
             search_stats = {}
         blocklisted_titles = set(await _fetch_blocklisted_titles(history_conn, "album", history_media_id) or ())
         match_target = await _load_match_target(history_conn, "album", history_media_id, query)
         # The artist and album, for indexers that search those fields.
         itemContext = await search_context.forItem(history_conn, "album", history_media_id, match_target)
+        candidates: List[TorrentRelease] = []
+        _selectionCandidates.set(candidates)
         for _attempt in range(_BLOCKED_RESELECT_LIMIT):
             with search_context.using(itemContext):
                 best_release = await self.music_cascading_search(
@@ -1351,7 +1609,7 @@ class SearchEngine:
                 if not music_quality.needs_music_upgrade(current_quality, candidate_tier, profile, upgrade_allowed):
                     return None
 
-            # Resolve the magnet on demand for the one release we are grabbing, then
+            # Resolve the magnet on demand for the one release we are downloading, then
             # skip it and pick again when its hash failed validation before.
             await self.resolve_download_source(best_release)
             if not await _isReleaseHashBlocked(history_conn, best_release, "album", history_media_id):
@@ -1359,6 +1617,26 @@ class SearchEngine:
             print(f"Skipping blocklisted torrent: {best_release.title}")
             blocklisted_titles.add((best_release.title or "").strip().lower())
         else:
+            _selectionCandidates.set(None)
+            return None
+        _selectionCandidates.set(None)
+
+        def musicScore(release):
+            # The profile's part of the music rank, the quality tier and the preferred uploader.
+            return self._music_rank(release, preferred_uploaders)[:2]
+
+        async def prepareMusic(release) -> bool:
+            if upgrade and not music_quality.needs_music_upgrade(
+                current_quality, self._release_tier(release), profile, upgrade_allowed
+            ):
+                return False
+            await self.resolve_download_source(release)
+            return not await _isReleaseHashBlocked(history_conn, release, "album", history_media_id)
+
+        best_release = await _malwareGate(
+            history_conn, best_release, candidates, musicScore, "album", history_media_id, prepareMusic
+        )
+        if best_release is None:
             return None
 
         torrent_source = best_release.torrent_url or best_release.magnet
@@ -1376,7 +1654,12 @@ class SearchEngine:
             # Resolve the paired music root folder (hardlink folder + organize target).
             root_folder_id = None
             if save_path is None:
-                folder = await _resolve_grab_folder(history_conn, "album", history_media_id)
+                folder = await _resolve_download_folder(history_conn, "album", history_media_id)
+                if not await seeding_rules.folderHasRoom(history_conn, folder, best_release.size):
+                    print(
+                        f"Skipping {best_release.title}. The download folder would drop below the minimum free space"
+                    )
+                    return None
                 if folder:
                     save_path = folder["download_path"]
                     root_folder_id = folder["id"]
@@ -1386,7 +1669,7 @@ class SearchEngine:
             torrent_hash = await client.add_torrent(
                 torrent=torrent_source,
                 save_path=save_path,
-                category="music",
+                category=media_types.ALBUM.category,
                 tags=validation_tags,
                 paused=True,
             )
@@ -1402,8 +1685,8 @@ class SearchEngine:
                     best_release,
                     history_media_id,
                     "album",
-                    grab_mode=grab_mode,
-                    was_upgrade=(grab_mode == "upgrade"),
+                    download_mode=download_mode,
+                    was_upgrade=(download_mode == "upgrade"),
                     root_folder_id=root_folder_id,
                     safety_template=getattr(profile, "safety_template", None),
                 )

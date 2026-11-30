@@ -1,12 +1,16 @@
 """
 Permission system definitions and core functions.
 
-Provides permission definitions, hierarchy mappings, default groups,
-and database query functions for checking user permissions.
+This module is the only list of permissions, their implications, the system groups and the
+media type to permission mapping. The API validates group permissions against PERMISSIONS,
+serves the implications on GET /permissions, and syncSystemGroups writes DEFAULT_GROUPS to
+the permission_groups table.
 """
 
-from typing import Dict, List, Set, Any
+from typing import Dict, Iterable, List, Optional, Set, Any
 import asyncpg
+
+from app.services import media_types
 
 # Permission definitions with display name and category
 # Format: 'permission.name': {'displayName': 'Display Name', 'category': 'category'}
@@ -174,52 +178,78 @@ PERMISSIONS: Dict[str, Dict[str, str]] = {
 # Permission hierarchy - parent permissions grant child permissions
 # When a user has a parent permission, they implicitly have all child permissions
 PERMISSION_HIERARCHY: Dict[str, List[str]] = {
-    "system.admin": [
-        "system.settings",
-        "system.users",
-        "system.groups",
-        "system.logs",
-        "system.downloads",
-        "movies.view",
-        "movies.manage",
-        "movies.request",
-        "movies.approve",
-        "movies.download",
-        "shows.view",
-        "shows.manage",
-        "shows.request",
-        "shows.approve",
-        "shows.download",
-        "anime.view",
-        "anime.manage",
-        "anime.request",
-        "anime.approve",
-        "anime.download",
-        "music.view",
-        "music.manage",
-        "music.request",
-        "music.approve",
-        "music.download",
-        "requests.view",
-        "requests.manage",
-        "users.password.self",
-        "users.password.reset",
-    ],
+    # system.admin grants every other permission.
+    "system.admin": [name for name in PERMISSIONS if name != "system.admin"],
     "system.users": ["users.password.reset"],
     "movies.manage": ["movies.view", "movies.download"],
     "movies.approve": ["movies.view", "requests.view"],
+    "movies.request": ["movies.view"],
+    "movies.download": ["movies.view"],
     "shows.manage": ["shows.view", "shows.download"],
     "shows.approve": ["shows.view", "requests.view"],
+    "shows.request": ["shows.view"],
+    "shows.download": ["shows.view"],
     "anime.manage": ["anime.view", "anime.download"],
     "anime.approve": ["anime.view", "requests.view"],
+    "anime.request": ["anime.view"],
+    "anime.download": ["anime.view"],
     "music.manage": ["music.view", "music.download"],
     "music.approve": ["music.view", "requests.view"],
-    "requests.manage": ["requests.view"],
+    "music.request": ["music.view"],
+    "music.download": ["music.view"],
+    "requests.manage": ["requests.view", "movies.approve", "shows.approve", "anime.approve", "music.approve"],
+}
+# requests.manage approves requests of every media type. Requesting and downloading imply
+# viewing the library they act on. Managing a library does not imply approving, because
+# approving reviews other users' requests and stays a separate grant. Neither managing nor
+# approving implies requesting. A manager adds media directly, and approving is a review role
+# kept apart from submitting requests.
+
+
+# Permission prefix for each media type name a route, request or page can use. Every name and
+# alias resolves to the library that owns it, which is the media type's scope.
+MEDIA_PERMISSION_PREFIX: Dict[str, str] = {
+    name: media_types.scopeOf(name) for name in (*media_types.BY_KEY, *media_types.ALIASES)
 }
 
+# Permission prefix of every media library.
+MEDIA_LIBRARY_PREFIXES: List[str] = list(media_types.SCOPES)
 
-# Default permission groups with their configurations
-# These are created during initial setup and marked as system groups
+
+def mediaPermission(mediaType: Optional[str], action: str) -> str:
+    """
+    Permission name for an action on a media type, such as movies.manage for ("movie", "manage").
+    An unknown media type maps to system.admin, so only administrators pass the check.
+    """
+    prefix = MEDIA_PERMISSION_PREFIX.get((mediaType or "").lower())
+    return f"{prefix}.{action}" if prefix else "system.admin"
+
+
+def canApproveRequestsWith(permissions: Iterable[str]) -> bool:
+    """True when the expanded permissions approve requests for at least one media library."""
+    held = set(permissions)
+    return any(f"{prefix}.approve" in held for prefix in MEDIA_LIBRARY_PREFIXES)
+
+
+def canRequestMediaWith(permissions: Iterable[str]) -> bool:
+    """True when the expanded permissions submit requests for at least one media library."""
+    held = set(permissions)
+    return any(f"{prefix}.request" in held for prefix in MEDIA_LIBRARY_PREFIXES)
+
+
+def impliedPermissions(permission: str) -> List[str]:
+    """Every permission granted by holding this one, following the hierarchy through each level."""
+    return sorted(expandPermissions({permission}) - {permission})
+
+
+def unknownPermissions(names: Iterable[str]) -> List[str]:
+    """Names in the list that PERMISSIONS does not define."""
+    return sorted(set(names) - PERMISSIONS.keys())
+
+
+# System permission groups. syncSystemGroups writes their name, display name, description,
+# color and priority on every start. The permissions are written only when a group is created,
+# because administrators can change the permissions of a system group afterwards.
 DEFAULT_GROUPS: List[Dict[str, Any]] = [
     {
         "name": "administrator",
@@ -305,6 +335,45 @@ DEFAULT_GROUPS: List[Dict[str, Any]] = [
         ],
     },
 ]
+
+# Group the first account joins, through the register form or an auth provider.
+FIRST_USER_GROUP = "administrator"
+# Group every later self-registered account joins.
+SELF_REGISTERED_GROUP = "media_manager"
+
+
+async def syncSystemGroups(conn: asyncpg.Connection) -> None:
+    """
+    Write DEFAULT_GROUPS to permission_groups. A missing system group is created with its
+    default permissions. An existing one gets the display name, description, color and
+    priority from the code and keeps its permissions.
+    """
+    async with conn.transaction():
+        for group in DEFAULT_GROUPS:
+            row = await conn.fetchrow(
+                """
+                INSERT INTO permission_groups (name, display_name, description, color, is_system, priority)
+                VALUES ($1, $2, $3, $4, TRUE, $5)
+                ON CONFLICT (name) DO UPDATE SET
+                    display_name = EXCLUDED.display_name,
+                    description = EXCLUDED.description,
+                    color = EXCLUDED.color,
+                    is_system = TRUE,
+                    priority = EXCLUDED.priority
+                RETURNING id, (xmax = 0) AS created
+                """,
+                group["name"],
+                group["displayName"],
+                group["description"],
+                group["color"],
+                group["priority"],
+            )
+            if row["created"]:
+                await conn.executemany(
+                    "INSERT INTO permission_group_permissions (group_id, permission_name) VALUES ($1, $2) "
+                    "ON CONFLICT DO NOTHING",
+                    [(row["id"], name) for name in group["permissions"]],
+                )
 
 
 def expandPermissions(permissions: Set[str]) -> Set[str]:

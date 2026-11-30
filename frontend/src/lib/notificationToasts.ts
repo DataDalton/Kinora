@@ -1,40 +1,18 @@
 import type { ToastApi, ToastOptions } from "@/components/toast/types";
 import type { AppNotification } from "@/types/notifications";
 
-// Which server notifications also appear as a toast. Anything not listed stays in the
-// bell only, which covers routine events such as the VPN coming back or a port change.
-const POPUP_POLICY: Record<
-	string,
-	{ persistent?: boolean; sound?: boolean; media?: boolean }
-> = {
-	// Downloads have stopped, so these stay until dismissed and play the sound.
-	vpn_killswitch: { persistent: true, sound: true },
-	validation_failed: { persistent: true, sound: true },
-	// An automatic download is worth seeing but needs nothing, so it is quiet.
-	new_download: { media: true, sound: false },
-};
+// The backend sends each live notification with the page a click opens and, for the
+// types that also appear as a toast, how that toast behaves. A notification without a
+// toast policy stays in the bell only.
+interface ToastPolicy {
+	persistent: boolean;
+	sound: boolean;
+	media: boolean;
+}
 
-const MEDIA_ROUTES: Record<string, string> = {
-	movie: "/movies",
-	show: "/shows",
-	anime: "/anime",
-	album: "/music/album",
-};
-
-// Where the toast's main button goes, or null for no button.
-function destination(notification: AppNotification): string | null {
-	const data = notification.data ?? {};
-	const mediaRoute = MEDIA_ROUTES[String(data.media_type ?? "")];
-	if (mediaRoute && data.media_id != null) {
-		return `${mediaRoute}/${data.media_id}`;
-	}
-	if (
-		notification.type === "vpn_killswitch" ||
-		notification.type === "validation_failed"
-	) {
-		return "/downloads";
-	}
-	return null;
+interface LiveNotificationFields {
+	url: string;
+	toast: ToastPolicy | null;
 }
 
 export function showNotificationToast(
@@ -42,10 +20,9 @@ export function showNotificationToast(
 	toast: ToastApi,
 	navigate: (href: string) => void,
 ) {
-	const policy = POPUP_POLICY[notification.type];
+	const { url, toast: policy } = notification;
 	if (!policy) return;
 
-	const href = destination(notification);
 	const poster = notification.data?.poster;
 	const options: ToastOptions = {
 		description: notification.message ?? undefined,
@@ -54,9 +31,9 @@ export function showNotificationToast(
 		media: policy.media
 			? { poster: typeof poster === "string" ? poster : null }
 			: undefined,
-		actions: href
-			? [{ label: "View", primary: true, onClick: () => navigate(href) }]
-			: undefined,
+		actions: [
+			{ label: "View", primary: true, onClick: () => navigate(url) },
+		],
 	};
 	toast.show(notification.severity, notification.title, options);
 }

@@ -4,15 +4,25 @@ ENV DEBIAN_FRONTEND=noninteractive
 
 WORKDIR /app
 
-# Install system dependencies and uv
+# The PostgreSQL major version the compose files run. pg_dump refuses to dump a server
+# newer than itself, so the client comes from PostgreSQL's own repository at this version.
+ARG POSTGRES_MAJOR=18
+
+# Install system dependencies, the matching PostgreSQL client, and uv
 RUN apt-get update && apt-get install -y \
     gcc \
-    postgresql-client \
     ffmpeg \
     wget \
     util-linux \
     gnupg \
     curl \
+    ca-certificates \
+    && install -d /usr/share/postgresql-common/pgdg \
+    && curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+    && . /etc/os-release \
+    && echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" > /etc/apt/sources.list.d/pgdg.list \
+    && apt-get update \
+    && apt-get install -y postgresql-client-${POSTGRES_MAJOR} \
     && curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh \
     && rm -rf /var/lib/apt/lists/*
 

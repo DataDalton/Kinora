@@ -9,7 +9,6 @@ reports as gone are deleted.
 
 import asyncio
 import base64
-import hashlib
 import json
 import logging
 from dataclasses import dataclass
@@ -17,12 +16,12 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import aiohttp
 import asyncpg
-from cryptography.fernet import Fernet
 from cryptography.hazmat.primitives import serialization
 from py_vapid import Vapid01
 from pywebpush import WebPushException, webpush_async
 
-from app.core.config import settings
+from app.core.security import secretCipher
+from app.services import media_types, notifications
 from app.db import get_pool
 
 logger = logging.getLogger(__name__)
@@ -68,7 +67,7 @@ PUSH_CATEGORIES: Tuple[PushCategory, ...] = (
         description="A release was sent to the download client. Requesters get this for items they asked for.",
         adminOnly=False,
         defaultEnabled=True,
-        exactTypes=("new_download",),
+        exactTypes=(notifications.NEW_DOWNLOAD,),
     ),
     PushCategory(
         key="vpn",
@@ -76,7 +75,7 @@ PUSH_CATEGORIES: Tuple[PushCategory, ...] = (
         description="The VPN kill switch engaged or released, or the forwarded port changed.",
         adminOnly=True,
         defaultEnabled=True,
-        exactTypes=("vpn_killswitch", "vpn_restored", "port_drift"),
+        exactTypes=(notifications.VPN_KILLSWITCH, notifications.VPN_RESTORED, notifications.PORT_DRIFT),
     ),
     PushCategory(
         key="recovery",
@@ -84,7 +83,7 @@ PUSH_CATEGORIES: Tuple[PushCategory, ...] = (
         description="A stalled or failed download was recovered automatically.",
         adminOnly=True,
         defaultEnabled=True,
-        exactTypes=("auto_recovery",),
+        exactTypes=(notifications.AUTO_RECOVERY,),
     ),
     PushCategory(
         key="validation",
@@ -92,7 +91,7 @@ PUSH_CATEGORIES: Tuple[PushCategory, ...] = (
         description="A torrent failed validation and was removed.",
         adminOnly=True,
         defaultEnabled=True,
-        exactTypes=("validation_failed",),
+        exactTypes=(notifications.VALIDATION_FAILED,),
     ),
     PushCategory(
         key="indexers",
@@ -100,7 +99,7 @@ PUSH_CATEGORIES: Tuple[PushCategory, ...] = (
         description="An indexer stopped responding.",
         adminOnly=True,
         defaultEnabled=True,
-        typePrefixes=("indexer_unreachable_",),
+        typePrefixes=(notifications.INDEXER_UNREACHABLE_PREFIX,),
     ),
     PushCategory(
         key="templates",
@@ -108,7 +107,15 @@ PUSH_CATEGORIES: Tuple[PushCategory, ...] = (
         description="A search found releases, but the profile's safety template allowed none of them.",
         adminOnly=True,
         defaultEnabled=False,
-        typePrefixes=("template_blocked_",),
+        typePrefixes=(notifications.TEMPLATE_BLOCKED_PREFIX,),
+    ),
+    PushCategory(
+        key="mesh",
+        label="Mesh members",
+        description="Someone joined or was removed from one of your meshes, this instance was removed, a join failed, or an invite was used up.",
+        adminOnly=True,
+        defaultEnabled=True,
+        typePrefixes=(notifications.MESH_PREFIX,),
     ),
     PushCategory(
         key="system",
@@ -121,14 +128,6 @@ PUSH_CATEGORIES: Tuple[PushCategory, ...] = (
 
 FALLBACK_CATEGORY = PUSH_CATEGORIES[-1]
 CATEGORIES_BY_KEY = {category.key: category for category in PUSH_CATEGORIES}
-
-# Detail pages for the media types notifications carry in their data.
-MEDIA_PATHS = {
-    "movie": "/movies/{id}",
-    "show": "/shows/{id}",
-    "anime": "/anime/{id}",
-    "album": "/music/album/{id}",
-}
 
 _vapidCache: Optional[Tuple[Vapid01, str]] = None
 
@@ -144,11 +143,6 @@ def resolvePushTypes(storedPreferences: Optional[Dict[str, Any]]) -> Dict[str, b
     """Per-category push switches for a user, with defaults for categories never set."""
     stored = (storedPreferences or {}).get("pushTypes") or {}
     return {category.key: bool(stored.get(category.key, category.defaultEnabled)) for category in PUSH_CATEGORIES}
-
-
-def _fernet() -> Fernet:
-    # Same derivation as the settings endpoints, so the stored value reads back there too.
-    return Fernet(base64.urlsafe_b64encode(hashlib.sha256(settings.SECRET_KEY.encode()).digest()))
 
 
 def _publicKeyFor(vapid: Vapid01) -> str:
@@ -170,7 +164,7 @@ async def getVapidKeys(conn: asyncpg.Connection) -> Tuple[Vapid01, str]:
     if row is None or not row["value"]:
         generated = Vapid01()
         generated.generate_keys()
-        encrypted = _fernet().encrypt(generated.private_pem()).decode()
+        encrypted = secretCipher().encrypt(generated.private_pem()).decode()
         await conn.execute(
             """
             INSERT INTO app_settings (key, value, value_type, is_encrypted, category, description)
@@ -189,7 +183,7 @@ async def getVapidKeys(conn: asyncpg.Connection) -> Tuple[Vapid01, str]:
 
     pem = row["value"]
     if row["is_encrypted"]:
-        pem = _fernet().decrypt(pem.encode()).decode()
+        pem = secretCipher().decrypt(pem.encode()).decode()
     vapid = Vapid01.from_pem(pem.encode())
     _vapidCache = (vapid, _publicKeyFor(vapid))
     return _vapidCache
@@ -210,19 +204,16 @@ def buildPayload(notification: Dict[str, Any]) -> Dict[str, Any]:
             data = {}
 
     notificationType = notification.get("type") or "notification"
-    url = "/notifications"
     # The tag makes a newer notification replace an older one with the same tag, so it
     # includes the media item and two different downloads never collapse into one.
     tag = notificationType
-    pathTemplate = MEDIA_PATHS.get(data.get("media_type") or "")
-    if pathTemplate and data.get("media_id") is not None:
-        url = pathTemplate.format(id=data["media_id"])
+    if media_types.itemPath(data.get("media_type"), data.get("media_id")):
         tag = f"{notificationType}:{data['media_type']}:{data['media_id']}"
 
     return {
         "title": notification.get("title") or "Kinora",
         "body": notification.get("message") or "",
-        "url": url,
+        "url": notification["url"],
         "tag": tag,
         "severity": notification.get("severity"),
         "notificationId": notification.get("id"),

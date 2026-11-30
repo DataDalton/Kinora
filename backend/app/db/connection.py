@@ -62,6 +62,34 @@ async def initPool() -> asyncpg.Pool:
     return _pool
 
 
+async def initDirectPool(
+    maxSize: int, statementTimeoutSeconds: int, applicationName: str, commandTimeout: float = 60
+) -> asyncpg.Pool:
+    """Initialize this process's pool directly against PostgreSQL instead of PgBouncer.
+
+    For a process whose load must stay apart from the application's PgBouncer pool, such
+    as the mesh node. Its connections never take a PgBouncer server slot from the API or
+    the workers, the size limit bounds how many queries it runs at once, and the statement
+    timeout ends any single query that runs too long. get_pool returns this pool afterward.
+    """
+    global _pool
+    _pool = await asyncpg.create_pool(
+        getDirectDsn(),
+        min_size=1,
+        max_size=maxSize,
+        command_timeout=commandTimeout,
+        ssl=False,
+        setup=_setupConnection,
+        server_settings={
+            "application_name": applicationName,
+            "statement_timeout": str(statementTimeoutSeconds * 1000),
+            # A transaction left open by a stuck task is ended so it cannot hold locks.
+            "idle_in_transaction_session_timeout": str(statementTimeoutSeconds * 2000),
+        },
+    )
+    return _pool
+
+
 async def _setupConnection(conn: asyncpg.Connection) -> None:
     """Configure JSON codecs using orjson for each connection."""
     await conn.set_type_codec(
@@ -99,6 +127,14 @@ async def closePool() -> None:
     global _pool
     if _pool:
         await _pool.close()
+        _pool = None
+
+
+def terminatePool() -> None:
+    """End every pool connection at once without waiting, for when the database cannot be reached."""
+    global _pool
+    if _pool:
+        _pool.terminate()
         _pool = None
 
 

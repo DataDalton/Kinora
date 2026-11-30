@@ -14,6 +14,9 @@ interface BlocklistEntry {
 	media_type: string;
 	media_id: number;
 	media_title: string | null;
+	// Display name of the media type and the item's detail page, from the backend.
+	media_label: string | null;
+	item_url: string | null;
 	release_title: string;
 	reason: string | null;
 	blocked_at: string;
@@ -22,21 +25,6 @@ interface BlocklistEntry {
 }
 
 type ScopeFilter = "all" | "every-item" | "one-item";
-
-const MEDIA_TYPE_LABELS: Record<string, string> = {
-	movie: "Movie",
-	show: "TV Show",
-	anime: "Anime",
-	album: "Album",
-	manual: "Manual add",
-};
-
-const MEDIA_TYPE_PATHS: Record<string, string> = {
-	movie: "/movies",
-	show: "/shows",
-	anime: "/anime",
-	album: "/music/album",
-};
 
 const SCOPE_FILTERS: { id: ScopeFilter; name: string }[] = [
 	{ id: "all", name: "All" },
@@ -112,8 +100,8 @@ export default function BlocklistSection() {
 				</span>
 			);
 		}
-		const label = MEDIA_TYPE_LABELS[entry.media_type] || entry.media_type;
-		const path = MEDIA_TYPE_PATHS[entry.media_type];
+		const label = entry.media_label || entry.media_type;
+		const path = entry.item_url;
 		const name = entry.media_title || `${label} #${entry.media_id}`;
 		return (
 			<div className="flex flex-col gap-1">
@@ -123,7 +111,7 @@ export default function BlocklistSection() {
 				</span>
 				{path ? (
 					<Link
-						href={`${path}/${entry.media_id}`}
+						href={path}
 						className="text-sm text-primary hover:underline"
 					>
 						{name}

@@ -229,7 +229,6 @@ services:
       CORS_ORIGINS: https://localhost,http://localhost:3000,http://localhost:8000
       TMDB_API_KEY: ${TMDB_API_KEY:-}
       FLARESOLVERR_URL: http://flaresolverr:8191
-      CLOUDFLARE_BYPASS_METHOD: flaresolverr
       # See the celery env block above.
       INDEXER_PROXY_URL: ${INDEXER_PROXY_URL-http://gluetun:8888}
       # Auto-register the bundled qBittorrent on first boot so setup is not required.
@@ -248,10 +247,6 @@ services:
       DOWNLOADS_ROOT: /kinora/torrents
       TORRENTS_ROOT: /kinora/torrents
       INDEXER_REQUEST_TIMEOUT: 30
-      INDEXER_MAX_RETRIES: 3
-      RSS_SYNC_INTERVAL: 15
-      SEARCH_RESULTS_LIMIT: 100
-      MIN_SEEDERS: 5
       SUBTITLE_LANGUAGES: en
     volumes:
       - *kinora_storage
@@ -331,6 +326,33 @@ services:
     depends_on: *celery_depends
     networks:
       - kinora-network
+    restart: unless-stopped
+
+  # Kinora mesh node. Connects this instance to the other members of its meshes. It shares
+  # gluetun's network namespace, so mesh traffic uses the VPN tunnel and listens on the
+  # mesh forwarded port, which Kinora opens in gluetun's firewall. It stays idle until the
+  # mesh is turned on in Settings.
+  #
+  # When gluetun restarts, the namespace this container joined goes away. The node notices
+  # its network is gone and exits, and the restart policy starts it again inside gluetun's
+  # new namespace. When gluetun is recreated instead, for example after an image update,
+  # Docker cannot restart this container because it still refers to the old gluetun
+  # container. Run docker compose up -d, which recreates it. The settings page says so.
+  mesh:
+    image: *backend_image
+    container_name: kinora-mesh
+    user: *app_user
+    command: uv run python -m app.services.mesh.node
+    environment: *celery_env
+    volumes:
+      - kinora-secrets:/secrets:ro
+    network_mode: "service:gluetun"
+    depends_on:
+      <<: *celery_depends
+      # Started, not healthy, for the same reason as the backend. The node reports a missing
+      # tunnel on the settings page instead of keeping the container from starting.
+      gluetun:
+        condition: service_started
     restart: unless-stopped
 
   frontend:
@@ -501,6 +523,13 @@ services:
       # Same folder and path the backend uses, so torrent save paths line up and
       # completed files can be hardlinked into the library.
       - *kinora_storage
+    # Stops qBittorrent when a gluetun restart leaves it without a network, so the restart
+    # policy starts it again inside gluetun's new namespace. A recreated gluetun needs
+    # docker compose up -d, the same as the mesh node.
+    configs:
+      - source: qbittorrent-network-watch
+        target: /custom-services.d/network-watch
+        mode: 0755
     depends_on:
       gluetun:
         condition: service_healthy
@@ -666,10 +695,10 @@ configs:
       WebUI\Address=*
       WebUI\Port=8080
       WebUI\Username=admin
-      WebUI\Password_PBKDF2="@ByteArray(ARQ77eY1NUZaQsuDHbIMCA==:0WMRkYTUWVT9wVBHS5iD5rllja3anrbYVjt8YnfUnP07XFR7B79MPClEuI0AbfzhoUf1Ja7ijzS/YR4Tz2KJw==)"
+      WebUI\Password_PBKDF2="@ByteArray(urvX+j7IEz+KwIksujfstQ==:7frPKZaTrX4K/8x+v0JYQfF+zq0iO/GNflM5AYHfVQdIjchhsOv34/x8jNvYrjPNRNFtkTCEHppHHG2+Rbt94A==)"
       WebUI\AuthSubnetWhitelistEnabled=false
       WebUI\HostHeaderValidation=true
-      WebUI\ServerDomains=localhost;127.0.0.1;[::1];gluetun
+      WebUI\ServerDomains="localhost;127.0.0.1;[::1];gluetun"
       WebUI\CSRFProtection=true
       WebUI\LocalHostAuth=true
 
@@ -715,3 +744,15 @@ configs:
               reverse_proxy frontend:3000
           }
       }
+
+  # Run by qBittorrent as an extra service through the linuxserver custom services folder.
+  # qBittorrent shares gluetun's network namespace. When gluetun restarts, that namespace
+  # goes away and qBittorrent is left with only the loopback interface, so this stops the
+  # container and its restart policy starts it again in gluetun's new namespace.
+  qbittorrent-network-watch:
+    content: |
+      #!/bin/sh
+      # Stops the container once every network interface but loopback is gone.
+      while ls /sys/class/net | grep -qv '^lo$$'; do sleep 5; done
+      echo "The network namespace lost every interface but loopback. Stopping so Docker starts qBittorrent again in gluetun's new namespace"
+      /run/s6/basedir/bin/halt

@@ -7,6 +7,7 @@ import asyncpg
 from app.api.v1.endpoints.auth import get_current_user, check_media_permission
 from app.schemas.user import User
 from app.services import download_episodes
+from app.services import media_types
 from app.db import get_db, get_pool
 from app.services.metadata.tmdb import tmdb_service
 from app.services.metadata.anilist import anilist_service
@@ -16,19 +17,13 @@ from app.services.download_clients.qbittorrent import get_qbittorrent_client
 from app.services.media_profile import MediaProfile
 from app.services.torrent_validator import validate_and_resume_torrent
 from app.services import hash_blocklist
+from app.services import search_log
 from app.services import release_trust
 from app.services.indexers.extto import extto_indexer
 from app.services.indexers import search_context
 from app.services.indexers.custom import registry as custom_indexers
 from app.services.folder_selector import folderSelector
-from app.services.quality_definitions import (
-    Resolution,
-    Source,
-    Codec,
-    AudioCodec,
-    AudioChannels,
-    HDR,
-)
+from app.services import release_vocab
 
 router = APIRouter()
 
@@ -72,18 +67,19 @@ class DownloadReleaseRequest(BaseModel):
     # Set when the user confirmed downloading a release the profile's template does not
     # allow. The confirmation is logged with the user's name.
     confirmed_outside_template: bool = False
+    # The search result's info hash, for the mesh malware check when the source is a .torrent URL.
+    info_hash: Optional[str] = None
+    # Set when the user confirmed downloading a torrent mesh members reported as malware.
+    confirmed_mesh_warning: bool = False
 
 
-_MANUAL_GRAB_TABLE = {"movie": "movies", "show": "shows", "anime": "anime", "album": "albums", "music": "albums"}
-
-
-async def _apply_manual_grab_state(conn, data, profile):
+async def _apply_manual_download_state(conn, data, profile):
     """
-    After a manual grab: mark the item downloading (prevents the background searcher from
-    double-grabbing) and set the satisfied/keep-monitoring default from whether the release
+    After a manual download: mark the item downloading (prevents the background searcher from
+    double-downloading) and set the satisfied/keep-monitoring default from whether the release
     meets the profile. Returns (meets_profile, monitoring_mode).
     """
-    table = _MANUAL_GRAB_TABLE.get(data.media_type)
+    table = media_types.itemTable(data.media_type)
     if not table:
         return None, None
 
@@ -599,17 +595,6 @@ async def get_collection_details(
         )
 
 
-@router.get("/torrents")
-async def search_torrents(
-    query: str = Query(..., min_length=1),
-    current_user: User = Depends(get_current_user),
-):
-    """
-    Search indexers for torrents (placeholder)
-    """
-    return {"results": [], "indexers_searched": ["1337x", "yts"]}
-
-
 @router.get("/options/{media_type}/{media_id}")
 async def get_search_options(
     media_type: str,
@@ -624,13 +609,14 @@ async def get_search_options(
     is given, that profile is used directly (media_id may be 0), which lets a search that
     is not yet tied to a library item still honor a chosen profile's indexers/resolutions.
     """
-    # All available quality options from definitions
-    all_resolutions = [r.value for r in Resolution]
-    all_sources = [s.value for s in Source]
-    all_codecs = [c.value for c in Codec]
-    all_audio_codecs = [a.value for a in AudioCodec]
-    all_audio_channels = [a.value for a in AudioChannels]
-    all_hdr = [h.value for h in HDR]
+    # Every value the release parser can produce, so each filter option can match a result.
+    options = release_vocab.PROFILE_OPTIONS
+    all_resolutions = options["resolutions"]
+    all_sources = options["sources"]
+    all_codecs = options["codecs"]
+    all_audio_codecs = options["audio_codecs"]
+    all_audio_channels = options["audio_channels"]
+    all_hdr = options["hdr_formats"]
 
     # Get available indexers from the search engine based on media type
     if media_type == "anime":
@@ -713,8 +699,14 @@ def _format_interactive_release(release, from_cache: bool = False, template: Opt
         upload_date_str = release.upload_date.isoformat()
 
     last_seen_at = ""
+    meshOrigin = None
+    trackerSeenAt = None
     if isinstance(release.raw_data, dict):
         last_seen_at = release.raw_data.get("last_seen_at") or ""
+        # Set on a release known only from mesh members, with the site the member named.
+        meshOrigin = release.raw_data.get("mesh")
+        # Set when the seeders shown come from a tracker seeder refresh newer than the listing.
+        trackerSeenAt = release.raw_data.get("tracker_seen_at")
     allowed, reason = release_trust.isAllowed(release, template)
 
     return {
@@ -731,6 +723,7 @@ def _format_interactive_release(release, from_cache: bool = False, template: Opt
         "info_hash": release.info_hash or "",
         "upload_date": upload_date_str,
         "uploader": release.uploader or "",
+        "release_group": release.release_group or "",
         "from_cache": from_cache,
         "last_seen_at": last_seen_at,
         "uploader_badge": release.uploader_badge,
@@ -739,7 +732,80 @@ def _format_interactive_release(release, from_cache: bool = False, template: Opt
         "trust_label": release_trust.CATEGORY_LABELS.get(release.trust_category, "Unverified"),
         "allowed_by_template": allowed,
         "template_reason": reason,
+        "mesh_origin": meshOrigin,
+        "tracker_seen_at": trackerSeenAt,
     }
+
+
+async def _annotateMeshReports(
+    results: List[Dict[str, Any]], mediaType: Optional[str] = None, mediaId: Optional[int] = None
+) -> None:
+    """
+    Add the mesh malware report and dead flag to each search result, then rank dead ones
+    last. For a search about a library item, also add how many members confirmed each
+    release for it or reported wrong content, how fast members downloaded it, and whether
+    members matched it to the item by hand. Every result also gets what members measured
+    its files to hold with any mismatch against its title, the subtitles members matched
+    to it, and the mesh reputation of its uploader and release group.
+    """
+    from app.db import get_pool
+    from app.services.mesh import convergence, reports, reputation, subtitles, titles, truth
+
+    for result in results:
+        result["info_hash"] = (
+            result.get("info_hash") or hash_blocklist.infoHashFromSource(result.get("magnet_link")) or ""
+        ).lower()
+    flags: Dict[str, Dict[str, Any]] = {}
+    signals: Dict[str, Dict[str, Any]] = {}
+    measured: Dict[str, Dict[str, Any]] = {}
+    matched: Dict[str, Dict[str, Any]] = {"hashes": {}, "names": {}}
+    subtitleFacts: Dict[str, List[Dict[str, Any]]] = {}
+    ratings: Dict[tuple, Dict[str, Any]] = {}
+    mediaKey = None
+    hashes = [r["info_hash"] for r in results if r["info_hash"]]
+    if hashes:
+        try:
+            pool = await get_pool()
+            async with pool.acquire() as conn:
+                flags = await reports.releaseFlags(conn, hashes)
+                mediaKey = await convergence.mediaKey(conn, mediaType, mediaId)
+                signals = await convergence.signals(conn, hashes, mediaKey)
+                measured = await truth.consensus(conn, hashes)
+                if mediaKey:
+                    matched = await titles.lookup(conn, hashes, [titles.nameDigest(r["title"]) for r in results])
+                subtitleFacts = await subtitles.facts(conn, hashes)
+                ratings = reputation.index(await reputation.compute(conn))
+        except Exception as e:
+            print(f"Could not read mesh reports for search results: {e}")
+    for result in results:
+        result.update(convergence.searchHints(signals.get(result["info_hash"])))
+        result["mesh_truth"] = truth.searchHint(measured.get(result["info_hash"]), result.get("title"))
+        match = matched["hashes"].get(result["info_hash"]) or matched["names"].get(
+            titles.nameDigest(result.get("title")) or ""
+        )
+        result["mesh_title_match"] = {"members": match[1]} if match and mediaKey and match[0] == mediaKey else None
+        result["mesh_subtitles"] = subtitleFacts.get(result["info_hash"]) or None
+        result["mesh_reputation"] = reputation.forRelease(
+            ratings, result.get("indexer"), result.get("uploader"), result.get("release_group")
+        )
+        flag = flags.get(result["info_hash"]) or {}
+        malware = flag.get("malware")
+        result["mesh_malware"] = (
+            {
+                "reporters": malware["reporters"],
+                "reasons": malware["reasons"],
+                # confirmed, unconfirmed or pending, from Kinora's own check of the file list
+                "verification": malware["verification"],
+                "contradicted": malware["contradicted"],
+            }
+            if malware
+            else None
+        )
+        if malware and malware.get("global_reporters"):
+            # Global mesh nodes that reported it, set only when some did.
+            result["mesh_malware"]["global_reporters"] = malware["global_reporters"]
+        result["mesh_dead"] = bool(flag.get("dead"))
+    results.sort(key=lambda x: (x["mesh_dead"], -(x["seeders"] or 0)))
 
 
 @router.post("/interactive")
@@ -768,17 +834,18 @@ async def interactive_search(
 
     # Instant local pass. No indexer round trips, no FlareSolverr. Honors an
     # explicit indexer selection so a filtered search never shows rows from
-    # deselected indexers.
+    # deselected indexers. A row known only from the mesh counts by its member's site.
     if data.local_only:
         local_releases = await release_index.searchLocal(
             data.query, media_type=data.media_type, limit=100, quality=quality_filter
         )
         if data.indexers:
             allowed_indexers = set(data.indexers)
-            local_releases = [r for r in local_releases if r.indexer in allowed_indexers]
+            local_releases = [r for r in local_releases if _inSelection(r, allowed_indexers)]
         local_releases = await release_trust.annotate(local_releases)
         local_results = [_format_interactive_release(r, from_cache=True, template=template) for r in local_releases]
-        local_results.sort(key=lambda x: x["seeders"], reverse=True)
+        # Sorted by seeders descending, with torrents mesh members reported dead last.
+        await _annotateMeshReports(local_results, data.media_type, data.media_id)
         return {
             "results": local_results,
             "indexers": [{"name": "Local index", "status": "success", "count": len(local_results)}],
@@ -795,7 +862,10 @@ async def interactive_search(
         if idx.name not in indexer_map:
             indexer_map[idx.name] = (idx, "music")
     # ext.to is searched only when chosen, for every media type.
-    indexer_map[extto_indexer.name] = (extto_indexer, "music" if data.media_type in ("music", "album") else None)
+    indexer_map[extto_indexer.name] = (
+        extto_indexer,
+        media_types.ALBUM.category if media_types.downloadKey(data.media_type) == "album" else None,
+    )
 
     # Determine default indexers based on media type
     if data.media_type == "anime":
@@ -814,7 +884,10 @@ async def interactive_search(
     # by default, like the built-in indexers of that type.
     await custom_indexers.ensureLoaded()
     for idx in custom_indexers.searchIndexers(search_context.scopeFor(data.media_type)):
-        indexer_map[idx.name] = (idx, "music" if data.media_type in ("music", "album") else None)
+        indexer_map[idx.name] = (
+            idx,
+            media_types.ALBUM.category if media_types.downloadKey(data.media_type) == "album" else None,
+        )
         default_indexers.append(idx.name)
 
     # Use selected indexers if provided, otherwise use defaults for media type
@@ -822,6 +895,16 @@ async def interactive_search(
 
     # Filter to only valid indexers
     valid_indexers = [i for i in selected_indexers if i in indexer_map]
+
+    # Interactive searches reach every site unless the mesh search cache setting lets them
+    # use it, and then a built-in site a member searched for this query lately is answered
+    # from the index instead.
+    scope = search_log.scopeOf(data.media_type)
+    mesh_cached = await _meshCachedForInteractive(
+        search_query, scope, [i for i in valid_indexers if custom_indexers.byName(i) is None]
+    )
+    cached_indexers = [i for i in valid_indexers if i in mesh_cached]
+    valid_indexers = [i for i in valid_indexers if i not in mesh_cached]
 
     # Search all selected indexers concurrently. Results stay live (no cache), the
     # total wait is the slowest indexer instead of the sum of all of them. The item's
@@ -872,6 +955,10 @@ async def interactive_search(
             }
         )
 
+    await search_log.recordSearch(
+        search_query, scope, {s["name"]: s["count"] for s in indexer_status if s["status"] == "success"}
+    )
+
     # Merge copies of one torrent found through several indexers and set trust.
     unique_releases = await release_trust.annotate(all_releases)
 
@@ -887,7 +974,18 @@ async def interactive_search(
     )
     if data.indexers:
         allowed_indexers = set(data.indexers)
-        local_releases = [r for r in local_releases if r.indexer in allowed_indexers]
+        local_releases = [
+            r for r in local_releases if _inSelection(r, allowed_indexers) or _releaseSite(r) in mesh_cached
+        ]
+    for name in cached_indexers:
+        indexer_status.append(
+            {
+                "name": name,
+                "status": "success",
+                "count": sum(1 for r in local_releases if _releaseSite(r) == name),
+                "mesh_cache": True,
+            }
+        )
     index_extras = await release_trust.annotate(
         [r for r in local_releases if release_index.dedupeKey(r) not in live_keys]
     )
@@ -895,8 +993,8 @@ async def interactive_search(
     results = [_format_interactive_release(r, from_cache=False, template=template) for r in unique_releases]
     results.extend(_format_interactive_release(r, from_cache=True, template=template) for r in index_extras)
 
-    # Sort by seeders descending
-    results.sort(key=lambda x: x["seeders"], reverse=True)
+    # Sort by seeders descending, with torrents mesh members reported dead last.
+    await _annotateMeshReports(results, data.media_type, data.media_id)
 
     return {
         "results": results,
@@ -906,13 +1004,39 @@ async def interactive_search(
     }
 
 
+async def _meshCachedForInteractive(query: str, scope: str, names: List[str]) -> Dict[str, Any]:
+    """The sites the mesh search cache answers for an interactive search. Never raises."""
+    if not names:
+        return {}
+    try:
+        from app.services.mesh import searchcache
+
+        pool = await get_pool()
+        async with pool.acquire() as conn:
+            return await searchcache.cachedSites(conn, query, scope, names, manual=True)
+    except Exception as e:
+        print(f"Could not read the mesh search cache for '{query}': {e}")
+        return {}
+
+
+def _releaseSite(release) -> Optional[str]:
+    mesh = (release.raw_data or {}).get("mesh") if isinstance(release.raw_data, dict) else None
+    return mesh.get("site") if mesh else release.indexer
+
+
+def _inSelection(release, allowed: set) -> bool:
+    """
+    Whether a release came from one of the chosen indexers. A release known only from mesh
+    members counts by the site the member indexed it from.
+    """
+    return release.indexer in allowed or _releaseSite(release) in allowed
+
+
 async def _template_for_search(profile_id: Optional[int], media_type: Optional[str], media_id: Optional[int]):
     """The safety template of the chosen profile, or of the media item's profile, or None."""
     from app.db import get_pool
 
-    table = {"movie": "movies", "show": "shows", "anime": "anime", "album": "albums", "music": "albums"}.get(
-        media_type or ""
-    )
+    table = media_types.itemTable(media_type)
     try:
         pool = await get_pool()
         async with pool.acquire() as conn:
@@ -1034,15 +1158,9 @@ async def download_release(
 
         pool = await get_pool()
         async with pool.acquire() as conn:
-            # Map media type to table name and folder media type
-            tableMap = {
-                "movie": ("movies", "movies"),
-                "show": ("shows", "shows"),
-                "anime": ("anime", "anime"),
-                "album": ("albums", "music"),
-                "music": ("albums", "music"),
-            }
-            tableName, folderMediaType = tableMap.get(data.media_type, (None, None))
+            # The item table and the root folder type for the media type
+            tableName = media_types.itemTable(data.media_type)
+            folderMediaType = media_types.scopeOf(data.media_type) if tableName else None
 
             # Get media item's assigned folder and profile
             mediaRootFolderId = None
@@ -1085,29 +1203,20 @@ async def download_release(
                     detail=f"Root folder '{folder['name']}' is unhealthy: {folder.get('health_message', 'Unknown error')}",
                 )
 
-            # Free-space preflight: refuse the grab if the release would push the
-            # download folder below the configured minimum free space.
-            try:
-                import shutil as _shutil
-                from app.services.seeding import get_global_seed_defaults
+            # Free-space preflight. Refuses the download when the release would push the
+            # download folder below the minimum free space the disk-space rule keeps.
+            from app.services.automation_settings import BYTES_PER_GB, loadAutomation
+            from app.services.seeding_rules import hasFreeSpace, minFreeLabel
 
-                seedDefaults = await get_global_seed_defaults()
-                automation = seedDefaults.get("automation", {})
-                if automation.get("disk_pause_enabled") and data.size:
-                    usage = _shutil.disk_usage(folder["download_path"])
-                    minFree = automation.get("disk_min_free_gb", 10) * (1024**3)
-                    if usage.free < data.size + minFree:
-                        raise HTTPException(
-                            status_code=status.HTTP_507_INSUFFICIENT_STORAGE,
-                            detail=(
-                                f"Not enough free space in '{folder['name']}' for this release "
-                                f"(needs {data.size // (1024**3)} GB, keeping {automation.get('disk_min_free_gb', 10)} GB free)"
-                            ),
-                        )
-            except HTTPException:
-                raise
-            except Exception as preflightError:
-                print(f"Free-space preflight skipped: {preflightError}")
+            automation = await loadAutomation(conn)
+            if data.size and not hasFreeSpace(folder["download_path"], automation, data.size):
+                raise HTTPException(
+                    status_code=status.HTTP_507_INSUFFICIENT_STORAGE,
+                    detail=(
+                        f"Not enough free space in '{folder['name']}' for this release "
+                        f"(needs {data.size // BYTES_PER_GB} GB, keeping {minFreeLabel(automation)} free)"
+                    ),
+                )
 
             if await hash_blocklist.isHashBlocked(
                 conn, hash_blocklist.infoHashFromSource(data.magnet_link), data.media_type, data.media_id
@@ -1116,6 +1225,20 @@ async def download_release(
                     status_code=status.HTTP_409_CONFLICT,
                     detail="This torrent is blocklisted because it failed validation before",
                 )
+
+            # A torrent mesh members reported as malware needs the user's confirmation.
+            from app.services.mesh import reports as mesh_reports
+
+            meshHash = hash_blocklist.infoHashFromSource(data.magnet_link) or hash_blocklist.normalizeHash(
+                data.info_hash
+            )
+            await mesh_reports.requireMalwareConfirmation(
+                conn,
+                meshHash,
+                data.confirmed_mesh_warning,
+                getattr(current_user, "username", None),
+                f"Release {data.title or meshHash}",
+            )
 
             # Add torrent paused with validating tag
             baseTags = ["kinora", "validating"]
@@ -1128,7 +1251,7 @@ async def download_release(
             torrentHash = await client.add_torrent(
                 torrent=torrent_source,
                 save_path=folder["download_path"],
-                category=data.media_type,
+                category=media_types.categoryOf(data.media_type),
                 tags=baseTags,
                 paused=True,
             )
@@ -1142,14 +1265,14 @@ async def download_release(
                 or f"{data.media_type} #{data.media_id}"
             )
 
-            # Record in download_history with folder assignment and manual grab mode. The
+            # Record in download_history with folder assignment and manual download mode. The
             # magnet/.torrent source and info hash are stored so it can be re-added later.
             await conn.execute(
                 """
                 INSERT INTO download_history (
                     torrent_hash, media_type, media_id, episode_id, root_folder_id,
                     torrent_title, indexer, quality, size, magnet_link, torrent_url,
-                    info_hash, indexer_page_url, grab_mode, status, created_at,
+                    info_hash, indexer_page_url, download_mode, status, created_at,
                     uploader, trust_category, safety_template, origin_sites
                 )
                 VALUES (
@@ -1163,7 +1286,7 @@ async def download_release(
                     torrent_url = COALESCE(EXCLUDED.torrent_url, download_history.torrent_url),
                     info_hash = COALESCE(EXCLUDED.info_hash, download_history.info_hash),
                     indexer_page_url = COALESCE(EXCLUDED.indexer_page_url, download_history.indexer_page_url),
-                    grab_mode = 'manual',
+                    download_mode = 'manual',
                     uploader = EXCLUDED.uploader,
                     trust_category = EXCLUDED.trust_category,
                     safety_template = EXCLUDED.safety_template,
@@ -1197,10 +1320,10 @@ async def download_release(
                     f"{getattr(current_user, 'username', 'unknown user')}: {torrentTitle}"
                 )
 
-            # Fix double-grab: mark the item as downloading so the background searcher
-            # does not grab it again. Also set the satisfied/keep-monitoring default from
-            # whether the grabbed release meets the profile.
-            meetsProfile, monitoringMode = await _apply_manual_grab_state(conn, data, profile)
+            # Fix double-download: mark the item as downloading so the background searcher
+            # does not download it again. Also set the satisfied/keep-monitoring default from
+            # whether the downloaded release meets the profile.
+            meetsProfile, monitoringMode = await _apply_manual_download_state(conn, data, profile)
 
         # Validate immediately after adding. An item with no profile is checked with the
         # built-in default rules, so no manual download skips validation.

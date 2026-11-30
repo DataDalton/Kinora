@@ -7,10 +7,6 @@ import {
 	Clock,
 	Check,
 	X,
-	Film,
-	Tv,
-	Music,
-	Sparkles,
 	MessageSquare,
 	User,
 	Calendar,
@@ -29,6 +25,9 @@ import { MediaRequest, MediaRequestCount } from "@/types/request";
 import PageHeader from "@/components/PageHeader";
 import { useToast } from "@/components/toast/ToastProvider";
 import { useModalDismiss } from "@/hooks/useModalDismiss";
+import { relativeTime } from "@/lib/format";
+import { mediaTypeIcon, mediaTypeOf, useMediaTypes } from "@/lib/mediaTypes";
+import { cardGridStyle, pageWidthClass } from "@/lib/pageLayout";
 
 type StatusFilter = "all" | "pending" | "approved" | "denied";
 
@@ -39,7 +38,8 @@ interface CurrentUser {
 
 export default function RequestsPage() {
 	const queryClient = useQueryClient();
-	const { canApprove, isAdmin } = usePermissions();
+	const { canApprove } = usePermissions();
+	const { data: mediaCatalog } = useMediaTypes();
 	const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
 	const [selectedRequest, setSelectedRequest] = useState<MediaRequest | null>(
 		null,
@@ -185,18 +185,8 @@ export default function RequestsPage() {
 	};
 
 	const getMediaTypeIcon = (mediaType: string) => {
-		switch (mediaType) {
-			case "movie":
-				return <Film className="w-4 h-4" />;
-			case "show":
-				return <Tv className="w-4 h-4" />;
-			case "anime":
-				return <Sparkles className="w-4 h-4" />;
-			case "album":
-				return <Music className="w-4 h-4" />;
-			default:
-				return <Film className="w-4 h-4" />;
-		}
+		const Icon = mediaTypeIcon(mediaType);
+		return <Icon className="w-4 h-4" />;
 	};
 
 	const getMediaTypeBadge = (mediaType: string) => {
@@ -206,19 +196,13 @@ export default function RequestsPage() {
 			anime: "bg-pink-500/20 text-pink-400 border-pink-500/50",
 			album: "bg-green-500/20 text-green-400 border-green-500/50",
 		};
-		const labels: Record<string, string> = {
-			movie: "Movie",
-			show: "Show",
-			anime: "Anime",
-			album: "Album",
-		};
 
 		return (
 			<span
 				className={`flex items-center gap-1 px-2 py-1 text-xs rounded border font-medium ${colors[mediaType] || colors.movie}`}
 			>
 				{getMediaTypeIcon(mediaType)}
-				{labels[mediaType] || "Media"}
+				{mediaTypeOf(mediaCatalog, mediaType)?.label ?? "Media"}
 			</span>
 		);
 	};
@@ -262,28 +246,9 @@ export default function RequestsPage() {
 		);
 	};
 
-	const getRelativeTime = (dateString: string) => {
-		const date = new Date(dateString);
-		const now = new Date();
-		const diffMs = now.getTime() - date.getTime();
-		const diffSeconds = Math.floor(diffMs / 1000);
-		const diffMinutes = Math.floor(diffSeconds / 60);
-		const diffHours = Math.floor(diffMinutes / 60);
-		const diffDays = Math.floor(diffHours / 24);
-
-		if (diffSeconds < 60) return "Just now";
-		if (diffMinutes < 60)
-			return `${diffMinutes} minute${diffMinutes > 1 ? "s" : ""} ago`;
-		if (diffHours < 24)
-			return `${diffHours} hour${diffHours > 1 ? "s" : ""} ago`;
-		if (diffDays < 7)
-			return `${diffDays} day${diffDays > 1 ? "s" : ""} ago`;
-		return date.toLocaleDateString();
-	};
-
-	const canApproveRequest = (request: MediaRequest) => {
-		return isAdmin || canApprove(request.mediaType);
-	};
+	// canApprove resolves the singular request media type through the backend media type map.
+	const canApproveRequest = (request: MediaRequest) =>
+		canApprove(request.mediaType);
 
 	const isOwnRequest = (request: MediaRequest) => {
 		return currentUser && request.userId === currentUser.id;
@@ -335,6 +300,7 @@ export default function RequestsPage() {
 	return (
 		<div className="min-h-screen">
 			<PageHeader
+				width="wide"
 				title="Requests"
 				description="View and manage media requests"
 				gradientFrom="orange-600/10"
@@ -342,7 +308,7 @@ export default function RequestsPage() {
 				gradientTo="yellow-600/10"
 			/>
 
-			<div className="container mx-auto px-6 py-8">
+			<div className={`${pageWidthClass("wide")} py-8`}>
 				{/* Filter Tabs */}
 				<div className="flex gap-2 flex-wrap mb-6">
 					{filterTabs.map((tab) => (
@@ -376,7 +342,7 @@ export default function RequestsPage() {
 					</div>
 				) : requests && requests.length > 0 ? (
 					/* Request Cards Grid */
-					<div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+					<div className="grid gap-4" style={cardGridStyle}>
 						{requests.map((request) => (
 							<div
 								key={request.id}
@@ -432,7 +398,7 @@ export default function RequestsPage() {
 									{/* Request Date */}
 									<div className="flex items-center gap-1 text-xs text-muted-foreground">
 										<Calendar className="w-3 h-3" />
-										{getRelativeTime(request.requestedAt)}
+										{relativeTime(request.requestedAt)}
 									</div>
 
 									{/* Request Notes Preview */}
@@ -642,7 +608,7 @@ export default function RequestsPage() {
 										})}
 									</div>
 									<div className="text-xs text-muted-foreground">
-										{getRelativeTime(
+										{relativeTime(
 											selectedRequest.requestedAt,
 										)}
 									</div>

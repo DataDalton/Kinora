@@ -33,6 +33,9 @@ from app.api.v1.endpoints import (
     push,
     calendar,
     indexers,
+    mesh,
+    proactive,
+    media_types,
 )
 
 api_router = APIRouter()
@@ -70,3 +73,6 @@ api_router.include_router(admin_data.router, prefix="/admin", tags=["admin-data"
 api_router.include_router(push.router, prefix="/push", tags=["push"])
 api_router.include_router(calendar.router, prefix="/calendar", tags=["calendar"])
 api_router.include_router(indexers.router, prefix="/indexers", tags=["indexers"])
+api_router.include_router(mesh.router, prefix="/mesh", tags=["mesh"])
+api_router.include_router(proactive.router, prefix="/proactive-indexing", tags=["proactive-indexing"])
+api_router.include_router(media_types.router, prefix="/media-types", tags=["media-types"])

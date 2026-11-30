@@ -2,12 +2,15 @@ from datetime import datetime
 from typing import Optional, List
 from pydantic import BaseModel, Field
 
+# Color a tag gets when none is chosen.
+DEFAULT_TAG_COLOR = "#6366f1"
+
 
 class TagBase(BaseModel):
     """Base tag schema"""
 
     name: str = Field(..., min_length=1, max_length=100)
-    color: Optional[str] = Field("#6366f1", max_length=20)
+    color: Optional[str] = Field(DEFAULT_TAG_COLOR, max_length=20)
 
 
 class TagCreate(TagBase):

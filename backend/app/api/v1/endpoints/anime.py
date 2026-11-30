@@ -8,6 +8,7 @@ import json
 
 from app.services.jellyfin import queueLibraryUpdate, UPDATE_DELETED
 from app.db import get_db
+from app.services import file_types
 from app.db.repositories import AnimeRepository, AnimeEpisodeRepository
 from app.api.v1.endpoints.auth import get_current_user, require_permission
 from app.schemas.user import UserWithPermissions
@@ -497,10 +498,9 @@ async def rescan_anime_files(
     fileCount = 0
 
     if folderPath and os.path.isdir(folderPath):
-        videoExtensions = (".mkv", ".mp4", ".avi", ".mov", ".wmv", ".m4v")
         for root, dirs, files in os.walk(folderPath):
             for f in files:
-                if f.lower().endswith(videoExtensions):
+                if file_types.isVideo(f):
                     hasFile = True
                     fileCount += 1
 

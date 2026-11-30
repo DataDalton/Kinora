@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Optional, Dict, Any
 
 from app.services.file_manager import FileManager
-from app.services import naming_tokens
+from app.services import media_types, naming_tokens
 from app.services.metadata_extractor import MetadataExtractor
 from app.services.folder_selector import folderSelector
 
@@ -56,8 +56,7 @@ async def queue_unmatched_file(
 
 
 async def _get_profile_settings(conn, media_id: int, media_type: str) -> Dict[str, Any]:
-    table_map = {"movie": "movies", "show": "shows", "anime": "anime", "album": "albums"}
-    table = table_map.get(media_type)
+    table = media_types.itemTable(media_type)
     if not table:
         return {}
     row = await conn.fetchrow(
@@ -101,8 +100,8 @@ async def resolve_import_item(
     file_manager = FileManager()
     metadata_extractor = MetadataExtractor()
     profile = await _get_profile_settings(conn, media_id, media_type)
-    illegal_replacement = profile.get("illegal_char_replacement") or ""
-    colon_replacement = profile.get("colon_replacement") or " -"
+    illegal_replacement = naming_tokens.namingFormat(profile, "illegal_char_replacement")
+    colon_replacement = naming_tokens.namingFormat(profile, "colon_replacement")
     source_ext = Path(source_path).suffix
     file_metadata = metadata_extractor.extract_metadata(source_path)
     quality_detected = file_metadata.get("quality") if file_metadata else None
@@ -111,8 +110,8 @@ async def resolve_import_item(
         movie = await conn.fetchrow("SELECT title, release_date, tmdb_id FROM movies WHERE id = $1", media_id)
         if not movie:
             raise ValueError("Movie not found")
-        naming = profile.get("movie_naming_format") or "{Movie CleanTitle} ({Release Year})"
-        folder = profile.get("movie_folder_format") or "{Movie CleanTitle} ({Release Year})"
+        naming = naming_tokens.namingFormat(profile, "movie_naming_format")
+        folder = naming_tokens.namingFormat(profile, "movie_folder_format")
         nameContext = naming_tokens.build_movie_context(dict(movie), source_path, Path(source_path).name)
         folder_name = naming_tokens.render(
             folder,
@@ -145,7 +144,7 @@ async def resolve_import_item(
     if media_type in ("show", "anime"):
         if episode_number is None:
             raise ValueError("Episode number is required for shows and anime")
-        table = "shows" if media_type == "show" else "anime"
+        table = media_types.BY_KEY[media_type].table
         media = await conn.fetchrow(f"SELECT * FROM {table} WHERE id = $1", media_id)
         if not media:
             raise ValueError(f"{media_type} not found")
@@ -157,14 +156,17 @@ async def resolve_import_item(
             "episode_title": "",
         }
         if media_type == "show":
-            naming = profile.get("show_naming_format") or "{Show Title} - S{Season:00}E{Episode:00}"
-            folder = profile.get("show_folder_format") or "{Show Title}/Season {Season:00}"
+            episodeInfo["air_date"] = await naming_tokens.episodeAirDate(
+                conn, media_id, episodeInfo["season_number"], episode_number
+            )
+            naming = naming_tokens.namingFormat(profile, "show_naming_format")
+            folder = naming_tokens.namingFormat(profile, "show_folder_format")
             nameContext = naming_tokens.build_show_context(
                 dict(media), episodeInfo, source_path, Path(source_path).name
             )
         else:
-            naming = profile.get("anime_naming_format") or "{Anime Title} - {Episode:00}"
-            folder = profile.get("anime_folder_format") or "{Anime Title}"
+            naming = naming_tokens.namingFormat(profile, "anime_naming_format")
+            folder = naming_tokens.namingFormat(profile, "anime_folder_format")
             nameContext = naming_tokens.build_anime_context(
                 dict(media), episodeInfo, source_path, Path(source_path).name
             )

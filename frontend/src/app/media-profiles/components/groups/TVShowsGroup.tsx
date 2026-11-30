@@ -1,121 +1,20 @@
 "use client";
 import NamingPreview from "../shared/NamingPreview";
+import AutoSizeTextarea from "../shared/AutoSizeTextarea";
+import SizeLimitFields from "../shared/SizeLimitFields";
 
 import { useState } from "react";
 import { useModalDismiss } from "@/hooks/useModalDismiss";
 import { X } from "lucide-react";
 import { MediaProfileFormData, TVShowsTab } from "../types";
-import { QualityCheckboxList } from "../shared";
 import {
-	RESOLUTIONS,
-	VIDEO_CODECS,
-	SOURCES,
-	AUDIO_CODECS,
-	AUDIO_CHANNELS,
-	HDR_FORMATS,
-	SHOW_PRESETS,
-} from "../constants";
+	type NamingPreset,
+	choiceFor,
+	choicesFor,
+	useProfileOptions,
+} from "../profileOptions";
+import { QualityCheckboxList } from "../shared";
 import { useIndexerOptions } from "../useIndexerOptions";
-
-const SHOW_TOKENS = [
-	{
-		token: "{Show Title}",
-		description: "Show title",
-		example: "Breaking Bad",
-	},
-	{
-		token: "{Show CleanTitle}",
-		description: "Clean title without special chars",
-		example: "Breaking Bad",
-	},
-	{
-		token: "{Show TitleThe}",
-		description: 'Title with "The" at end',
-		example: "Walking Dead, The",
-	},
-	{
-		token: "{Release Year}",
-		description: "Show release year",
-		example: "2008",
-	},
-	{ token: "{TvdbId}", description: "TVDB database ID", example: "81189" },
-	{ token: "{TmdbId}", description: "TMDB database ID", example: "1396" },
-	{
-		token: "{ImdbId}",
-		description: "IMDB database ID",
-		example: "tt0903747",
-	},
-	{ token: "{Season}", description: "Season number", example: "01" },
-	{
-		token: "{Season:00}",
-		description: "Season number (2 digits)",
-		example: "01",
-	},
-	{ token: "{Episode}", description: "Episode number", example: "05" },
-	{
-		token: "{Episode:00}",
-		description: "Episode number (2 digits)",
-		example: "05",
-	},
-	{
-		token: "{Episode Title}",
-		description: "Episode title",
-		example: "Pilot",
-	},
-	{
-		token: "{Absolute Episode}",
-		description: "Absolute episode number",
-		example: "52",
-	},
-	{ token: "{Air Date}", description: "Air date", example: "2008-01-20" },
-	{
-		token: "{Quality Full}",
-		description: "Full quality string",
-		example: "HDTV-720p",
-	},
-	{
-		token: "{Quality Resolution}",
-		description: "Resolution",
-		example: "720p",
-	},
-	{
-		token: "{MediaInfo VideoCodec}",
-		description: "Video codec",
-		example: "x264",
-	},
-	{
-		token: "{MediaInfo AudioCodec}",
-		description: "Audio codec",
-		example: "AAC",
-	},
-	{
-		token: "{MediaInfo AudioChannels}",
-		description: "Audio channels",
-		example: "2.0",
-	},
-	{
-		token: "{Release Group}",
-		description: "Release group name",
-		example: "LOL",
-	},
-];
-
-const formatSize = (mb: number): string => {
-	if (mb === 0) return "0 MB";
-	if (mb >= 1024) {
-		return `${(mb / 1024).toFixed(1)} GB`;
-	}
-	return `${mb} MB`;
-};
-
-const parseSizeInput = (value: string): number => {
-	const match = value.match(/^(\d+(?:\.\d+)?)\s*(GB|MB)?$/i);
-	if (!match) return 0;
-	const num = parseFloat(match[1]);
-	const unit = match[2]?.toUpperCase();
-	if (unit === "GB") return Math.round(num * 1024);
-	return Math.round(num);
-};
 
 interface TVShowsGroupProps {
 	formData: MediaProfileFormData;
@@ -128,7 +27,8 @@ export default function TVShowsGroup({
 	setFormData,
 	activeTab,
 }: TVShowsGroupProps) {
-	const showIndexerOptions = useIndexerOptions("shows");
+	const { options } = useProfileOptions();
+	const showIndexerOptions = useIndexerOptions("show");
 	const [showBuilder, setShowBuilder] = useState(false);
 	const [activeField, setActiveField] = useState<"folder" | "file">("file");
 	const builderBackdropProps = useModalDismiss({
@@ -151,7 +51,7 @@ export default function TVShowsGroup({
 		}
 	};
 
-	const applyPreset = (preset: (typeof SHOW_PRESETS)[0]) => {
+	const applyPreset = (preset: NamingPreset) => {
 		setFormData({
 			...formData,
 			show_folder_format: preset.folder,
@@ -238,17 +138,17 @@ export default function TVShowsGroup({
 			</div>
 
 			<QualityCheckboxList
-				items={RESOLUTIONS}
+				items={options.resolutions}
 				selected={formData.show_resolutions}
 				onChange={(items) =>
 					setFormData({ ...formData, show_resolutions: items })
 				}
 				label="TV Show Resolutions"
-				description="Select resolutions for TV shows. Higher numbers = better quality."
+				description="Select resolutions for TV shows. Rank #1 is the best quality."
 			/>
 
 			<QualityCheckboxList
-				items={VIDEO_CODECS}
+				items={options.codecs}
 				selected={formData.show_codecs}
 				onChange={(items) =>
 					setFormData({ ...formData, show_codecs: items })
@@ -258,7 +158,7 @@ export default function TVShowsGroup({
 			/>
 
 			<QualityCheckboxList
-				items={SOURCES}
+				items={options.sources}
 				selected={formData.show_sources}
 				onChange={(items) =>
 					setFormData({ ...formData, show_sources: items })
@@ -268,7 +168,7 @@ export default function TVShowsGroup({
 			/>
 
 			<QualityCheckboxList
-				items={AUDIO_CODECS}
+				items={options.audio_codecs}
 				selected={formData.show_audio_codecs}
 				onChange={(items) =>
 					setFormData({ ...formData, show_audio_codecs: items })
@@ -278,7 +178,7 @@ export default function TVShowsGroup({
 			/>
 
 			<QualityCheckboxList
-				items={AUDIO_CHANNELS}
+				items={options.audio_channels}
 				selected={formData.show_audio_channels}
 				onChange={(items) =>
 					setFormData({ ...formData, show_audio_channels: items })
@@ -288,7 +188,7 @@ export default function TVShowsGroup({
 			/>
 
 			<QualityCheckboxList
-				items={HDR_FORMATS}
+				items={options.hdr_formats}
 				selected={formData.show_hdr_formats}
 				onChange={(items) =>
 					setFormData({ ...formData, show_hdr_formats: items })
@@ -313,105 +213,18 @@ export default function TVShowsGroup({
 				</p>
 			</div>
 
-			<div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-				<div>
-					<label className="block text-sm font-semibold mb-2">
-						Minimum File Size
-					</label>
-					<div className="space-y-2">
-						<input
-							type="range"
-							min="0"
-							max="102400"
-							step="100"
-							value={formData.show_min_size || 0}
-							onChange={(e) => {
-								const newMin = parseInt(e.target.value);
-								setFormData({
-									...formData,
-									show_min_size: newMin,
-									show_max_size:
-										formData.show_max_size &&
-										formData.show_max_size < newMin
-											? newMin
-											: formData.show_max_size,
-								});
-							}}
-							className="w-full h-2 bg-background rounded-lg appearance-none cursor-pointer accent-primary"
-						/>
-						<input
-							type="text"
-							value={formatSize(formData.show_min_size || 0)}
-							onChange={(e) => {
-								const newMin = parseSizeInput(e.target.value);
-								setFormData({
-									...formData,
-									show_min_size: newMin,
-									show_max_size:
-										formData.show_max_size &&
-										formData.show_max_size < newMin
-											? newMin
-											: formData.show_max_size,
-								});
-							}}
-							className="w-full px-3 py-2 text-sm border-input bg-background text-foreground border rounded-lg focus:ring-2 focus:ring-primary"
-							placeholder="e.g., 500 MB or 2 GB"
-						/>
-					</div>
-					<p className="text-xs text-muted-foreground mt-1">
-						Minimum file size for TV episodes
-					</p>
-				</div>
-
-				<div>
-					<label className="block text-sm font-semibold mb-2">
-						Maximum File Size
-					</label>
-					<div className="space-y-2">
-						<input
-							type="range"
-							min={formData.show_min_size || 0}
-							max="102400"
-							step="100"
-							value={
-								formData.show_max_size ||
-								formData.show_min_size ||
-								0
-							}
-							onChange={(e) => {
-								const newMax = parseInt(e.target.value);
-								setFormData({
-									...formData,
-									show_max_size: Math.max(
-										newMax,
-										formData.show_min_size || 0,
-									),
-								});
-							}}
-							className="w-full h-2 bg-background rounded-lg appearance-none cursor-pointer accent-primary"
-						/>
-						<input
-							type="text"
-							value={formatSize(formData.show_max_size || 0)}
-							onChange={(e) => {
-								const newMax = parseSizeInput(e.target.value);
-								setFormData({
-									...formData,
-									show_max_size: Math.max(
-										newMax,
-										formData.show_min_size || 0,
-									),
-								});
-							}}
-							className="w-full px-3 py-2 text-sm border-input bg-background text-foreground border rounded-lg focus:ring-2 focus:ring-primary"
-							placeholder="e.g., 5 GB or 5000 MB"
-						/>
-					</div>
-					<p className="text-xs text-muted-foreground mt-1">
-						Maximum file size for TV episodes
-					</p>
-				</div>
-			</div>
+			<SizeLimitFields
+				minSize={formData.show_min_size}
+				maxSize={formData.show_max_size}
+				onChange={(minSize, maxSize) =>
+					setFormData({
+						...formData,
+						show_min_size: minSize,
+						show_max_size: maxSize,
+					})
+				}
+				itemLabel="TV episode"
+			/>
 		</div>
 	);
 
@@ -522,16 +335,20 @@ export default function TVShowsGroup({
 									Quick Presets
 								</h4>
 								<div className="flex flex-wrap gap-2">
-									{SHOW_PRESETS.map((preset) => (
-										<button
-											key={preset.name}
-											type="button"
-											onClick={() => applyPreset(preset)}
-											className="px-3 py-1.5 text-xs bg-muted hover:bg-muted/80 rounded-lg cursor-pointer"
-										>
-											{preset.name}
-										</button>
-									))}
+									{options.naming_presets.show.map(
+										(preset) => (
+											<button
+												key={preset.name}
+												type="button"
+												onClick={() =>
+													applyPreset(preset)
+												}
+												className="px-3 py-1.5 text-xs bg-muted hover:bg-muted/80 rounded-lg cursor-pointer"
+											>
+												{preset.name}
+											</button>
+										),
+									)}
 								</div>
 							</div>
 
@@ -539,7 +356,7 @@ export default function TVShowsGroup({
 								<h4 className="font-semibold text-sm mb-2">
 									Current Format
 								</h4>
-								<textarea
+								<AutoSizeTextarea
 									value={
 										activeField === "folder"
 											? formData.show_folder_format
@@ -570,7 +387,7 @@ export default function TVShowsGroup({
 									Available Tokens
 								</h4>
 								<div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-									{SHOW_TOKENS.map((item) => (
+									{options.naming_tokens.show.map((item) => (
 										<button
 											key={item.token}
 											type="button"
@@ -628,62 +445,37 @@ export default function TVShowsGroup({
 					episodes for TV shows
 				</p>
 				<div className="grid grid-cols-3 gap-2">
-					<button
-						type="button"
-						onClick={() =>
-							setFormData({
-								...formData,
-								season_pack_preference: "prefer",
-							})
-						}
-						className={`px-4 py-2.5 rounded-lg font-medium transition-all cursor-pointer ${
-							formData.season_pack_preference === "prefer"
-								? "bg-primary text-primary-foreground shadow-md"
-								: "bg-muted text-muted-foreground hover:bg-muted/80"
-						}`}
-					>
-						Prefer Season Packs
-					</button>
-					<button
-						type="button"
-						onClick={() =>
-							setFormData({
-								...formData,
-								season_pack_preference: "only",
-							})
-						}
-						className={`px-4 py-2.5 rounded-lg font-medium transition-all cursor-pointer ${
-							formData.season_pack_preference === "only"
-								? "bg-primary text-primary-foreground shadow-md"
-								: "bg-muted text-muted-foreground hover:bg-muted/80"
-						}`}
-					>
-						Season Packs Only
-					</button>
-					<button
-						type="button"
-						onClick={() =>
-							setFormData({
-								...formData,
-								season_pack_preference: "avoid",
-							})
-						}
-						className={`px-4 py-2.5 rounded-lg font-medium transition-all cursor-pointer ${
-							formData.season_pack_preference === "avoid"
-								? "bg-primary text-primary-foreground shadow-md"
-								: "bg-muted text-muted-foreground hover:bg-muted/80"
-						}`}
-					>
-						Individual Episodes
-					</button>
+					{choicesFor(options, "season_pack_preference").map(
+						(choice) => (
+							<button
+								key={choice.value}
+								type="button"
+								onClick={() =>
+									setFormData({
+										...formData,
+										season_pack_preference: choice.value,
+									})
+								}
+								className={`px-4 py-2.5 rounded-lg font-medium transition-all cursor-pointer ${
+									formData.season_pack_preference ===
+									choice.value
+										? "bg-primary text-primary-foreground shadow-md"
+										: "bg-muted text-muted-foreground hover:bg-muted/80"
+								}`}
+							>
+								{choice.label}
+							</button>
+						),
+					)}
 				</div>
 				<p className="text-xs text-muted-foreground mt-2">
-					{formData.season_pack_preference === "prefer" &&
-						"Try season packs first, fall back to individual episodes if not found"}
-					{formData.season_pack_preference === "only" &&
-						"Only download complete season packs, reject individual episodes"}
-					{formData.season_pack_preference === "avoid" &&
-						"Only download individual episodes, reject season packs"}
+					{
+						choiceFor(
+							options,
+							"season_pack_preference",
+							formData.season_pack_preference,
+						)?.description
+					}
 				</p>
 			</div>
 		</div>

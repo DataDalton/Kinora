@@ -1,14 +1,12 @@
-import json
 import time
 from pathlib import Path
-import shutil
-from datetime import datetime
 
 from app.tasks.celery_app import celery_app, runAsync
-from app.core.cache import cacheSet
+from app.tasks.jobs import recordTaskRun
 from app.db import get_pool
 from app.core.webtransport import webtransport_manager
-from app.services.transcoding import ffmpeg_service
+from app.services import transcoding
+from app.services.transcoding import ffmpeg_service, jsonValue
 
 
 async def get_db_connection():
@@ -27,6 +25,38 @@ async def release_db_connection(conn):
     """
     pool = await get_pool()
     await pool.release(conn)
+
+
+async def repointLibraryFile(
+    conn, mediaType: str, mediaId: int, inputPath: str, finalPath: str, size: int, replaced: bool
+) -> None:
+    """
+    Point the library at an encoded file. The movie or episode row that held the input path
+    takes the encoded path and size, and the encoded file gets its media_files row. A replaced
+    input loses its media_files row, while a kept one stays as another version.
+    """
+    import asyncio
+
+    from app.services import media_files, media_types
+    from app.services.metadata_extractor import metadata_extractor
+
+    table = media_types.fileRow(mediaType)
+    if table:
+        tableName, itemColumn = table
+        await conn.execute(
+            f"UPDATE {tableName} SET file_path = $1, file_size = $2, updated_at = NOW() "
+            f"WHERE {itemColumn} = $3 AND file_path = $4",
+            finalPath,
+            size,
+            mediaId,
+            inputPath,
+        )
+    if replaced and inputPath != finalPath:
+        await media_files.delete_one(conn, inputPath)
+    metadata = await asyncio.to_thread(metadata_extractor.extract_metadata, finalPath)
+    await media_files.store(
+        conn, mediaType, mediaId, finalPath, media_files.attrs_from_metadata(finalPath, metadata, False)
+    )
 
 
 @celery_app.task(bind=True, max_retries=2)
@@ -49,11 +79,7 @@ def transcode_media_task(self, job_id: int):
             input_path = job["input_path"]
             output_path = job["output_path"]
             output_action = job["output_action"]
-            profile_snapshot = (
-                json.loads(job["profile_snapshot"])
-                if isinstance(job["profile_snapshot"], str)
-                else job["profile_snapshot"]
-            )
+            profile_snapshot = jsonValue(job["profile_snapshot"])
             hardware_accel_type = job["hardware_accel_type"]
             hardware_accel_device = job["hardware_accel_device"]
 
@@ -157,17 +183,11 @@ def transcode_media_task(self, job_id: int):
 
                 # Handle file replacement or keep both
                 if output_action == "replace":
-                    # Backup original (optional)
-                    # backup_path = Path(input_path).with_suffix(Path(input_path).suffix + ".backup")
-                    # shutil.copy2(input_path, backup_path)
-
-                    # Remove original
+                    # The encode takes the original's name with the extension of the
+                    # container it was written in, so an MP4 encoded to MKV ends as .mkv.
                     Path(input_path).unlink(missing_ok=True)
-
-                    # Rename transcoded file to original name
-                    output_file.rename(input_path)
-
-                    final_path = input_path
+                    final_path = str(Path(input_path).with_suffix(output_file.suffix))
+                    output_file.rename(final_path)
                 else:
                     # Keep both files
                     final_path = output_path
@@ -193,23 +213,16 @@ def transcode_media_task(self, job_id: int):
                     final_path,
                 )
 
-                # Update media file info if media_id exists
                 if job["media_id"] and job["media_type"]:
-                    table_map = {"movie": "movies", "show": "shows", "anime": "anime"}
-                    table = table_map.get(job["media_type"])
-                    if table:
-                        await conn.execute(
-                            f"""
-                            UPDATE {table}
-                            SET file_path = $1,
-                                file_size = $2,
-                                updated_at = NOW()
-                            WHERE id = $3
-                            """,
-                            final_path,
-                            output_size,
-                            job["media_id"],
-                        )
+                    await repointLibraryFile(
+                        conn,
+                        job["media_type"],
+                        job["media_id"],
+                        input_path,
+                        final_path,
+                        output_size,
+                        replaced=output_action == "replace",
+                    )
 
                 # Send completion notification via WebTransport
                 try:
@@ -310,9 +323,7 @@ def check_and_apply_transcoding_rules(
 
             # Check each rule
             for rule in rules:
-                conditions = (
-                    json.loads(rule["conditions"]) if isinstance(rule["conditions"], str) else rule["conditions"]
-                )
+                conditions = jsonValue(rule["conditions"]) or {}
 
                 # Evaluate conditions
                 matches = True
@@ -335,110 +346,25 @@ def check_and_apply_transcoding_rules(
                         matches = False
 
                 if matches:
-                    # Get profile
-                    profile_row = await conn.fetchrow(
-                        "SELECT * FROM transcoding_profiles WHERE id = $1",
-                        rule["profile_id"],
-                    )
-
-                    if not profile_row:
-                        continue
-
-                    # Freeze the encoding settings onto the job so editing the profile
-                    # later does not change an encode that is already queued. Row
-                    # timestamps are not settings and do not survive JSON, so they are
-                    # dropped rather than carried along.
-                    profile_snapshot = {
-                        key: value
-                        for key, value in dict(profile_row).items()
-                        if key not in ("created_at", "updated_at")
-                    }
-
-                    # Get media title
-                    table_map = {"movie": "movies", "show": "shows", "anime": "anime"}
-                    table = table_map.get(media_type)
-                    media_title = None
-
-                    if table:
-                        media_row = await conn.fetchrow(f"SELECT title FROM {table} WHERE id = $1", media_id)
-                        if media_row:
-                            media_title = media_row["title"]
-
-                    # Determine output path
-                    output_path = None
-                    if rule["use_media_profile_naming"]:
-                        # Use media profile naming
-                        output_dir = Path(file_path).parent
-                        output_filename = f"{media_title or Path(file_path).stem}_transcoded{Path(file_path).suffix}"
-                        output_path = str(output_dir / output_filename)
-                    else:
-                        output_path = str(
-                            Path(file_path).parent / f"{Path(file_path).stem}_transcoded{Path(file_path).suffix}"
+                    try:
+                        job = await transcoding.createJob(
+                            conn,
+                            inputPath=file_path,
+                            profileId=rule["profile_id"],
+                            mediaId=media_id,
+                            mediaType=media_type,
+                            outputAction=rule["output_action"],
+                            useMediaProfileNaming=rule["use_media_profile_naming"],
                         )
-
-                    # Skip a file that already has a job queued, running, or finished. The
-                    # same file reaches this task more than once: an import that a restart
-                    # left mid-flight is recovered and reprocessed, and scheduled rules
-                    # rescan the library on every cycle. Without this a second encode would
-                    # start on a file the first one is still writing, and under the replace
-                    # action both would target the same path.
-                    existing_job = await conn.fetchval(
-                        """
-                        SELECT id FROM transcoding_jobs
-                        WHERE input_path = $1
-                          AND status IN ('pending', 'queued', 'processing', 'completed')
-                        LIMIT 1
-                        """,
-                        file_path,
-                    )
-                    if existing_job:
+                    except LookupError:
+                        continue
+                    except transcoding.JobExistsError as error:
                         print(
-                            f"Transcoding job {existing_job} already covers {file_path}, skipping rule '{rule['name']}'"
+                            f"Transcoding job {error.jobId} already covers {file_path}, skipping rule '{rule['name']}'"
                         )
                         break
-
-                    # Create transcoding job
-                    job_row = await conn.fetchrow(
-                        """
-                        INSERT INTO transcoding_jobs (
-                            user_id, media_id, media_type, media_title, input_path, output_path,
-                            output_action, use_media_profile_naming, profile_id, profile_snapshot,
-                            hardware_accel_type, hardware_accel_device, status, file_size_input
-                        )
-                        VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'pending', $12)
-                        RETURNING *
-                        """,
-                        media_id,
-                        media_type,
-                        media_title,
-                        file_path,
-                        output_path,
-                        rule["output_action"],
-                        rule["use_media_profile_naming"],
-                        rule["profile_id"],
-                        # default=str keeps a column type JSON cannot represent from
-                        # failing the whole rule check.
-                        json.dumps(profile_snapshot, default=str),
-                        profile_row["hardware_accel_type"],
-                        profile_row["hardware_accel_device"],
-                        file_size,
-                    )
-
-                    # Queue transcoding task
-                    task = transcode_media_task.delay(job_row["id"])
-
-                    # Update job with Celery task ID
-                    await conn.execute(
-                        "UPDATE transcoding_jobs SET celery_task_id = $1, status = 'queued' WHERE id = $2",
-                        task.id,
-                        job_row["id"],
-                    )
-
-                    print(
-                        f"Created automatic transcoding job {job_row['id']} for {file_path} using rule '{rule['name']}'"
-                    )
-
-                    # Only apply first matching rule
+                    print(f"Created automatic transcoding job {job['id']} for {file_path} using rule '{rule['name']}'")
+                    # Only the first matching rule applies.
                     break
 
         except Exception as e:
@@ -493,7 +419,7 @@ async def async_scan_library_for_transcoding():
                 FROM media_files mf
                 LEFT JOIN transcoding_jobs tj
                        ON tj.input_path = mf.file_path
-                      AND tj.status IN ('pending', 'queued', 'processing', 'completed')
+                      AND tj.status = ANY($3::text[])
                 WHERE mf.media_type = ANY($1)
                   AND tj.id IS NULL
                 ORDER BY mf.id
@@ -501,6 +427,7 @@ async def async_scan_library_for_transcoding():
                 """,
                 mediaTypes,
                 SCAN_BATCH_LIMIT,
+                list(transcoding.ACTIVE_JOB_STATUSES),
             )
 
         for row in rows:
@@ -516,13 +443,4 @@ async def async_scan_library_for_transcoding():
         return {"status": "error", "message": str(e), "queued": queued}
 
     finally:
-        elapsedMs = int((time.time() - startTime) * 1000)
-        await cacheSet(
-            f"task:last_run:{taskName}",
-            {
-                "timestamp": datetime.utcnow().isoformat() + "Z",
-                "status": status,
-                "durationMs": elapsedMs,
-            },
-            expire=86400,
-        )
+        await recordTaskRun(taskName, status, startTime)

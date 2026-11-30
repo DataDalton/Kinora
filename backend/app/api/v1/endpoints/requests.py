@@ -7,10 +7,18 @@ from app.db.repositories import MovieRepository, ShowRepository, AnimeRepository
 from app.api.v1.endpoints.auth import get_current_user
 from app.schemas.user import User
 from app.schemas.request import (
-    MediaRequestCreate, MediaRequestResponse,
-    MediaRequestReview, MediaRequestCount
+    REQUEST_STATUSES,
+    MediaRequestCount,
+    MediaRequestCreate,
+    MediaRequestResponse,
+    MediaRequestReview,
+    RequestStatus,
 )
-from app.core.permissions import userHasPermission, getUserPermissions
+from app.core.permissions import (
+    canApproveRequestsWith,
+    getUserPermissions,
+    mediaPermission,
+)
 from app.services.metadata.tmdb import tmdb_service
 from app.services.metadata.anilist import anilist_service
 from app.services.metadata.deezer import deezer_service
@@ -19,48 +27,18 @@ router = APIRouter()
 
 
 async def canRequestMediaType(conn: asyncpg.Connection, userId: int, mediaType: str) -> bool:
-    """Check if user has request permission for specific media type"""
-    permissionMap = {
-        "movie": "movies.request",
-        "show": "shows.request",
-        "anime": "anime.request",
-        "album": "music.request",
-        "music": "music.request",
-    }
-
-    permission = permissionMap.get(mediaType)
-    if not permission:
-        return False
-
-    return await userHasPermission(conn, userId, permission)
+    """True when the user holds the request permission for the media type"""
+    return mediaPermission(mediaType, "request") in await getUserPermissions(conn, userId)
 
 
 async def canApproveMediaType(conn: asyncpg.Connection, userId: int, mediaType: str) -> bool:
-    """Check if user has approval permission for specific media type"""
-    # Map media types to their approval permissions
-    permissionMap = {
-        "movie": "movies.approve",
-        "show": "shows.approve",
-        "anime": "anime.approve",
-        "album": "music.approve",
-        "music": "music.approve",
-    }
-
-    permission = permissionMap.get(mediaType)
-    if not permission:
-        return False
-
-    # Check both specific permission and requests.manage (global approve)
-    hasSpecific = await userHasPermission(conn, userId, permission)
-    hasManage = await userHasPermission(conn, userId, "requests.manage")
-    return hasSpecific or hasManage
+    """True when the user approves requests of the media type"""
+    return mediaPermission(mediaType, "approve") in await getUserPermissions(conn, userId)
 
 
 async def canApprove(conn: asyncpg.Connection, userId: int) -> bool:
-    """Check if user has any approval permission"""
-    userPerms = await getUserPermissions(conn, userId)
-    approvePerms = ["movies.approve", "shows.approve", "anime.approve", "music.approve", "requests.manage"]
-    return any(p in userPerms for p in approvePerms)
+    """True when the user approves requests of at least one media type"""
+    return canApproveRequestsWith(await getUserPermissions(conn, userId))
 
 
 def formatRequestResponse(row: dict) -> MediaRequestResponse:
@@ -82,15 +60,15 @@ def formatRequestResponse(row: dict) -> MediaRequestResponse:
         reviewed_by=row.get("reviewed_by"),
         reviewer_username=row.get("reviewer_username"),
         review_notes=row.get("review_notes"),
-        created_media_id=row.get("created_media_id")
+        created_media_id=row.get("created_media_id"),
     )
 
 
 @router.get("/", response_model=List[MediaRequestResponse])
 async def list_requests(
-    status_filter: Optional[str] = Query(None, alias="status"),
+    status_filter: Optional[RequestStatus] = Query(None, alias="status"),
     conn: asyncpg.Connection = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_user),
 ):
     """
     List media requests.
@@ -134,7 +112,7 @@ async def list_requests(
         {whereClause}
         ORDER BY mr.requested_at DESC
         """,
-        *params
+        *params,
     )
 
     return [formatRequestResponse(dict(row)) for row in rows]
@@ -144,7 +122,7 @@ async def list_requests(
 async def create_request(
     request_data: MediaRequestCreate,
     conn: asyncpg.Connection = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_user),
 ):
     """
     Create a new media request.
@@ -156,7 +134,7 @@ async def create_request(
     if not hasRequestPermission:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"You do not have permission to request {request_data.mediaType} media"
+            detail=f"You do not have permission to request {request_data.mediaType} media",
         )
 
     # Check for duplicate pending request
@@ -166,13 +144,12 @@ async def create_request(
         WHERE media_type = $1 AND external_id = $2 AND status = 'pending'
         """,
         request_data.mediaType,
-        request_data.externalId
+        request_data.externalId,
     )
 
     if existing:
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="A pending request for this media already exists"
+            status_code=status.HTTP_400_BAD_REQUEST, detail="A pending request for this media already exists"
         )
 
     # Create the request
@@ -196,7 +173,7 @@ async def create_request(
         request_data.requestNotes,
         request_data.mediaProfileId,
         request_data.rootFolderId,
-        request_data.autoSearch
+        request_data.autoSearch,
     )
 
     # Fetch with username
@@ -207,7 +184,7 @@ async def create_request(
         LEFT JOIN users u ON mr.user_id = u.id
         WHERE mr.id = $1
         """,
-        row["id"]
+        row["id"],
     )
 
     return formatRequestResponse(dict(result))
@@ -215,56 +192,25 @@ async def create_request(
 
 @router.get("/count", response_model=MediaRequestCount)
 async def get_request_counts(
-    conn: asyncpg.Connection = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    conn: asyncpg.Connection = Depends(get_db), current_user: User = Depends(get_current_user)
 ):
     """
     Get request counts by status for requests the user can see.
     """
     hasApprovePermission = await canApprove(conn, current_user.id)
-
-    if hasApprovePermission:
-        # Approvers can see: their own requests OR all pending requests
-        counts = await conn.fetchrow(
-            """
-            SELECT
-                COUNT(*) FILTER (WHERE status = 'pending') as pending,
-                COUNT(*) FILTER (WHERE status = 'approved') as approved,
-                COUNT(*) FILTER (WHERE status = 'denied') as denied,
-                COUNT(*) as total
-            FROM media_requests
-            WHERE user_id = $1 OR status = 'pending'
-            """,
-            current_user.id
-        )
-    else:
-        # Regular users can only see their own requests
-        counts = await conn.fetchrow(
-            """
-            SELECT
-                COUNT(*) FILTER (WHERE status = 'pending') as pending,
-                COUNT(*) FILTER (WHERE status = 'approved') as approved,
-                COUNT(*) FILTER (WHERE status = 'denied') as denied,
-                COUNT(*) as total
-            FROM media_requests
-            WHERE user_id = $1
-            """,
-            current_user.id
-        )
-
-    return MediaRequestCount(
-        pending=counts["pending"] or 0,
-        approved=counts["approved"] or 0,
-        denied=counts["denied"] or 0,
-        total=counts["total"] or 0
+    # Approvers see their own requests and every pending one. Others see their own.
+    visible = "user_id = $1 OR status = 'pending'" if hasApprovePermission else "user_id = $1"
+    perStatus = ", ".join(f"COUNT(*) FILTER (WHERE status = '{s}') AS {s}" for s in REQUEST_STATUSES)
+    counts = await conn.fetchrow(
+        f"SELECT {perStatus}, COUNT(*) AS total FROM media_requests WHERE {visible}",
+        current_user.id,
     )
+    return MediaRequestCount(**{key: counts[key] or 0 for key in (*REQUEST_STATUSES, "total")})
 
 
 @router.get("/{request_id}", response_model=MediaRequestResponse)
 async def get_request(
-    request_id: int,
-    conn: asyncpg.Connection = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    request_id: int, conn: asyncpg.Connection = Depends(get_db), current_user: User = Depends(get_current_user)
 ):
     """
     Get a specific request by ID.
@@ -280,14 +226,11 @@ async def get_request(
         LEFT JOIN users reviewer ON mr.reviewed_by = reviewer.id
         WHERE mr.id = $1
         """,
-        request_id
+        request_id,
     )
 
     if not row:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Request not found"
-        )
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Request not found")
 
     # Check access: own request or has approval permission
     isOwnRequest = row["user_id"] == current_user.id
@@ -295,8 +238,7 @@ async def get_request(
 
     if not isOwnRequest and not hasApprovePermission:
         raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="You do not have permission to view this request"
+            status_code=status.HTTP_403_FORBIDDEN, detail="You do not have permission to view this request"
         )
 
     return formatRequestResponse(dict(row))
@@ -307,7 +249,7 @@ async def approve_request(
     request_id: int,
     review: MediaRequestReview = None,
     conn: asyncpg.Connection = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_user),
 ):
     """
     Approve a media request.
@@ -315,28 +257,19 @@ async def approve_request(
     Creates the media item and optionally triggers auto_search.
     """
     # Get the request
-    request = await conn.fetchrow(
-        "SELECT * FROM media_requests WHERE id = $1",
-        request_id
-    )
+    request = await conn.fetchrow("SELECT * FROM media_requests WHERE id = $1", request_id)
 
     if not request:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Request not found"
-        )
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Request not found")
 
     if request["status"] != "pending":
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Request is already {request['status']}"
-        )
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Request is already {request['status']}")
 
     # Check approval permission
     if not await canApproveMediaType(conn, current_user.id, request["media_type"]):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"You do not have permission to approve {request['media_type']} requests"
+            detail=f"You do not have permission to approve {request['media_type']} requests",
         )
 
     # Create the media based on type
@@ -355,16 +288,12 @@ async def approve_request(
         elif mediaType in ("album", "music"):
             createdMediaId = await createAlbum(conn, externalId, mediaProfileId)
         else:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Unknown media type: {mediaType}"
-            )
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Unknown media type: {mediaType}")
     except HTTPException:
         raise
     except Exception as e:
         raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to create media: {str(e)}"
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Failed to create media: {str(e)}"
         )
 
     # Update request status
@@ -383,7 +312,7 @@ async def approve_request(
         current_user.id,
         reviewNotes,
         createdMediaId,
-        request_id
+        request_id,
     )
 
     # Fetch with usernames
@@ -397,7 +326,7 @@ async def approve_request(
         LEFT JOIN users reviewer ON mr.reviewed_by = reviewer.id
         WHERE mr.id = $1
         """,
-        request_id
+        request_id,
     )
 
     return formatRequestResponse(dict(result))
@@ -408,35 +337,26 @@ async def deny_request(
     request_id: int,
     review: MediaRequestReview = None,
     conn: asyncpg.Connection = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_user),
 ):
     """
     Deny a media request.
     Requires {media_type}.approve permission.
     """
     # Get the request
-    request = await conn.fetchrow(
-        "SELECT * FROM media_requests WHERE id = $1",
-        request_id
-    )
+    request = await conn.fetchrow("SELECT * FROM media_requests WHERE id = $1", request_id)
 
     if not request:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Request not found"
-        )
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Request not found")
 
     if request["status"] != "pending":
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Request is already {request['status']}"
-        )
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Request is already {request['status']}")
 
     # Check approval permission
     if not await canApproveMediaType(conn, current_user.id, request["media_type"]):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"You do not have permission to deny {request['media_type']} requests"
+            detail=f"You do not have permission to deny {request['media_type']} requests",
         )
 
     # Update request status
@@ -453,7 +373,7 @@ async def deny_request(
         """,
         current_user.id,
         reviewNotes,
-        request_id
+        request_id,
     )
 
     # Fetch with usernames
@@ -467,7 +387,7 @@ async def deny_request(
         LEFT JOIN users reviewer ON mr.reviewed_by = reviewer.id
         WHERE mr.id = $1
         """,
-        request_id
+        request_id,
     )
 
     return formatRequestResponse(dict(result))
@@ -475,37 +395,26 @@ async def deny_request(
 
 @router.post("/{request_id}/cancel", response_model=MediaRequestResponse)
 async def cancel_request(
-    request_id: int,
-    conn: asyncpg.Connection = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    request_id: int, conn: asyncpg.Connection = Depends(get_db), current_user: User = Depends(get_current_user)
 ):
     """
     Cancel own pending request.
     Users can only cancel their own pending requests.
     """
     # Get the request
-    request = await conn.fetchrow(
-        "SELECT * FROM media_requests WHERE id = $1",
-        request_id
-    )
+    request = await conn.fetchrow("SELECT * FROM media_requests WHERE id = $1", request_id)
 
     if not request:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Request not found"
-        )
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Request not found")
 
     # Check ownership
     if request["user_id"] != current_user.id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="You can only cancel your own requests"
-        )
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You can only cancel your own requests")
 
     if request["status"] != "pending":
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Can only cancel pending requests. This request is {request['status']}"
+            detail=f"Can only cancel pending requests. This request is {request['status']}",
         )
 
     # Update request status
@@ -516,7 +425,7 @@ async def cancel_request(
         WHERE id = $1
         RETURNING *
         """,
-        request_id
+        request_id,
     )
 
     # Fetch with usernames
@@ -530,7 +439,7 @@ async def cancel_request(
         LEFT JOIN users reviewer ON mr.reviewed_by = reviewer.id
         WHERE mr.id = $1
         """,
-        request_id
+        request_id,
     )
 
     return formatRequestResponse(dict(result))
@@ -538,16 +447,14 @@ async def cancel_request(
 
 # Media creation helper functions
 
+
 async def createMovie(conn: asyncpg.Connection, tmdbId: int, mediaProfileId: int = None) -> int:
     """Create a movie from TMDB ID"""
     repo = MovieRepository(conn)
 
     # Check if already exists
     if await repo.existsByTmdbId(tmdbId):
-        existing = await conn.fetchrow(
-            "SELECT id FROM movies WHERE tmdb_id = $1",
-            tmdbId
-        )
+        existing = await conn.fetchrow("SELECT id FROM movies WHERE tmdb_id = $1", tmdbId)
         return existing["id"]
 
     # Fetch metadata from TMDB
@@ -572,10 +479,7 @@ async def createShow(conn: asyncpg.Connection, tmdbId: int, mediaProfileId: int 
 
     # Check if already exists
     if await repo.existsByTmdbId(tmdbId):
-        existing = await conn.fetchrow(
-            "SELECT id FROM shows WHERE tmdb_id = $1",
-            tmdbId
-        )
+        existing = await conn.fetchrow("SELECT id FROM shows WHERE tmdb_id = $1", tmdbId)
         return existing["id"]
 
     # Fetch metadata from TMDB
@@ -600,10 +504,7 @@ async def createAnime(conn: asyncpg.Connection, anilistId: int, mediaProfileId: 
 
     # Check if already exists
     if await repo.existsByAnilistId(anilistId):
-        existing = await conn.fetchrow(
-            "SELECT id FROM anime WHERE anilist_id = $1",
-            anilistId
-        )
+        existing = await conn.fetchrow("SELECT id FROM anime WHERE anilist_id = $1", anilistId)
         return existing["id"]
 
     # Fetch metadata from AniList

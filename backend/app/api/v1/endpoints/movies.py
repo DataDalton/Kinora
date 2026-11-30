@@ -7,6 +7,7 @@ import shutil
 
 from app.services.jellyfin import queueLibraryUpdate, UPDATE_DELETED
 from app.db import get_db
+from app.services import file_types
 from app.db.repositories import MovieRepository
 from app.schemas.movie import Movie, MovieCreate, MovieUpdate
 from app.api.v1.endpoints.auth import get_current_user, require_permission
@@ -260,7 +261,9 @@ async def delete_movie_with_files(
                 parentDir = os.path.dirname(filePath)
                 if parentDir and os.path.isdir(parentDir):
                     remaining = os.listdir(parentDir)
-                    if not remaining or all(f.endswith((".nfo", ".jpg", ".png", ".srt", ".sub")) for f in remaining):
+                    if not remaining or all(
+                        file_types.extensionOf(f) in file_types.VIDEO_COMPANION_EXTENSIONS for f in remaining
+                    ):
                         shutil.rmtree(parentDir)
                         filesDeleted.append(parentDir)
             elif os.path.isdir(filePath):
@@ -339,9 +342,8 @@ async def rescan_movie_files(
             hasFile = True
             fileSize = os.path.getsize(filePath)
         elif os.path.isdir(filePath):
-            videoExtensions = (".mkv", ".mp4", ".avi", ".mov", ".wmv", ".m4v")
             for f in os.listdir(filePath):
-                if f.lower().endswith(videoExtensions):
+                if file_types.isVideo(f):
                     hasFile = True
                     fullPath = os.path.join(filePath, f)
                     fileSize = os.path.getsize(fullPath)

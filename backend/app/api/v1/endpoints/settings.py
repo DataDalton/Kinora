@@ -2,36 +2,14 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from typing import List, Dict, Any, Optional
 from pydantic import BaseModel, Field
 import asyncpg
-from cryptography.fernet import Fernet
-import base64
-import hashlib
 
 from app.db import get_db
 from app.api.v1.endpoints.auth import get_current_user, require_permission
 from app.schemas.user import UserWithPermissions
-from app.core.config import settings as app_config
+from app.core.security import encrypt_value
+from app.services.app_settings import INTERNAL_CATEGORY, settingLabel
 
 router = APIRouter()
-
-
-def get_encryption_key() -> bytes:
-    """Generate encryption key from SECRET_KEY"""
-    return base64.urlsafe_b64encode(hashlib.sha256(app_config.SECRET_KEY.encode()).digest())
-
-
-def decrypt_value(encrypted_value: str) -> str:
-    """Decrypt sensitive value"""
-    try:
-        f = Fernet(get_encryption_key())
-        return f.decrypt(encrypted_value.encode()).decode()
-    except Exception:
-        return "***DECRYPTION_ERROR***"
-
-
-def encrypt_value(value: str) -> str:
-    """Encrypt sensitive value"""
-    f = Fernet(get_encryption_key())
-    return f.encrypt(value.encode()).decode()
 
 
 class SettingUpdate(BaseModel):
@@ -40,6 +18,7 @@ class SettingUpdate(BaseModel):
 
 class SettingResponse(BaseModel):
     key: str
+    label: str
     value: Optional[str]
     category: str
     description: Optional[str]
@@ -81,15 +60,19 @@ async def get_all_settings(
     current_user: UserWithPermissions = Depends(require_permission("system.admin")),
 ):
     """
-    Get all settings grouped by category from app_settings table
+    Get all settings grouped by category from app_settings table, leaving out internal rows
     Only administrators can access settings
     """
 
-    rows = await conn.fetch("""
+    rows = await conn.fetch(
+        """
         SELECT key, value, category, description, is_encrypted, value_type
         FROM app_settings
+        WHERE category IS DISTINCT FROM $1
         ORDER BY category, key
-    """)
+    """,
+        INTERNAL_CATEGORY,
+    )
 
     settings_by_category: Dict[str, List[SettingResponse]] = {}
 
@@ -102,6 +85,7 @@ async def get_all_settings(
 
         setting = SettingResponse(
             key=row["key"],
+            label=settingLabel(row["key"]),
             value=display_value,
             category=category,
             description=row["description"],
@@ -287,6 +271,7 @@ async def get_setting(
 
     return SettingResponse(
         key=row["key"],
+        label=settingLabel(row["key"]),
         value=display_value,
         category=row["category"] or "general",
         description=row["description"],
@@ -522,6 +507,20 @@ async def get_jellyfin_login(
     if not password:
         raise HTTPException(status_code=404, detail="This install does not bundle Jellyfin")
     return JellyfinLogin(username=jellyfin_setup.ADMIN_USERNAME, password=password, port=jellyfin_setup.BUNDLED_PORT)
+
+
+@router.post("/jellyfin/link", response_model=JellyfinConfigResponse)
+async def retry_jellyfin_link(
+    conn: asyncpg.Connection = Depends(get_db),
+    current_user: UserWithPermissions = Depends(require_permission("system.admin")),
+):
+    """Start linking the bundled Jellyfin again, for when it did not answer in time."""
+    from app.services import jellyfin_setup
+
+    if not jellyfin_setup.isBundled():
+        raise HTTPException(status_code=404, detail="This install does not bundle Jellyfin")
+    jellyfin_setup.startLinking()
+    return await _jellyfinConfigResponse(conn)
 
 
 @router.put("/jellyfin/config", response_model=JellyfinConfigResponse)

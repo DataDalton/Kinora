@@ -1,0 +1,103 @@
+# Throwaway stack for the README screenshots, merged on top of docker-compose.jellyfin.yml by
+# run.sh under its own project name. The Kinora images are built from this checkout under
+# kinora-shots tags, so the images the dev stack uses are never replaced. Container names and
+# host ports are cleared so it runs next to a live install, and the VPN container is replaced
+# by an idle placeholder with no route to the internet.
+
+x-shots-backend-build: &shots_backend_build
+  context: ./backend
+  dockerfile: ../docker/backend.Dockerfile
+  target: production
+
+services:
+  bootstrap:
+    container_name: !reset null
+  postgres:
+    container_name: !reset null
+    ports: !reset []
+  pgbouncer:
+    container_name: !reset null
+    ports: !reset []
+  dragonfly:
+    container_name: !reset null
+    ports: !reset []
+
+  # The backend containers also join shots-internal, where the placeholder VPN container
+  # answers for qBittorrent.
+  backend:
+    image: kinora-shots-backend
+    build: *shots_backend_build
+    pull_policy: build
+    container_name: !reset null
+    networks: [kinora-network, shots-internal]
+  celery-worker:
+    image: kinora-shots-celery-worker
+    build: *shots_backend_build
+    pull_policy: build
+    container_name: !reset null
+    networks: [kinora-network, shots-internal]
+  celery-beat:
+    image: kinora-shots-celery-beat
+    build: *shots_backend_build
+    pull_policy: build
+    container_name: !reset null
+    networks: [kinora-network, shots-internal]
+  mesh:
+    image: kinora-shots-mesh
+    build: *shots_backend_build
+    pull_policy: build
+    container_name: !reset null
+
+  frontend:
+    image: kinora-shots-frontend
+    build:
+      context: ./frontend
+      dockerfile: ../docker/frontend.Dockerfile
+      args:
+        NEXT_PUBLIC_API_URL: /api/v1
+        NEXT_PUBLIC_WS_URL: ""
+    pull_policy: build
+    container_name: !reset null
+
+  caddy:
+    container_name: !reset null
+    ports: !reset []
+
+  # Idle stand-in for the VPN container. It only joins the internal network, so qBittorrent
+  # and the mesh node, which share its network namespace, cannot reach the internet.
+  gluetun:
+    image: alpine:3.20
+    container_name: !reset null
+    entrypoint: !reset null
+    command: ["sleep", "infinity"]
+    cap_add: !reset []
+    devices: !reset []
+    environment: !reset {}
+    volumes: !reset []
+    ports: !reset []
+    healthcheck: !reset null
+    networks: !override [shots-internal]
+
+  qbittorrent:
+    container_name: !reset null
+    # The placeholder has no healthcheck, so qBittorrent waits for it to start instead.
+    depends_on: !override
+      gluetun:
+        condition: service_started
+
+  flaresolverr:
+    container_name: !reset null
+    ports: !reset []
+
+  # Not part of the screenshots.
+  celery-transcode:
+    container_name: !reset null
+    profiles: ["never"]
+  jellyfin:
+    container_name: !reset null
+    ports: !reset []
+    profiles: ["never"]
+
+networks:
+  shots-internal:
+    internal: true

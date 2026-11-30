@@ -20,13 +20,34 @@ from typing import Any, Dict, List, Optional
 from urllib.parse import urljoin
 
 from app.core.http_client import get_http_client, indexer_request_kwargs
+from app.services import release_vocab
 from app.services.indexers.base import BaseIndexer, TorrentRelease
 from app.services.indexers import search_context
 from app.services.indexers.custom import pacing
 from app.services.indexers.custom.privatelink import wrapLink
 
-TRUST_TIERS = ("open", "balanced", "trusted")
+# Each trust tier with the name and text the indexer form shows. Profiles on a safety template
+# download from an indexer only when the template accepts its tier.
+TRUST_TIER_INFO = {
+    "open": {
+        "name": "Open",
+        "description": "Only profiles on the Open safety template download from this indexer",
+    },
+    "balanced": {
+        "name": "Balanced",
+        "description": "A balanced source. Profiles on the Balanced and Open templates download from it",
+    },
+    "trusted": {
+        "name": "Trusted",
+        "description": "Every release counts as a trusted upload, so all three templates download from it",
+    },
+}
+TRUST_TIERS = tuple(TRUST_TIER_INFO)
 DEFAULT_TRUST_TIER = "open"
+
+# Seconds between two requests to one custom indexer when none is set, and the most allowed.
+DEFAULT_MIN_INTERVAL_SECONDS = 2.0
+MAX_MIN_INTERVAL_SECONDS = 3600.0
 REQUEST_TIMEOUT_SECONDS = 25
 # Results shown by a test run.
 TEST_RESULT_LIMIT = 15
@@ -48,7 +69,7 @@ class IndexerConfig:
     enableRss: bool = False
     trustTier: str = DEFAULT_TRUST_TIER
     isPrivate: bool = True
-    minIntervalSeconds: float = 2.0
+    minIntervalSeconds: float = DEFAULT_MIN_INTERVAL_SECONDS
     requestsPerMinute: Optional[int] = None
     updatedAt: Optional[datetime] = None
 
@@ -372,8 +393,8 @@ class CustomIndexer(BaseIndexer):
             uploader=uploader or None,
             category=scope,
             indexer=self.name,
-            is_proper="PROPER" in title.upper(),
-            is_repack="REPACK" in title.upper(),
+            is_proper=release_vocab.isProper(title),
+            is_repack=release_vocab.isRepack(title),
             origin_sites=[self.siteKey],
             raw_data=rawData,
         )
@@ -407,15 +428,7 @@ class CustomIndexer(BaseIndexer):
         quality = self.parse_quality(title)
         return TorrentRelease(
             **common,
-            quality=quality.get("quality"),
-            codec=quality.get("codec"),
-            source=quality.get("source"),
-            audio=quality.get("audio"),
-            audio_channels=quality.get("audio_channels"),
-            hdr=quality.get("hdr"),
-            edition=quality.get("edition"),
-            language=quality.get("language"),
-            release_group=quality.get("release_group"),
+            **quality,
         )
 
     # ------------------------------------------------------------------

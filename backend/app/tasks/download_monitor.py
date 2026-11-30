@@ -4,8 +4,8 @@ import time
 import shutil
 import asyncio
 from pathlib import Path
-from datetime import datetime
 from app.tasks.celery_app import celery_app, runAsync
+from app.tasks.jobs import recordTaskRun
 from app.db import get_pool
 from app.services.download_clients.qbittorrent import get_qbittorrent_client
 from app.services.download_clients.base import TorrentState
@@ -20,9 +20,11 @@ from app.services import music_tagging
 from app.services import music_quality
 from app.services import media_files
 from app.services import media_status
-from app.services import torrent_contents
-from app.core.cache import cacheSet
+from app.services import media_types
+from app.services import file_types, torrent_contents
+from app.services.languages import languageFromFileName
 from app.services.jellyfin import queueLibraryUpdate, UPDATE_CREATED, UPDATE_DELETED
+from app.core.clock import utcNowIso
 
 # Mark a download's history row completed. Used both for the terminal "media item is
 # gone" case and inside the short completion transaction.
@@ -39,14 +41,7 @@ async def get_file_operation(conn, media_id: int, media_type: str) -> str:
     Returns 'hardlink' if use_hardlinks is True, 'copy' otherwise.
     Defaults to 'hardlink' if no profile is set.
     """
-    table_map = {
-        "movie": "movies",
-        "show": "shows",
-        "anime": "anime",
-        "album": "albums",
-    }
-
-    table = table_map.get(media_type)
+    table = media_types.itemTable(media_type)
     if not table:
         return "hardlink"
 
@@ -71,14 +66,7 @@ async def get_profile_settings(conn, media_id: int, media_type: str) -> dict:
     Get profile settings for file organization.
     Returns dict with naming formats and character replacement settings.
     """
-    table_map = {
-        "movie": "movies",
-        "show": "shows",
-        "anime": "anime",
-        "album": "albums",
-    }
-
-    table = table_map.get(media_type)
+    table = media_types.itemTable(media_type)
     if not table:
         return {}
 
@@ -193,13 +181,16 @@ async def async_check_downloads():
             # organizes inline or holds a connection across file I/O.
             activeRows = await conn.fetch(
                 "SELECT torrent_hash, status FROM download_history "
-                "WHERE status IN ('downloading', 'pending', 'processing')"
+                f"WHERE status IN {media_status.ACTIVE_DOWNLOAD_SQL}"
             )
             if not activeRows:
                 return {"status": "success", "active_downloads": 0, "dispatched": 0}
 
             statusByHash = {r["torrent_hash"]: r["status"] for r in activeRows}
-            ourTorrents = [t for t in allTorrents if t.hash in statusByHash]
+            # A torrent mesh seed help re-added from the library is never imported again.
+            from app.services.download_clients.qbittorrent import SEED_HELP_TAG
+
+            ourTorrents = [t for t in allTorrents if t.hash in statusByHash and SEED_HELP_TAG not in (t.tags or [])]
             user_ids = webtransport_manager.get_active_users()
 
             progress_hashes = []
@@ -208,7 +199,7 @@ async def async_check_downloads():
             errored = []
 
             for torrent in ourTorrents:
-                is_active = statusByHash[torrent.hash] in ("downloading", "pending")
+                is_active = statusByHash[torrent.hash] in media_status.IN_CLIENT_STATUSES
 
                 if is_active:
                     progress_hashes.append(torrent.hash)
@@ -229,11 +220,11 @@ async def async_check_downloads():
             # One round-trip for every progress update instead of one per torrent.
             if progress_hashes:
                 await conn.execute(
-                    """
+                    f"""
                     UPDATE download_history AS dh
                     SET progress = d.progress, updated_at = NOW()
                     FROM (SELECT unnest($1::text[]) AS hash, unnest($2::float8[]) AS progress) AS d
-                    WHERE dh.torrent_hash = d.hash AND dh.status IN ('downloading', 'pending')
+                    WHERE dh.torrent_hash = d.hash AND dh.status IN {media_status.IN_CLIENT_SQL}
                     """,
                     progress_hashes,
                     progress_values,
@@ -244,8 +235,8 @@ async def async_check_downloads():
             # loses the race dispatches nothing and the same download is never imported twice.
             if newly_completed:
                 claimed = await conn.fetch(
-                    "UPDATE download_history SET status = 'processing', updated_at = NOW() "
-                    "WHERE torrent_hash = ANY($1) AND status IN ('downloading', 'pending') "
+                    f"UPDATE download_history SET status = '{media_status.IMPORTING_STATUS}', updated_at = NOW() "
+                    f"WHERE torrent_hash = ANY($1) AND status IN {media_status.IN_CLIENT_SQL} "
                     "RETURNING torrent_hash",
                     newly_completed,
                 )
@@ -255,7 +246,7 @@ async def async_check_downloads():
                 await conn.execute(
                     "UPDATE download_history SET status = 'failed', "
                     "error_message = 'Torrent error in download client', updated_at = NOW() "
-                    "WHERE torrent_hash = ANY($1) AND status IN ('downloading', 'pending')",
+                    f"WHERE torrent_hash = ANY($1) AND status IN {media_status.IN_CLIENT_SQL}",
                     errored,
                 )
 
@@ -267,7 +258,7 @@ async def async_check_downloads():
             if our_hashes:
                 stale = await conn.fetch(
                     "UPDATE download_history SET updated_at = NOW() "
-                    "WHERE status = 'processing' AND torrent_hash = ANY($1) "
+                    f"WHERE status = '{media_status.IMPORTING_STATUS}' AND torrent_hash = ANY($1) "
                     "AND updated_at < NOW() - INTERVAL '35 minutes' "
                     "RETURNING torrent_hash",
                     our_hashes,
@@ -283,7 +274,7 @@ async def async_check_downloads():
             "status": "success",
             "active_downloads": len(ourTorrents),
             "dispatched": len(to_process),
-            "timestamp": datetime.utcnow().isoformat() + "Z",
+            "timestamp": utcNowIso(),
         }
 
     except Exception as e:
@@ -292,16 +283,7 @@ async def async_check_downloads():
         return {"status": "error", "message": str(e)}
 
     finally:
-        elapsedMs = int((time.time() - startTime) * 1000)
-        await cacheSet(
-            f"task:last_run:{taskName}",
-            {
-                "timestamp": datetime.utcnow().isoformat() + "Z",
-                "status": status,
-                "durationMs": elapsedMs,
-            },
-            expire=86400,
-        )
+        await recordTaskRun(taskName, status, startTime)
 
 
 @celery_app.task(name="app.tasks.download_monitor.process_completed_download")
@@ -326,7 +308,7 @@ async def async_process_completed_download(torrent_hash: str):
             return {"status": "skipped", "reason": "no download record"}
         # Only the row the poll claimed (status 'processing') is imported. A repeat
         # dispatch after completion, or a race with another worker, is a no-op.
-        if row["status"] != "processing":
+        if row["status"] != media_status.IMPORTING_STATUS:
             return {"status": "skipped", "reason": f"status={row['status']}"}
         download_dict = dict(row)
 
@@ -342,6 +324,11 @@ async def async_process_completed_download(torrent_hash: str):
                 torrent_hash,
             )
         return {"status": "failed", "reason": "torrent not found in client"}
+    from app.services.download_clients.qbittorrent import SEED_HELP_TAG
+
+    if SEED_HELP_TAG in (torrent.tags or []):
+        # Mesh seed help re-added it from the library files, which were imported already.
+        return {"status": "skipped", "reason": "re-added from the library by mesh seed help"}
 
     async with pool.acquire() as conn:
         await handle_completed_download(conn, download_dict, torrent, client)
@@ -403,7 +390,7 @@ def _sidecarFiles(video_path):
             candidate = os.path.join(folder, name)
             if (
                 name.startswith(f"{stem}.")
-                and Path(name).suffix.lower() in torrent_contents.SUBTITLE_EXTENSIONS
+                and Path(name).suffix.lower() in file_types.SUBTITLE_EXTENSIONS
                 and os.path.isfile(candidate)
             ):
                 sidecars.append(candidate)
@@ -412,7 +399,7 @@ def _sidecarFiles(video_path):
     return sidecars
 
 
-def apply_replace_policy(grab_mode, policy, old_file_path, new_file_path, root_path, download_path, media_type):
+def apply_replace_policy(download_mode, policy, old_file_path, new_file_path, root_path, download_path, media_type):
     """
     Handle the previous file when an upgrade is imported. delete_old removes it (the only
     path that deletes a file, and only because the profile opts in) after checking that
@@ -420,7 +407,7 @@ def apply_replace_policy(grab_mode, policy, old_file_path, new_file_path, root_p
     keep_versions relies on the new file being written to a distinct name (see the
     keep_versions handling in the organize phase), so both versions coexist.
     """
-    if grab_mode != "upgrade" or not old_file_path:
+    if download_mode != "upgrade" or not old_file_path:
         return
     if os.path.normpath(old_file_path) == os.path.normpath(new_file_path):
         return  # written in place, nothing to clean up
@@ -470,6 +457,62 @@ async def _markImportFailed(conn, torrent_hash, media_type, media_id, reason):
         )
         await media_status.releaseDownloadingStatus(conn, media_type, media_id)
     print(f"Import failed for {torrent_hash}: {reason}")
+
+
+async def _shareOutcome(conn, torrent_hash, media_type, media_id, contents, episode_imports):
+    """
+    Share with the mesh that a download was imported for its item, or that its files name a
+    different title, when confirmations are shared. The import itself is never changed by it.
+    The main video of a movie and every episode video of a series must name another title for
+    the download to count as wrong content. Never raises.
+    """
+    try:
+        from app.services import release_matching
+        from app.services.automation.search_engine import _load_match_target
+        from app.services.mesh import convergence
+
+        if not await convergence.sharingOn(conn):
+            return
+        if media_type == "movie" and contents.videos:
+            names = [max(contents.videos, key=lambda f: f.size).relativePath]
+        else:
+            names = [v.relativePath for v in contents.videos if not torrent_contents.extrasFolderFor(v)]
+        wrong = False
+        if media_type in ("movie", "show", "anime") and names:
+            target = await _load_match_target(conn, media_type, media_id, "")
+            wrong = all(release_matching.namesOtherTitle(name, target) for name in names)
+        season, episode = convergence.episodeScope((entry[0], entry[1]) for entry in episode_imports)
+        outcome = "wrong" if wrong else "imported"
+        await convergence.noteOutcome(torrent_hash, media_type, media_id, outcome, None, season, episode)
+    except Exception as e:
+        print(f"Could not share the outcome of {torrent_hash} with the mesh: {e}")
+
+
+async def _shareInsight(
+    conn, download_record, torrent, media_type, media_id, meta, bundled_subtitles, episode_imports
+):
+    """
+    Share with the mesh what the imported files really hold, the subtitle files that came
+    with the torrent, and the title the user matched the release to when it was downloaded
+    by hand under a name Kinora's matcher would not match. Each is shared only while its own
+    switch is on, and the import itself is never changed by it. Never raises.
+    """
+    try:
+        from app.services.mesh import convergence, subtitles, titles, truth
+
+        if media_type not in ("movie", "show", "anime"):
+            return
+        season, episode = convergence.episodeScope((entry[0], entry[1]) for entry in episode_imports)
+        sidecarLanguages = [languageFromFileName(path) for path, _s, _e in bundled_subtitles]
+        await truth.noteImport(
+            conn, torrent.hash, media_type, media_id, meta, torrent.name, season, episode, sidecarLanguages
+        )
+        await subtitles.noteBundled(conn, torrent.hash, bundled_subtitles)
+        if (download_record.get("download_mode") or "") == "manual":
+            releaseName = download_record.get("torrent_title") or torrent.name
+            await titles.noteMatch(conn, torrent.hash, releaseName, media_type, media_id, season, episode)
+    except Exception as e:
+        print(f"Could not share the import of {torrent.hash} with the mesh: {e}")
 
 
 async def _recordEpisodeFiles(conn, episodeTable, media_id, episode_imports):
@@ -602,7 +645,7 @@ def _linkMusicCompanions(file_manager, companions, images, album_folder, audio_r
             relative = Path(companion.relativePath).name
         if companion.extension == ".lrc" and companion.stem.lower() in track_names:
             relative = os.path.join(os.path.dirname(relative), track_names[companion.stem.lower()] + ".lrc")
-        elif companion.extension in torrent_contents.IMAGE_EXTENSIONS:
+        elif companion.extension in file_types.IMAGE_EXTENSIONS:
             relative = os.path.join(os.path.dirname(relative), torrent_contents.safeImageName(companion))
         destination = os.path.join(album_folder, relative)
         try:
@@ -639,8 +682,8 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
         metadata_extractor = MetadataExtractor()
 
         profile = await get_profile_settings(conn, media_id, media_type)
-        illegal_replacement = profile.get("illegal_char_replacement") or ""
-        colon_replacement = profile.get("colon_replacement") or " -"
+        illegal_replacement = naming_tokens.namingFormat(profile, "illegal_char_replacement")
+        colon_replacement = naming_tokens.namingFormat(profile, "colon_replacement")
 
         if client is None:
             client = await get_qbittorrent_client()
@@ -658,17 +701,17 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
         if contents.skipped:
             print(f"Not importing {len(contents.skipped)} file(s) from {torrent.name}: {_skippedSummary(contents)}")
 
-        grab_mode = download_record.get("grab_mode") or "auto"
+        download_mode = download_record.get("download_mode") or "auto"
         replace_policy = profile.get("upgrade_replace_policy") or "keep_old"
         old_file_path = None
-        if grab_mode == "upgrade" and media_type in ("movie", "album"):
-            _table = {"movie": "movies", "album": "albums"}[media_type]
+        if download_mode == "upgrade" and media_type in ("movie", "album"):
+            _table = media_types.itemTable(media_type)
             old_file_path = await conn.fetchval(f"SELECT file_path FROM {_table} WHERE id = $1", media_id)
         # Shows and anime track files per episode, so the previous file of each upgraded
         # episode is looked up by season and episode number.
         oldEpisodePaths = {}
-        episodeTable = {"show": ("episodes", "show_id"), "anime": ("anime_episodes", "anime_id")}.get(media_type)
-        if grab_mode == "upgrade" and episodeTable:
+        episodeTable = media_types.episodeRow(media_type)
+        if download_mode == "upgrade" and episodeTable:
             rows = await conn.fetch(
                 f"SELECT season_number, episode_number, file_path FROM {episodeTable[0]} "
                 f"WHERE {episodeTable[1]} = $1 AND file_path IS NOT NULL",
@@ -687,9 +730,9 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
         # When keeping versions, an upgrade must not overwrite the existing file, so each
         # organized path is made unique before linking. Off for other policies so normal
         # names are untouched.
-        keep_versions = grab_mode == "upgrade" and replace_policy == "keep_versions"
+        keep_versions = download_mode == "upgrade" and replace_policy == "keep_versions"
         # Only an upgrade under delete_old may replace a file already at the destination.
-        replace_existing = grab_mode == "upgrade" and replace_policy == "delete_old"
+        replace_existing = download_mode == "upgrade" and replace_policy == "delete_old"
 
         # Outputs collected by the organize phase, applied afterward. No transaction is
         # held while these are produced.
@@ -700,6 +743,8 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
         transcode_dispatch = []  # list of (media_type, path) to evaluate transcoding rules against
         replace_new_path = None  # organized path for the upgrade replace policy
         episode_imports = []  # (season, episode, path, size, quality) per imported episode
+        truth_meta = None  # ffprobe metadata of the main or first episode video, for the mesh release truth
+        bundled_subtitles = []  # (path, season, episode) per subtitle file imported from the torrent
 
         # ---- Organize phase (no transaction) ----
         if media_type == "movie":
@@ -736,9 +781,10 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
                     )
                     return
                 quality_detected = file_metadata.get("quality") if file_metadata else None
+                truth_meta = file_metadata
 
-                naming_pattern = profile.get("movie_naming_format") or "{Movie CleanTitle} ({Release Year})"
-                folder_pattern = profile.get("movie_folder_format") or "{Movie CleanTitle} ({Release Year})"
+                naming_pattern = naming_tokens.namingFormat(profile, "movie_naming_format")
+                folder_pattern = naming_tokens.namingFormat(profile, "movie_folder_format")
 
                 source_ext = Path(source_path).suffix
                 nameContext = naming_tokens.build_movie_context(dict(movie), source_path, torrent.name)
@@ -768,7 +814,7 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
 
                 movieFolder = os.path.dirname(final_path)
                 if import_extras:
-                    _linkSubtitles(
+                    linkedSubtitles = _linkSubtitles(
                         file_manager,
                         mainVideo,
                         final_path,
@@ -778,6 +824,7 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
                             sum(1 for v in contents.videos if not torrent_contents.extrasFolderFor(v)) == 1,
                         ),
                     )
+                    bundled_subtitles.extend((path, None, None) for path in linkedSubtitles)
                     _linkExtras(file_manager, [v for v in contents.videos if v is not mainVideo], movieFolder)
                     _linkImages(file_manager, contents.images, movieFolder)
                 try:
@@ -813,8 +860,8 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
 
             title = show["title"]
             showRow = dict(show)
-            naming_pattern = profile.get("show_naming_format") or "{Show Title} - S{Season:00}E{Episode:00}"
-            folder_pattern = profile.get("show_folder_format") or "{Show Title}/Season {Season:00}"
+            naming_pattern = naming_tokens.namingFormat(profile, "show_naming_format")
+            folder_pattern = naming_tokens.namingFormat(profile, "show_folder_format")
 
             episodeVideos, extraVideos = _splitEpisodeVideos(contents)
             if not episodeVideos and not extraVideos:
@@ -846,6 +893,7 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
                         continue
                     if quality_detected is None:
                         first_meta = episodeMeta
+                        truth_meta = episodeMeta
                         quality_detected = first_meta.get("quality") if first_meta else None
 
                     source_ext = Path(source_path).suffix
@@ -854,6 +902,9 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
                         "episode_number": episode_info["episode_number"],
                         "episode_title": episode_info.get("episode_title") or "",
                     }
+                    episodeInfo["air_date"] = await naming_tokens.episodeAirDate(
+                        conn, media_id, episodeInfo["season_number"], episodeInfo["episode_number"]
+                    )
                     nameContext = naming_tokens.build_show_context(
                         showRow, episodeInfo, source_path, Path(source_path).name
                     )
@@ -892,13 +943,17 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
                         print(f"Hardlink failed for episode: {e}. Check folder configuration.")
                         raise
                     if import_extras:
-                        _linkSubtitles(
+                        linkedSubtitles = _linkSubtitles(
                             file_manager,
                             episodeVideo,
                             destination_path,
                             torrent_contents.subtitlesForVideo(
                                 episodeVideo, contents.subtitles, len(episodeVideos) == 1
                             ),
+                        )
+                        bundled_subtitles.extend(
+                            (path, episodeInfo["season_number"], episodeInfo["episode_number"])
+                            for path in linkedSubtitles
                         )
 
                 if not organized_paths:
@@ -951,8 +1006,8 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
 
             title = anime["title"]
             animeRow = dict(anime)
-            naming_pattern = profile.get("anime_naming_format") or "{Anime Title} - {Episode:00}"
-            folder_pattern = profile.get("anime_folder_format") or "{Anime Title}"
+            naming_pattern = naming_tokens.namingFormat(profile, "anime_naming_format")
+            folder_pattern = naming_tokens.namingFormat(profile, "anime_folder_format")
 
             episodeVideos, extraVideos = _splitEpisodeVideos(contents)
             if not episodeVideos and not extraVideos:
@@ -984,6 +1039,7 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
                         continue
                     if quality_detected is None:
                         first_meta = episodeMeta
+                        truth_meta = episodeMeta
                         quality_detected = first_meta.get("quality") if first_meta else None
 
                     source_ext = Path(source_path).suffix
@@ -1031,13 +1087,17 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
                         print(f"Hardlink failed for anime episode: {e}. Check folder configuration.")
                         raise
                     if import_extras:
-                        _linkSubtitles(
+                        linkedSubtitles = _linkSubtitles(
                             file_manager,
                             episodeVideo,
                             destination_path,
                             torrent_contents.subtitlesForVideo(
                                 episodeVideo, contents.subtitles, len(episodeVideos) == 1
                             ),
+                        )
+                        bundled_subtitles.extend(
+                            (path, episodeInfo["season_number"], episodeInfo["episode_number"])
+                            for path in linkedSubtitles
                         )
 
                 if not organized_paths:
@@ -1097,10 +1157,10 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
                 first = albumGenres[0]
                 album_genre = first.get("name") if isinstance(first, dict) else first
 
-            artist_folder_pattern = profile.get("music_artist_folder_format") or "{artist}"
-            album_folder_pattern = profile.get("music_album_folder_format") or "{album} ({year})"
-            track_naming_pattern = profile.get("music_track_naming_format") or "{track:00} - {title}"
-            multi_disc_pattern = profile.get("music_multi_disc_format") or "{disc:00}-{track:00} - {title}"
+            artist_folder_pattern = naming_tokens.namingFormat(profile, "music_artist_folder_format")
+            album_folder_pattern = naming_tokens.namingFormat(profile, "music_album_folder_format")
+            track_naming_pattern = naming_tokens.namingFormat(profile, "music_track_naming_format")
+            multi_disc_pattern = naming_tokens.namingFormat(profile, "music_multi_disc_format")
 
             track_rows = await conn.fetch(
                 """
@@ -1149,12 +1209,6 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
                     track_tier = music_quality.tier_from_audio_info(src_audio) if src_audio else None
                     if track_tier:
                         detected_tiers.append(track_tier)
-                    track_format = (src_audio.get("codec") or "").upper() if src_audio else None
-                    track_bitrate = None
-                    if src_audio and src_audio.get("bit_rate"):
-                        track_bitrate = str(int(src_audio["bit_rate"]) // 1000)
-                    track_quality = music_quality.label(track_tier) if track_tier else None
-
                     if use_track_meta:
                         meta = track_rows[idx - 1]
                         disc_number = meta["disk_number"] or 1
@@ -1167,42 +1221,36 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
                         track_title = track_filename
                         track_duration = None
 
-                    track_data = {
-                        "artist": artist_name,
-                        "albumartist": artist_name,
-                        "album": title,
-                        "year": year,
-                        "track_number": track_number,
-                        "disc_number": disc_number,
-                        "title": track_title,
-                        "genre": album_genre,
-                        "format": track_format,
-                        "bitrate": track_bitrate,
-                        "quality": track_quality,
-                        "extension": source_ext,
-                    }
+                    nameContext = naming_tokens.build_music_context(
+                        artist=artist_name,
+                        album=title,
+                        year=year,
+                        track=track_number,
+                        disc=disc_number,
+                        title=track_title,
+                        genre=album_genre,
+                        audio=src_audio,
+                    )
                     active_track_pattern = multi_disc_pattern if is_multi_disc else track_naming_pattern
 
-                    artist_folder = file_manager.format_music_filename(
-                        pattern=artist_folder_pattern,
-                        track_data=track_data,
-                        include_extension=False,
+                    artist_folder = naming_tokens.render(
+                        artist_folder_pattern,
+                        nameContext,
                         illegal_replacement=illegal_replacement,
                         colon_replacement=colon_replacement,
                     )
-                    album_folder = file_manager.format_music_filename(
-                        pattern=album_folder_pattern,
-                        track_data=track_data,
-                        include_extension=False,
+                    album_folder = naming_tokens.render(
+                        album_folder_pattern,
+                        nameContext,
                         illegal_replacement=illegal_replacement,
                         colon_replacement=colon_replacement,
                     )
-                    track_name = file_manager.format_music_filename(
-                        pattern=active_track_pattern,
-                        track_data=track_data,
-                        include_extension=True,
+                    track_name = naming_tokens.render(
+                        active_track_pattern,
+                        nameContext,
                         illegal_replacement=illegal_replacement,
                         colon_replacement=colon_replacement,
+                        extension=source_ext,
                     )
                     destination_path = os.path.join(root_path, artist_folder, album_folder, track_name)
 
@@ -1294,6 +1342,10 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
                 await _recordEpisodeFiles(conn, episodeTable, media_id, episode_imports)
 
         # ---- Post-commit phase (best-effort, never blocks the completion) ----
+        await _shareOutcome(conn, torrent.hash, media_type, media_id, contents, episode_imports)
+        await _shareInsight(
+            conn, download_record, torrent, media_type, media_id, truth_meta, bundled_subtitles, episode_imports
+        )
         # Persist per-file metadata so the file panel is a plain read. The read path
         # backfills anything missing, so a failure here is not fatal.
         if media_file_rows:
@@ -1306,11 +1358,11 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
 
         if replace_new_path and not episode_imports:
             apply_replace_policy(
-                grab_mode, replace_policy, old_file_path, replace_new_path, root_path, download_path, media_type
+                download_mode, replace_policy, old_file_path, replace_new_path, root_path, download_path, media_type
             )
         for season, episode, newPath, _size, _quality in episode_imports:
             apply_replace_policy(
-                grab_mode,
+                download_mode,
                 replace_policy,
                 oldEpisodePaths.get((season, episode)) or oldEpisodePaths.get((None, episode)),
                 newPath,
@@ -1331,8 +1383,10 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
             try:
                 from app.tasks.subtitle_search import search_subtitles
 
+                episodeOf = {path: (season, episode) for season, episode, path, _size, _quality in episode_imports}
                 for sub_media_type, sub_path in subtitle_dispatch:
-                    search_subtitles.delay(media_id, sub_media_type, sub_path)
+                    season, episode = episodeOf.get(sub_path, (None, None))
+                    search_subtitles.delay(media_id, sub_media_type, sub_path, torrent.hash, season, episode)
             except Exception as e:
                 print(f"Could not queue subtitle search: {e}")
 

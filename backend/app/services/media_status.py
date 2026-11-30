@@ -8,14 +8,24 @@ keeps showing it as in progress.
 
 import asyncpg
 
-MEDIA_TABLES = {
-    "movie": "movies",
-    "show": "shows",
-    "anime": "anime",
-    "album": "albums",
-}
+from app.services import media_types
 
-ACTIVE_DOWNLOAD_STATUSES = ("downloading", "pending", "processing")
+# Download history statuses. A download is in the client while pending or downloading, and
+# importing while processing. All three count as active.
+IN_CLIENT_STATUSES = ("pending", "downloading")
+IMPORTING_STATUS = "processing"
+ACTIVE_DOWNLOAD_STATUSES = IN_CLIENT_STATUSES + (IMPORTING_STATUS,)
+COMPLETED_STATUSES = ("completed",)
+FAILED_STATUSES = ("failed", "import_failed")
+
+
+def sqlList(values) -> str:
+    """A parenthesized SQL list of fixed status names, for an IN condition."""
+    return "(" + ", ".join(f"'{value}'" for value in values) + ")"
+
+
+ACTIVE_DOWNLOAD_SQL = sqlList(ACTIVE_DOWNLOAD_STATUSES)
+IN_CLIENT_SQL = sqlList(IN_CLIENT_STATUSES)
 
 
 async def itemHasFile(conn: asyncpg.Connection, mediaType: str, mediaId: int) -> bool:
@@ -31,7 +41,7 @@ async def itemHasFile(conn: asyncpg.Connection, mediaType: str, mediaId: int) ->
             "OR EXISTS (SELECT 1 FROM anime_episodes WHERE anime_id = $1 AND has_file)"
         )
     else:
-        table = MEDIA_TABLES.get(mediaType)
+        table = media_types.itemTable(mediaType)
         if table is None:
             return False
         sql = f"SELECT COALESCE((SELECT has_file FROM {table} WHERE id = $1), FALSE)"
@@ -44,20 +54,21 @@ async def releaseDownloadingStatus(conn: asyncpg.Connection, mediaType: str, med
     to 'completed' when it already has a file, such as a removed upgrade, and to 'wanted'
     otherwise. An item in any other status is left alone.
     """
-    table = MEDIA_TABLES.get(mediaType)
-    if table is None or mediaId is None:
+    downloadType = media_types.downloadType(mediaType)
+    if downloadType is None or mediaId is None:
         return
+    table = downloadType.table
 
     stillActive = await conn.fetchval(
         "SELECT 1 FROM download_history WHERE media_type = $1 AND media_id = $2 AND status = ANY($3::text[]) LIMIT 1",
-        mediaType,
+        downloadType.key,
         mediaId,
         list(ACTIVE_DOWNLOAD_STATUSES),
     )
     if stillActive:
         return
 
-    hasFile = await itemHasFile(conn, mediaType, mediaId)
+    hasFile = await itemHasFile(conn, downloadType.key, mediaId)
     await conn.execute(
         f"UPDATE {table} SET status = $2, updated_at = NOW() WHERE id = $1 AND status = 'downloading'",
         mediaId,

@@ -1,6 +1,8 @@
 from datetime import datetime, timedelta
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status, Request
+
+from app.core.passkeys import passkeySite
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 import asyncpg
 from curl_cffi.requests.errors import RequestsError
@@ -18,11 +20,14 @@ from app.core.config import settings
 from app.core.forward_auth import detect_forward_auth
 from app.core.oidc import OIDCProvider, create_oidc_provider_from_settings
 from app.core.permissions import (
+    FIRST_USER_GROUP,
+    SELF_REGISTERED_GROUP,
     getUserPermissions,
     getUserGroups,
     userHasPermission,
     getGroupByName,
     assignUserToGroup,
+    mediaPermission,
 )
 from app.schemas.user import (
     User,
@@ -42,8 +47,10 @@ from app.schemas.user import (
     PasswordChange,
     UserPreferences,
     UserPreferencesUpdate,
+    CurrentUser,
+    AccountRules,
 )
-from app.core.two_factor import verify_totp_code
+from app.core.two_factor import verifyTotpOrBackupCode, TOTP_CODE_LENGTH, BACKUP_CODE_LENGTH
 from app.core.auth_cache import getCachedAuthUser, setCachedAuthUser
 import secrets
 
@@ -51,19 +58,66 @@ router = APIRouter()
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
 
 
+REGISTRATION_SETTING_KEY = "allow_user_registration"
+
+
+async def isRegistrationOpen(conn: asyncpg.Connection) -> bool:
+    """Registration is open unless the setting holds the string "false". A missing row reads as open."""
+    value = await conn.fetchval("SELECT value FROM app_settings WHERE key = $1", REGISTRATION_SETTING_KEY)
+    return value != "false"
+
+
 @router.get("/registration-status")
 async def get_registration_status(conn: asyncpg.Connection = Depends(get_db)):
     """
-    Check if user registration is enabled (public endpoint for login page)
+    Whether visitors can create their own accounts (public, used by the login, register and settings pages)
     """
-    try:
-        registration_enabled = await conn.fetchval(
-            "SELECT value FROM app_settings WHERE key = $1", "allow_user_registration"
+    return {"enabled": await isRegistrationOpen(conn)}
+
+
+@router.get("/account-rules", response_model=AccountRules)
+async def get_account_rules():
+    """
+    Username and password length limits (public, used by the register, profile and settings pages)
+    """
+    return AccountRules()
+
+
+async def createSelfServiceUser(
+    conn: asyncpg.Connection, username: str, hashedPassword: Optional[str], takenDetail: str, markLoggedIn: bool
+) -> asyncpg.Record:
+    """
+    Create an account for someone signing up by themselves, through the register form or an
+    auth provider. The first account joins FIRST_USER_GROUP. Later accounts need registration
+    to be open and join SELF_REGISTERED_GROUP. A taken username raises 400 with takenDetail.
+    """
+    isFirstUser = await conn.fetchval("SELECT COUNT(*) FROM users") == 0
+
+    if not isFirstUser and not await isRegistrationOpen(conn):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="User registration is currently disabled",
         )
-        # Default to enabled if value doesn't exist or is not explicitly 'false'
-        return {"enabled": registration_enabled != "false"}
-    except Exception:
-        return {"enabled": True}
+
+    if await conn.fetchval("SELECT id FROM users WHERE username = $1", username):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=takenDetail)
+
+    userRow = await conn.fetchrow(
+        """
+        INSERT INTO users (username, hashed_password, is_active, last_login_at)
+        VALUES ($1, $2, TRUE, CASE WHEN $3 THEN NOW() END)
+        RETURNING *
+        """,
+        username,
+        hashedPassword,
+        markLoggedIn,
+    )
+
+    group = await getGroupByName(conn, FIRST_USER_GROUP if isFirstUser else SELF_REGISTERED_GROUP)
+    if group:
+        await assignUserToGroup(conn, userRow["id"], group["id"])
+
+    return userRow
 
 
 async def get_current_user(
@@ -151,28 +205,12 @@ def require_permission(permission: str):
     return dependency
 
 
-# Permission prefix for each media type a route or request can name.
-_MEDIA_PERMISSION_PREFIX = {
-    "movie": "movies",
-    "movies": "movies",
-    "show": "shows",
-    "shows": "shows",
-    "episode": "shows",
-    "anime": "anime",
-    "album": "music",
-    "music": "music",
-    "track": "music",
-    "artist": "music",
-}
-
-
 def check_media_permission(current_user, media_type: Optional[str], action: str) -> None:
     """
     Raise 403 unless the user holds the action permission for the media type, such as
     movies.manage or music.download. An unknown media type needs system.admin.
     """
-    prefix = _MEDIA_PERMISSION_PREFIX.get((media_type or "").lower())
-    required = f"{prefix}.{action}" if prefix else "system.admin"
+    required = mediaPermission(media_type, action)
     if required not in (getattr(current_user, "permissions", None) or []):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -213,57 +251,15 @@ def require_any_permission(*permissions: str):
 @router.post("/register", response_model=User, status_code=status.HTTP_201_CREATED)
 async def register(user_data: UserCreate, conn: asyncpg.Connection = Depends(get_db)):
     """
-    Register a new user.
-    First user is assigned to 'administrator' group, subsequent users to 'media_manager' group.
+    Register a new user. The group assignment is described on createSelfServiceUser.
     """
-    # Check if this is the first user (should be administrator)
-    user_count = await conn.fetchval("SELECT COUNT(*) FROM users")
-    is_first_user = user_count == 0
-
-    # Check if registration is disabled (unless this is the first user)
-    if not is_first_user:
-        registration_enabled = await conn.fetchval(
-            "SELECT value FROM app_settings WHERE key = $1", "allow_user_registration"
-        )
-        if registration_enabled == "false":
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="User registration is currently disabled",
-            )
-
-    # Check if username exists
-    existing_user = await conn.fetchrow(
-        "SELECT id FROM users WHERE username = $1",
+    user_row = await createSelfServiceUser(
+        conn,
         user_data.username,
+        get_password_hash(user_data.password),
+        takenDetail="Username already registered",
+        markLoggedIn=False,
     )
-
-    if existing_user:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Username already registered",
-        )
-
-    # Hash password and create user
-    hashed_password = get_password_hash(user_data.password)
-
-    user_row = await conn.fetchrow(
-        """
-        INSERT INTO users (username, hashed_password, is_active)
-        VALUES ($1, $2, TRUE)
-        RETURNING *
-        """,
-        user_data.username,
-        hashed_password,
-    )
-
-    userId = user_row["id"]
-
-    # Assign user to appropriate group
-    groupName = "administrator" if is_first_user else "media_manager"
-    group = await getGroupByName(conn, groupName)
-    if group:
-        await assignUserToGroup(conn, userId, group["id"])
-
     return User(**dict(user_row))
 
 
@@ -324,6 +320,8 @@ async def login(form_data: OAuth2PasswordRequestForm = Depends(), conn: asyncpg.
             totp_enabled=bool(totp_enabled),
             webauthn_enabled=webauthn_count > 0,
             challenge=challenge,
+            totp_code_length=TOTP_CODE_LENGTH,
+            backup_code_length=BACKUP_CODE_LENGTH,
         )
 
     access_token = create_access_token(data={"sub": user["username"], "user_id": user["id"]})
@@ -342,7 +340,9 @@ async def login(form_data: OAuth2PasswordRequestForm = Depends(), conn: asyncpg.
 
 
 @router.post("/verify-2fa", response_model=Token)
-async def verify_two_factor(challenge_data: TwoFactorChallengeRequest, conn: asyncpg.Connection = Depends(get_db)):
+async def verify_two_factor(
+    challenge_data: TwoFactorChallengeRequest, request: Request, conn: asyncpg.Connection = Depends(get_db)
+):
     """
     Verify 2FA code (TOTP or WebAuthn) and return authentication tokens
     """
@@ -370,31 +370,15 @@ async def verify_two_factor(challenge_data: TwoFactorChallengeRequest, conn: asy
     verified = False
 
     if challenge_data.code:
-        totp_data = await conn.fetchrow(
-            "SELECT secret, enabled, backup_codes FROM user_totp WHERE user_id = $1",
-            user["id"],
-        )
-
-        if totp_data and totp_data["enabled"]:
-            if verify_totp_code(totp_data["secret"], challenge_data.code):
-                verified = True
-            else:
-                backup_codes = json.loads(totp_data["backup_codes"]) if totp_data["backup_codes"] else []
-                if challenge_data.code.upper() in backup_codes:
-                    verified = True
-                    backup_codes.remove(challenge_data.code.upper())
-                    await conn.execute(
-                        "UPDATE user_totp SET backup_codes = $1 WHERE user_id = $2",
-                        json.dumps(backup_codes),
-                        user["id"],
-                    )
+        verified = await verifyTotpOrBackupCode(conn, user["id"], challenge_data.code, consumeBackupCode=True)
 
     elif challenge_data.credential:
         from webauthn import verify_authentication_response
-        from webauthn.helpers.structs import AuthenticationCredential
+        from webauthn.helpers import parse_authentication_credential_json
 
         try:
-            credential = AuthenticationCredential.parse_obj(challenge_data.credential)
+            credential = parse_authentication_credential_json(challenge_data.credential)
+            rpId, origin = passkeySite(request)
 
             cred_data = await conn.fetchrow(
                 """
@@ -410,8 +394,8 @@ async def verify_two_factor(challenge_data: TwoFactorChallengeRequest, conn: asy
                 verification = verify_authentication_response(
                     credential=credential,
                     expected_challenge=bytes.fromhex(stored_challenge),
-                    expected_rp_id="localhost",
-                    expected_origin="http://localhost:3000",
+                    expected_rp_id=rpId,
+                    expected_origin=origin,
                     credential_public_key=bytes.fromhex(cred_data["public_key"]),
                     credential_current_sign_count=cred_data["sign_count"],
                 )
@@ -452,12 +436,13 @@ async def verify_two_factor(challenge_data: TwoFactorChallengeRequest, conn: asy
     return Token(access_token=access_token, refresh_token=refresh_token)
 
 
-@router.get("/me", response_model=UserWithPermissions)
+@router.get("/me", response_model=CurrentUser)
 async def get_current_user_info(current_user: UserWithPermissions = Depends(get_current_user)):
     """
-    Get current user information including groups and permissions
+    Get current user information including groups, permissions, the request capabilities
+    derived from them and the media type to permission prefix map
     """
-    return current_user
+    return CurrentUser.fromUser(current_user)
 
 
 @router.get("/me/preferences", response_model=UserPreferences)
@@ -502,8 +487,7 @@ async def get_or_create_user_from_provider(
     metadata: dict = None,
 ) -> tuple[User, bool]:
     """
-    Get or create user from auth provider.
-    First user is assigned to 'administrator' group, subsequent users to 'media_manager' group.
+    Get or create user from auth provider. A new user is created by createSelfServiceUser.
     Returns tuple of (User, is_new_user)
     """
     auth_provider = await conn.fetchrow(
@@ -534,34 +518,12 @@ async def get_or_create_user_from_provider(
 
         return User(**dict(user_row)), False
 
-    user_count = await conn.fetchval("SELECT COUNT(*) FROM users")
-    is_first_user = user_count == 0
-
-    if not is_first_user:
-        registration_enabled = await conn.fetchval(
-            "SELECT value FROM app_settings WHERE key = $1", "allow_user_registration"
-        )
-        if registration_enabled == "false":
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="User registration is currently disabled",
-            )
-
-    existing_user = await conn.fetchrow("SELECT id FROM users WHERE username = $1", username)
-
-    if existing_user:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Username '{username}' is already taken. Please link this provider to your existing account.",
-        )
-
-    user_row = await conn.fetchrow(
-        """
-        INSERT INTO users (username, hashed_password, last_login_at)
-        VALUES ($1, NULL, NOW())
-        RETURNING *
-        """,
+    user_row = await createSelfServiceUser(
+        conn,
         username,
+        None,
+        takenDetail=f"Username '{username}' is already taken. Please link this provider to your existing account.",
+        markLoggedIn=True,
     )
 
     userId = user_row["id"]
@@ -579,12 +541,6 @@ async def get_or_create_user_from_provider(
         username,
         json.dumps(metadata) if metadata else None,
     )
-
-    # Assign user to appropriate group
-    groupName = "administrator" if is_first_user else "media_manager"
-    group = await getGroupByName(conn, groupName)
-    if group:
-        await assignUserToGroup(conn, userId, group["id"])
 
     return User(**dict(user_row)), True
 
@@ -705,7 +661,7 @@ async def create_oidc_provider(
         FROM app_settings WHERE key LIKE 'oidc_provider_%_config'
         """)
 
-    config_dict = config.dict()
+    config_dict = config.model_dump()
     config_dict["id"] = next_id
 
     await conn.execute(
@@ -730,7 +686,7 @@ async def update_oidc_provider(
     """
     Update an OIDC provider (admin only)
     """
-    config_dict = config.dict()
+    config_dict = config.model_dump()
     config_dict["id"] = provider_id
 
     result = await conn.execute(
