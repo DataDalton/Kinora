@@ -10,6 +10,9 @@ kept per process instead.
 
 A 429 answer or a Retry-After header pushes the indexer's next slot back, so the request
 after it waits as long as the tracker asked.
+
+The same schedule serves any other rate limited service under a cache key of its own,
+through waitForKeySlot and pushBackKey.
 """
 
 import asyncio
@@ -43,8 +46,8 @@ end
 return 1
 """
 
-_localNext: Dict[int, float] = {}
-_localLocks: Dict[int, asyncio.Lock] = {}
+_localNext: Dict[str, float] = {}
+_localLocks: Dict[str, asyncio.Lock] = {}
 
 
 class RateLimitWait(Exception):
@@ -62,47 +65,60 @@ def _key(indexerId: int) -> str:
     return f"indexer:custom:pace:{indexerId}"
 
 
-async def _reserveShared(indexerId: int, spacing: float) -> Optional[float]:
+async def _reserveShared(key: str, spacing: float) -> Optional[float]:
     client = await getCacheClient()
     if client is None:
         return None
     try:
-        wait = await client.eval(_RESERVE_SCRIPT, 1, _key(indexerId), repr(time.time()), repr(spacing))
+        wait = await client.eval(_RESERVE_SCRIPT, 1, key, repr(time.time()), repr(spacing))
         return float(wait)
     except Exception:
         return None
 
 
-async def _reserveLocal(indexerId: int, spacing: float) -> float:
-    lock = _localLocks.setdefault(indexerId, asyncio.Lock())
+async def _reserveLocal(key: str, spacing: float) -> float:
+    lock = _localLocks.setdefault(key, asyncio.Lock())
     async with lock:
         now = time.time()
-        slot = max(now, _localNext.get(indexerId, 0.0))
-        _localNext[indexerId] = slot + spacing
+        slot = max(now, _localNext.get(key, 0.0))
+        _localNext[key] = slot + spacing
         return slot - now
 
 
-async def waitForSlot(indexerId: int, name: str, spacing: float) -> None:
-    """Wait until this request's slot. Raises RateLimitWait when the wait would be too long."""
+async def waitForKeySlot(key: str, name: str, spacing: float) -> None:
+    """
+    Wait until this request's slot in the schedule under the cache key. Raises RateLimitWait
+    when the wait would be too long.
+    """
     if spacing <= 0:
         return
-    wait = await _reserveShared(indexerId, spacing)
+    wait = await _reserveShared(key, spacing)
     if wait is None:
-        wait = await _reserveLocal(indexerId, spacing)
+        wait = await _reserveLocal(key, spacing)
     if wait > MAX_WAIT_SECONDS:
         raise RateLimitWait(f"{name} is rate limited for another {int(wait)} seconds, so the request was not sent")
     if wait > 0:
         await asyncio.sleep(wait)
 
 
-async def pushBack(indexerId: int, seconds: float) -> None:
-    """Keep every request to the indexer waiting for at least the given number of seconds."""
+async def pushBackKey(key: str, seconds: float) -> None:
+    """Keep every request in the schedule under the cache key waiting for at least the given seconds."""
     target = time.time() + max(0.0, seconds)
-    _localNext[indexerId] = max(_localNext.get(indexerId, 0.0), target)
+    _localNext[key] = max(_localNext.get(key, 0.0), target)
     client = await getCacheClient()
     if client is None:
         return
     try:
-        await client.eval(_PUSH_SCRIPT, 1, _key(indexerId), repr(target), repr(time.time()))
+        await client.eval(_PUSH_SCRIPT, 1, key, repr(target), repr(time.time()))
     except Exception:
         pass
+
+
+async def waitForSlot(indexerId: int, name: str, spacing: float) -> None:
+    """Wait until this request's slot for the indexer. Raises RateLimitWait when the wait would be too long."""
+    await waitForKeySlot(_key(indexerId), name, spacing)
+
+
+async def pushBack(indexerId: int, seconds: float) -> None:
+    """Keep every request to the indexer waiting for at least the given number of seconds."""
+    await pushBackKey(_key(indexerId), seconds)

@@ -11,9 +11,13 @@ import {
 	clearReadNotifications,
 } from "@/lib/api/notifications";
 import { SEVERITY_DOT_CLASSES } from "@/lib/notificationSeverity";
+import { usePermissions } from "@/contexts/PermissionContext";
 
 export default function NotificationsPage() {
 	const queryClient = useQueryClient();
+	// Notifications are shared by every user, so only administrators delete or clear them.
+	const { hasPermission } = usePermissions();
+	const canDelete = hasPermission("system.admin");
 
 	const { data, refetch } = useQuery({
 		queryKey: ["notifications-page"],
@@ -50,15 +54,17 @@ export default function NotificationsPage() {
 						>
 							<CheckCheck className="w-4 h-4" /> Mark all read
 						</button>
-						<button
-							onClick={async () => {
-								await clearReadNotifications();
-								refresh();
-							}}
-							className="flex items-center gap-2 px-4 py-2 rounded-lg border border-border hover:bg-accent transition text-sm cursor-pointer"
-						>
-							<Eraser className="w-4 h-4" /> Clear read
-						</button>
+						{canDelete && (
+							<button
+								onClick={async () => {
+									await clearReadNotifications();
+									refresh();
+								}}
+								className="flex items-center gap-2 px-4 py-2 rounded-lg border border-border hover:bg-accent transition text-sm cursor-pointer"
+							>
+								<Eraser className="w-4 h-4" /> Clear read
+							</button>
+						)}
 					</div>
 				)}
 
@@ -114,16 +120,18 @@ export default function NotificationsPage() {
 											<Check className="w-4 h-4" />
 										</button>
 									)}
-									<button
-										onClick={async () => {
-											await deleteNotification(n.id);
-											refresh();
-										}}
-										className="p-1.5 rounded hover:bg-destructive/10 hover:text-destructive cursor-pointer"
-										title="Delete"
-									>
-										<Trash2 className="w-4 h-4" />
-									</button>
+									{canDelete && (
+										<button
+											onClick={async () => {
+												await deleteNotification(n.id);
+												refresh();
+											}}
+											className="p-1.5 rounded hover:bg-destructive/10 hover:text-destructive cursor-pointer"
+											title="Delete"
+										>
+											<Trash2 className="w-4 h-4" />
+										</button>
+									)}
 								</div>
 							</div>
 						))}

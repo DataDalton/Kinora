@@ -57,7 +57,7 @@ async def initPool() -> asyncpg.Pool:
         statement_cache_size=0,
         # Disable SSL - PgBouncer handles connections without SSL locally
         ssl=False,
-        setup=_setupConnection,
+        init=_setupConnection,
     )
     return _pool
 
@@ -79,7 +79,7 @@ async def initDirectPool(
         max_size=maxSize,
         command_timeout=commandTimeout,
         ssl=False,
-        setup=_setupConnection,
+        init=_setupConnection,
         server_settings={
             "application_name": applicationName,
             "statement_timeout": str(statementTimeoutSeconds * 1000),
@@ -91,7 +91,12 @@ async def initDirectPool(
 
 
 async def _setupConnection(conn: asyncpg.Connection) -> None:
-    """Configure JSON codecs using orjson for each connection."""
+    """Register the orjson JSON codecs once when the pool opens a connection.
+
+    This runs as the pool's init hook. As a setup hook it would run on every checkout, and
+    registering a codec clears the connection's type cache, so every query returning an
+    array column would repeat asyncpg's catalog lookup.
+    """
     await conn.set_type_codec(
         "jsonb", encoder=lambda v: orjson.dumps(v).decode("utf-8"), decoder=orjson.loads, schema="pg_catalog"
     )

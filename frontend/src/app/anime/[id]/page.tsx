@@ -6,6 +6,7 @@ import { useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
+import { invalidateMediaItem } from "@/lib/mediaQueries";
 import PageHeader from "@/components/PageHeader";
 import DeleteConfirmModal from "@/components/DeleteConfirmModal";
 import InteractiveSearchModal from "@/components/InteractiveSearchModal";
@@ -216,7 +217,7 @@ export default function AnimeDetailPage() {
 			return response.data;
 		},
 		onSuccess: () => {
-			queryClient.invalidateQueries({ queryKey: ["anime", animeId] });
+			invalidateMediaItem(queryClient, "anime", animeId);
 		},
 	});
 
@@ -228,7 +229,7 @@ export default function AnimeDetailPage() {
 			return response.data;
 		},
 		onSuccess: () => {
-			queryClient.invalidateQueries({ queryKey: ["anime", animeId] });
+			invalidateMediaItem(queryClient, "anime", animeId);
 			queryClient.invalidateQueries({
 				queryKey: ["anime-credits", animeId],
 			});
@@ -241,12 +242,9 @@ export default function AnimeDetailPage() {
 			return response.data;
 		},
 		onSuccess: () => {
-			queryClient.invalidateQueries({ queryKey: ["anime", animeId] });
+			invalidateMediaItem(queryClient, "anime", animeId);
 			queryClient.invalidateQueries({
 				queryKey: ["files", "anime", animeId],
-			});
-			queryClient.invalidateQueries({
-				queryKey: ["anime-episodes", animeId],
 			});
 		},
 	});
@@ -260,6 +258,7 @@ export default function AnimeDetailPage() {
 		},
 		onSuccess: () => {
 			queryClient.invalidateQueries({ queryKey: ["anime"] });
+			queryClient.invalidateQueries({ queryKey: ["recent-all"] });
 			router.push("/anime");
 		},
 	});
@@ -361,7 +360,7 @@ export default function AnimeDetailPage() {
 	};
 
 	const handleMonitoringUpdate = () => {
-		queryClient.invalidateQueries({ queryKey: ["anime", animeId] });
+		invalidateMediaItem(queryClient, "anime", animeId);
 	};
 
 	const generateEpisodeList = () => {
@@ -1065,14 +1064,9 @@ export default function AnimeDetailPage() {
 				mediaId={anime.id}
 				mediaTitle={anime.title}
 				onImportComplete={() => {
-					queryClient.invalidateQueries({
-						queryKey: ["anime", animeId],
-					});
+					invalidateMediaItem(queryClient, "anime", animeId);
 					queryClient.invalidateQueries({
 						queryKey: ["files", "anime", animeId],
-					});
-					queryClient.invalidateQueries({
-						queryKey: ["anime-episodes", animeId],
 					});
 				}}
 			/>

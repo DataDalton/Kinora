@@ -8,6 +8,7 @@ import { api } from "@/lib/api";
 import PageHeader from "@/components/PageHeader";
 import ConfirmModal from "@/components/ConfirmModal";
 import { useToast } from "@/components/toast/ToastProvider";
+import { apiErrorMessage } from "@/lib/apiError";
 
 interface BlocklistEntry {
 	id: number;
@@ -66,7 +67,7 @@ export default function BlocklistSection() {
 		},
 		onError: (error: any) => {
 			toast.error("Couldn't remove entry", {
-				description: error.response?.data?.detail,
+				description: apiErrorMessage(error, ""),
 			});
 		},
 	});

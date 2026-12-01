@@ -25,6 +25,7 @@ async def webtransport_endpoint(websocket: WebSocket):
     try:
         # Validate token and get user
         from app.core.security import verify_token
+
         payload = verify_token(token, "access")
         if not payload:
             await websocket.close(code=1008, reason="Invalid token")
@@ -37,10 +38,12 @@ async def webtransport_endpoint(websocket: WebSocket):
 
         # Generate session ID
         import uuid
+
         session_id = str(uuid.uuid4())
 
-        # Register session
-        await webtransport_manager.connect(session_id, user_id, websocket)
+        # Register the session. connect closes the socket itself when the account is disabled.
+        if not await webtransport_manager.connect(session_id, user_id, websocket):
+            return
 
         try:
             # Keep connection alive and listen for messages

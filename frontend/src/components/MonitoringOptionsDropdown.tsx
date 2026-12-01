@@ -4,6 +4,8 @@ import { useState, useRef, useEffect } from "react";
 import { createPortal } from "react-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
+import { invalidateMediaItem } from "@/lib/mediaQueries";
+import { usePermissions } from "@/contexts/PermissionContext";
 import {
 	Eye,
 	EyeOff,
@@ -55,6 +57,13 @@ export default function MonitoringOptionsDropdown({
 	const [buttonRect, setButtonRect] = useState<DOMRect | null>(null);
 	const buttonRef = useRef<HTMLButtonElement>(null);
 	const dropdownRef = useRef<HTMLDivElement>(null);
+	// Changing monitoring needs manage permission for the media type. Without it the
+	// button shows the current state and does not open.
+	const { canManage } = usePermissions();
+	const canEdit = canManage(mediaType);
+	const lockedClass = canEdit
+		? ""
+		: " opacity-50 disabled:cursor-not-allowed";
 	const queryClient = useQueryClient();
 
 	const updateMonitoringMutation = useMutation({
@@ -77,22 +86,9 @@ export default function MonitoringOptionsDropdown({
 		},
 		onSuccess: (_, variables) => {
 			const newState = { ...currentState, ...variables };
-			queryClient.invalidateQueries({ queryKey: [mediaType, mediaId] });
-			// When monitored status changes, also refetch seasons/episodes since they cascade
-			if ("monitored" in variables) {
-				if (mediaType === "show") {
-					queryClient.invalidateQueries({
-						queryKey: ["seasons", mediaId],
-					});
-					queryClient.invalidateQueries({
-						queryKey: ["episodes", mediaId],
-					});
-				} else if (mediaType === "anime") {
-					queryClient.invalidateQueries({
-						queryKey: ["anime-episodes", mediaId],
-					});
-				}
-			}
+			// Monitoring cascades to seasons and episodes, and the library list and
+			// dashboard show the monitored state, so every view of the item refetches.
+			invalidateMediaItem(queryClient, mediaType, mediaId);
 			onUpdate?.(newState);
 		},
 	});
@@ -452,7 +448,7 @@ export default function MonitoringOptionsDropdown({
 				<button
 					ref={buttonRef}
 					onClick={handleButtonClick}
-					disabled={updateMonitoringMutation.isPending}
+					disabled={!canEdit || updateMonitoringMutation.isPending}
 					aria-haspopup="menu"
 					aria-expanded={isOpen}
 					className={`flex items-center gap-2 px-3 py-2 rounded-lg transition text-sm font-medium cursor-pointer ${
@@ -461,7 +457,7 @@ export default function MonitoringOptionsDropdown({
 							: currentState.upgradeAllowed === false
 								? "bg-destructive/20 text-destructive hover:bg-destructive/30"
 								: "bg-muted text-muted-foreground hover:bg-muted/80"
-					}`}
+					}${lockedClass}`}
 				>
 					{updateMonitoringMutation.isPending ? (
 						<div className="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin" />
@@ -477,14 +473,14 @@ export default function MonitoringOptionsDropdown({
 				<button
 					ref={buttonRef}
 					onClick={handleButtonClick}
-					disabled={updateMonitoringMutation.isPending}
+					disabled={!canEdit || updateMonitoringMutation.isPending}
 					aria-haspopup="menu"
 					aria-expanded={isOpen}
 					className={`flex items-center gap-2 px-3 py-2 rounded-lg transition text-sm font-medium cursor-pointer ${
 						currentState.monitored
 							? "bg-primary/20 text-primary hover:bg-primary/30"
 							: "bg-muted text-muted-foreground hover:bg-muted/80"
-					}`}
+					}${lockedClass}`}
 				>
 					{updateMonitoringMutation.isPending ? (
 						<div className="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin" />

@@ -37,6 +37,17 @@ _jellyfinSyncTasks: set = set()
 
 _FOLDER_FIELDS_SQL = "SELECT name, root_path, media_type FROM root_folders WHERE id = $1"
 
+# Request field names for a root folder update mapped to folderSelector.updateFolder arguments.
+_UPDATE_ARGUMENTS = {
+    "name": "name",
+    "root_path": "rootPath",
+    "download_path": "downloadPath",
+    "priority": "priority",
+    "fill_threshold_percent": "fillThresholdPercent",
+    "fill_threshold_gb": "fillThresholdGb",
+    "is_active": "isActive",
+}
+
 
 def _syncJellyfinLibrary(old, new) -> None:
     """Carry a root folder change over to the bundled Jellyfin in the background."""
@@ -52,7 +63,7 @@ def _syncJellyfinLibrary(old, new) -> None:
 
 @router.get("/", response_model=List[RootFolderWithStats])
 async def listRootFolders(
-    mediaType: Optional[str] = Query(None, description="Filter by media type"),
+    mediaType: Optional[str] = Query(None, alias="media_type", description="Filter by media type"),
     conn: asyncpg.Connection = Depends(get_db),
     currentUser=Depends(get_current_user),
 ):
@@ -252,16 +263,13 @@ async def updateRootFolder(
 
     try:
         before = await conn.fetchrow(_FOLDER_FIELDS_SQL, folderId)
+        # Only the fields the request named are passed on, so a threshold sent as null
+        # clears it while one left out keeps its stored value.
+        sentFields = folderData.model_dump(exclude_unset=True)
         folder = await folderSelector.updateFolder(
             conn,
             folderId,
-            name=folderData.name,
-            rootPath=folderData.root_path,
-            downloadPath=folderData.download_path,
-            priority=folderData.priority,
-            fillThresholdPercent=folderData.fill_threshold_percent,
-            fillThresholdGb=folderData.fill_threshold_gb,
-            isActive=folderData.is_active,
+            **{_UPDATE_ARGUMENTS[field]: value for field, value in sentFields.items()},
         )
 
         if not folder:

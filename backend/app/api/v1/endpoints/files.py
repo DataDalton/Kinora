@@ -23,17 +23,73 @@ from app.services import music_quality
 from app.services import rename_plan
 from app.services import jellyfin
 from app.services import release_vocab
+from app.services import episode_files, library_paths
 from app.schemas.bulk import RenameApplyRequest, RenameApplyResult, RenamePreviewResponse
-from app.api.v1.endpoints.bulk import applyRenameEntries, previewResponse, validateMediaType
+from app.api.v1.endpoints.bulk import applyRenameEntries, previewResponse, validateFileType, validateMediaType
 
 router = APIRouter()
+
+
+async def _requireTrackedFile(conn, media_type: str, media_id: int, row, path: str) -> str:
+    """
+    The resolved path when it is a file Kinora tracks for this item and sits inside a root
+    folder. A tracked file is the item's own file, one of its stored versions, or one of
+    its episode files. Any other path is refused with a 400.
+    """
+    resolved = await library_paths.requireLibraryPath(conn, path)
+    candidates = [row.get("file_path")]
+    candidates += (
+        await conn.fetchval(
+            "SELECT array_agg(file_path) FROM media_files WHERE media_type = $1 AND media_id = $2",
+            media_type,
+            media_id,
+        )
+        or []
+    )
+    episodeTable = media_types.episodeRow(media_type)
+    if episodeTable:
+        table, parentColumn = episodeTable
+        candidates += (
+            await conn.fetchval(
+                f"SELECT array_agg(file_path) FROM {table} WHERE {parentColumn} = $1 AND file_path IS NOT NULL",
+                media_id,
+            )
+            or []
+        )
+    if not any(candidate and library_paths.resolvePath(candidate) == resolved for candidate in candidates):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="The file does not belong to this item",
+        )
+    return resolved
+
+
+def _requirePlainName(newName: str) -> None:
+    """Refuse a new name that holds a folder separator, so a rename keeps the file in its folder."""
+    if newName in (".", "..") or "/" in newName or "\\" in newName:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="The new name must be a file name without folders",
+        )
+
+
+async def _trackFileRows(conn, file_path: str) -> list[dict]:
+    """
+    File details for a track's own file. The stored row of its album is read when there is
+    one. Otherwise the file is probed without storing a row, so the album keeps its rows.
+    """
+    stored = await conn.fetchrow("SELECT * FROM media_files WHERE file_path = $1", file_path)
+    if stored:
+        return [dict(stored)]
+    attrs = await run_in_threadpool(media_files._probe, file_path, True)
+    return [{**attrs, "file_path": file_path, "created_at": None}]
 
 
 def _list_media_paths(file_path: str, media_type: str) -> list[str]:
     """
     List the physical media files for an item without probing them. Movies keep each
-    downloaded version in the item folder, so all are listed. Shows and anime point at
-    a single episode file. Albums and artists point at a folder of tracks.
+    downloaded version in the item folder, so all are listed. Albums and artists point at
+    a folder of tracks. Shows and anime list their episode files instead.
     """
     from app.services.metadata_extractor import MetadataExtractor
 
@@ -72,8 +128,15 @@ async def _compute_quality_cutoff(conn, media_type: str, media_id: int) -> Optio
         return None
 
     table = mediaType.table
+    # A series records quality per episode, so its most recently updated episode file stands for it.
+    qualityColumn = "quality_detected"
+    if mediaType.episodeTable:
+        qualityColumn = (
+            f"(SELECT quality_detected FROM {mediaType.episodeTable} WHERE {mediaType.episodeParentColumn} = $1 "
+            "AND has_file ORDER BY updated_at DESC LIMIT 1) AS quality_detected"
+        )
     item = await conn.fetchrow(
-        f"SELECT media_profile_id, quality_detected, upgrade_allowed FROM {table} WHERE id = $1",
+        f"SELECT media_profile_id, {qualityColumn}, upgrade_allowed FROM {table} WHERE id = $1",
         media_id,
     )
     if not item or not item["media_profile_id"]:
@@ -120,23 +183,29 @@ async def _compute_quality_cutoff(conn, media_type: str, media_id: int) -> Optio
 async def get_media_files(
     media_type: str,
     media_id: int,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_media_permission("view")),
     conn: asyncpg.Connection = Depends(get_db),
 ):
     """
     Get files associated with a media item
     """
-    table_name = validateMediaType(media_type)
+    table_name = validateFileType(media_type)
 
     title_column = media_types.BY_KEY[media_type].titleColumn
-    # root_folder is display-only. Resolve its path from the item's root_folder_id,
-    # since the root_folder_path column was replaced by root_folder_id.
+    # root_folder is display-only. Resolve its path from the item's root_folder_id. A track
+    # has no root folder of its own and shows the one of its album.
+    if media_type == media_types.TRACK.key:
+        folderJoin = "LEFT JOIN albums parent ON m.album_id = parent.id LEFT JOIN root_folders rf ON parent.root_folder_id = rf.id"
+    else:
+        folderJoin = "LEFT JOIN root_folders rf ON m.root_folder_id = rf.id"
+    # A series keeps its files on its episode rows, so its own row has no file path.
+    filePathColumn = "NULL" if episode_files.isSeries(media_type) else "m.file_path"
     row = await conn.fetchrow(
         f"""
-        SELECT m.id, m.{title_column} as title, m.file_path,
+        SELECT m.id, m.{title_column} as title, {filePathColumn} as file_path,
                rf.root_path as root_folder_path
         FROM {table_name} m
-        LEFT JOIN root_folders rf ON m.root_folder_id = rf.id
+        {folderJoin}
         WHERE m.id = $1
         """,
         media_id,
@@ -154,25 +223,36 @@ async def get_media_files(
     file_path = row.get("file_path")
     root_folder = row.get("root_folder_path")
 
-    if file_path and os.path.exists(file_path):
+    if episode_files.isSeries(media_type):
+        episodes = await episode_files.episodeFiles(conn, media_type, media_id)
+        paths = [e["file_path"] for e in episodes if os.path.isfile(e["file_path"])]
+        stored = await media_files.sync_and_get(conn, media_type, media_id, paths, False) if paths else []
+    elif file_path and os.path.exists(file_path):
         is_audio = media_types.scopeOf(media_type) == "music"
-        # Listing the folder touches disk, so run it off the event loop.
-        paths = await run_in_threadpool(_list_media_paths, file_path, media_type)
-        # Read persisted metadata, probing (once) only files without a stored row.
-        stored = await media_files.sync_and_get(conn, media_type, media_id, paths, is_audio)
+        if media_type == media_types.TRACK.key:
+            stored = await _trackFileRows(conn, file_path) if os.path.isfile(file_path) else []
+        else:
+            # Listing the folder touches disk, so run it off the event loop.
+            paths = await run_in_threadpool(_list_media_paths, file_path, media_type)
+            # Read persisted metadata, probing (once) only files without a stored row.
+            stored = await media_files.sync_and_get(conn, media_type, media_id, paths, is_audio)
+    else:
+        stored = []
+
+    if stored:
         files = [
             FileInfo(
                 file_path=r["file_path"],
-                file_name=r["file_name"],
-                file_size=r["file_size"],
-                quality=r["quality"],
-                resolution=r["resolution"],
-                codec=r["codec"],
-                audio_codec=r["audio_codec"],
-                audio_channels=r["audio_channels"],
-                container=r["container"],
-                bit_depth=r["bit_depth"],
-                hdr=r["hdr"] or False,
+                file_name=r.get("file_name") or os.path.basename(r["file_path"]),
+                file_size=r.get("file_size"),
+                quality=r.get("quality"),
+                resolution=r.get("resolution"),
+                codec=r.get("codec"),
+                audio_codec=r.get("audio_codec"),
+                audio_channels=r.get("audio_channels"),
+                container=r.get("container"),
+                bit_depth=r.get("bit_depth"),
+                hdr=r.get("hdr") or False,
                 created_at=r["created_at"].isoformat() if r.get("created_at") else None,
             )
             for r in stored
@@ -228,14 +308,16 @@ async def rename_file_preview(
             detail=f"{media_type.capitalize()} not found",
         )
 
+    _requirePlainName(request.new_name)
+    filePath = await _requireTrackedFile(conn, media_type, media_id, row, request.file_path)
     entry = rename_plan.RenameEntry(
         mediaType=media_type,
         itemId=media_id,
         itemTitle=rename_plan.itemTitle(media_type, dict(row)),
-        oldPath=request.file_path,
-        newPath=rename_plan.planManualRename(request.file_path, request.new_name),
+        oldPath=filePath,
+        newPath=rename_plan.planManualRename(filePath, request.new_name),
     )
-    if not os.path.exists(request.file_path):
+    if not os.path.exists(filePath):
         entry.status = rename_plan.STATUS_ERROR
         entry.message = "File not found on disk"
     else:
@@ -257,7 +339,7 @@ async def rename_file(
     table_name = validateMediaType(media_type)
 
     row = await conn.fetchrow(
-        f"SELECT id, file_path FROM {table_name} WHERE id = $1",
+        f"SELECT * FROM {table_name} WHERE id = $1",
         media_id,
     )
 
@@ -267,13 +349,15 @@ async def rename_file(
             detail=f"{media_type.capitalize()} not found",
         )
 
-    if not os.path.exists(request.file_path):
+    _requirePlainName(request.new_name)
+    filePath = await _requireTrackedFile(conn, media_type, media_id, row, request.file_path)
+    if not os.path.exists(filePath):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="File not found",
         )
 
-    new_path = rename_plan.planManualRename(request.file_path, request.new_name)
+    new_path = rename_plan.planManualRename(filePath, request.new_name)
 
     if request.expectedNewPath is not None and rename_plan.pathKey(request.expectedNewPath) != rename_plan.pathKey(
         new_path
@@ -283,28 +367,33 @@ async def rename_file(
             detail="The target differs from the previewed path. Preview the rename again.",
         )
 
-    if os.path.exists(new_path) and not rename_plan.isSameFile(request.file_path, new_path):
+    if os.path.exists(new_path) and not rename_plan.isSameFile(filePath, new_path):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="A file with that name already exists",
         )
 
     try:
-        os.rename(request.file_path, new_path)
-        jellyfin.queueLibraryUpdate([request.file_path], jellyfin.UPDATE_DELETED)
+        os.rename(filePath, new_path)
+        jellyfin.queueLibraryUpdate([filePath], jellyfin.UPDATE_DELETED)
         jellyfin.queueLibraryUpdate([new_path], jellyfin.UPDATE_CREATED)
 
-        if row.get("file_path") == request.file_path:
-            await conn.execute(
-                f"UPDATE {table_name} SET file_path = $1, updated_at = NOW() WHERE id = $2",
-                new_path,
-                media_id,
-            )
+        async with conn.transaction():
+            # A series records each file on its episode row. Other types record it on the item row.
+            if episode_files.isSeries(media_type):
+                await episode_files.moveEpisodeFile(conn, media_type, media_id, filePath, new_path)
+            elif row.get("file_path") and library_paths.resolvePath(row["file_path"]) == filePath:
+                await conn.execute(
+                    f"UPDATE {table_name} SET file_path = $1, updated_at = NOW() WHERE id = $2",
+                    new_path,
+                    media_id,
+                )
+            await _moveStoredFileRow(conn, [filePath, request.file_path], new_path)
 
         return FileOperationResult(
             success=True,
             message="File renamed successfully",
-            old_path=request.file_path,
+            old_path=filePath,
             new_path=new_path,
         )
     except Exception as e:
@@ -312,6 +401,24 @@ async def rename_file(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to rename file: {str(e)}",
         )
+
+
+async def _moveStoredFileRow(conn, oldPaths: list[str], newPath: str) -> None:
+    """
+    Point the stored media_files row of a renamed file at its new path and name. oldPaths
+    holds the spellings the old path may be stored under. One row is kept and any other row
+    for the old or new path is removed, since they all describe the renamed file.
+    """
+    keptId = await conn.fetchval("SELECT id FROM media_files WHERE file_path = ANY($1) ORDER BY id LIMIT 1", oldPaths)
+    if keptId is None:
+        return
+    await conn.execute("DELETE FROM media_files WHERE file_path = ANY($1) AND id <> $2", oldPaths + [newPath], keptId)
+    await conn.execute(
+        "UPDATE media_files SET file_path = $1, file_name = $2, updated_at = NOW() WHERE id = $3",
+        newPath,
+        os.path.basename(newPath),
+        keptId,
+    )
 
 
 async def _fetch_item_with_file(conn, media_type: str, media_id: int):
@@ -383,7 +490,8 @@ async def manual_import(
     conn: asyncpg.Connection = Depends(get_db),
 ):
     """
-    Manually assign a file to a media item
+    Manually assign a file inside a root folder to a media item. For a show or anime with an
+    episode_id the file is assigned to that episode, which must belong to the item.
     """
     table_name = validateMediaType(media_type)
 
@@ -398,36 +506,78 @@ async def manual_import(
             detail=f"{media_type.capitalize()} not found",
         )
 
-    if not os.path.exists(request.file_path):
+    filePath = await library_paths.requireLibraryPath(conn, request.file_path)
+    if not os.path.exists(filePath):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="File not found",
         )
 
-    file_size = os.path.getsize(request.file_path) if os.path.isfile(request.file_path) else None
+    file_size = os.path.getsize(filePath) if os.path.isfile(filePath) else None
+    # A series keeps its files per episode, so an import into one names the episode.
+    episodeTable = media_types.episodeRow(media_type)
+    if episodeTable and request.episode_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Choose the episode the file belongs to",
+        )
+    if request.episode_id is not None and episodeTable is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"A {media_types.labelOf(media_type)} has no episodes",
+        )
 
     try:
-        await conn.execute(
-            f"""
-            UPDATE {table_name}
-            SET file_path = $1, has_file = true, file_size = $2, updated_at = NOW()
-            WHERE id = $3
-            """,
-            request.file_path,
-            file_size,
-            media_id,
-        )
-
-        return FileOperationResult(
-            success=True,
-            message="File imported successfully",
-            new_path=request.file_path,
-        )
+        async with conn.transaction():
+            if episodeTable:
+                episodes, parentColumn = episodeTable
+                updated = await conn.fetchval(
+                    f"""
+                    UPDATE {episodes}
+                    SET file_path = $1, has_file = true, file_size = $2, updated_at = NOW()
+                    WHERE id = $3 AND {parentColumn} = $4
+                    RETURNING id
+                    """,
+                    filePath,
+                    file_size,
+                    request.episode_id,
+                    media_id,
+                )
+                if updated is None:
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail="Episode not found for this item",
+                    )
+                # Anime also records on the series row whether any episode has a file.
+                if media_type == media_types.ANIME.key:
+                    await conn.execute(
+                        f"UPDATE {table_name} SET has_file = true, updated_at = NOW() WHERE id = $1",
+                        media_id,
+                    )
+            else:
+                await conn.execute(
+                    f"""
+                    UPDATE {table_name}
+                    SET file_path = $1, has_file = true, file_size = $2, updated_at = NOW()
+                    WHERE id = $3
+                    """,
+                    filePath,
+                    file_size,
+                    media_id,
+                )
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to import file: {str(e)}",
         )
+
+    return FileOperationResult(
+        success=True,
+        message="File imported successfully",
+        new_path=filePath,
+    )
 
 
 @router.post("/{media_type}/{media_id}/rescan", response_model=FileOperationResult)
@@ -438,12 +588,13 @@ async def rescan_files(
     conn: asyncpg.Connection = Depends(get_db),
 ):
     """
-    Rescan file system for changes to media item files
+    Rescan file system for changes to media item files. A show or anime checks the file
+    recorded on each of its episodes.
     """
-    table_name = validateMediaType(media_type)
+    table_name = validateFileType(media_type)
 
     row = await conn.fetchrow(
-        f"SELECT id, file_path FROM {table_name} WHERE id = $1",
+        f"SELECT * FROM {table_name} WHERE id = $1",
         media_id,
     )
 
@@ -451,6 +602,13 @@ async def rescan_files(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"{media_type.capitalize()} not found",
+        )
+
+    if episode_files.isSeries(media_type):
+        found, missing = await episode_files.rescanEpisodes(conn, media_type, media_id)
+        return FileOperationResult(
+            success=True,
+            message=f"Rescan complete. {found} episode files found, {missing} missing.",
         )
 
     file_path = row.get("file_path")
@@ -475,6 +633,38 @@ async def rescan_files(
     )
 
 
+async def _deleteSeries(conn, media_type: str, media_id: int, table_name: str, deleteFiles: bool):
+    """
+    Remove a show or anime from the library. With deleteFiles its episode files are deleted
+    first, and the delete is refused when any of them sits outside every root folder.
+    """
+    deleted: list[str] = []
+    if deleteFiles:
+        roots = await library_paths.configuredRoots(conn)
+        episodes = await episode_files.episodeFiles(conn, media_type, media_id)
+        if episode_files.outsideRoots(episodes, roots):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="An episode file is outside every root folder, so no files were deleted",
+            )
+        deleted, errors = await episode_files.deleteEpisodeFiles(conn, media_type, media_id, roots)
+        if errors:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Failed to delete files: {'; '.join(errors[:3])}",
+            )
+        if deleted:
+            jellyfin.queueLibraryUpdate(deleted, jellyfin.UPDATE_DELETED)
+
+    await conn.execute(f"DELETE FROM {table_name} WHERE id = $1", media_id)
+    await media_files.delete_for_item(conn, media_type, media_id)
+
+    message = "Removed from library"
+    if deleteFiles:
+        message += f" and {len(deleted)} episode files deleted from disk" if deleted else " (no files found to delete)"
+    return FileOperationResult(success=True, message=message)
+
+
 @router.delete("/{media_type}/{media_id}", response_model=FileOperationResult)
 async def delete_media(
     media_type: str,
@@ -484,12 +674,14 @@ async def delete_media(
     conn: asyncpg.Connection = Depends(get_db),
 ):
     """
-    Delete a media item from library, optionally deleting files from disk
+    Delete a media item from library, optionally deleting files from disk. Files are only
+    deleted when the item's path sits inside a configured root folder. A show or anime
+    deletes the file recorded on each of its episodes.
     """
-    table_name = validateMediaType(media_type)
+    table_name = validateFileType(media_type)
 
     row = await conn.fetchrow(
-        f"SELECT id, file_path FROM {table_name} WHERE id = $1",
+        f"SELECT * FROM {table_name} WHERE id = $1",
         media_id,
     )
 
@@ -499,10 +691,14 @@ async def delete_media(
             detail=f"{media_type.capitalize()} not found",
         )
 
+    if episode_files.isSeries(media_type):
+        return await _deleteSeries(conn, media_type, media_id, table_name, request.delete_files)
+
     file_path = row.get("file_path")
     files_deleted = False
 
     if request.delete_files and file_path and os.path.exists(file_path):
+        file_path = await library_paths.requireLibraryPath(conn, file_path)
         try:
             if os.path.isfile(file_path):
                 os.remove(file_path)
@@ -533,6 +729,43 @@ async def delete_media(
     )
 
 
+async def _removeVersionFile(conn, file_path: str) -> None:
+    """Delete one version file from disk when it sits inside a root folder, and tell Jellyfin it is gone."""
+    await library_paths.requireLibraryPath(conn, file_path)
+    if not os.path.isfile(file_path):
+        return
+    try:
+        os.remove(file_path)
+    except OSError as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to delete file: {str(e)}",
+        )
+    jellyfin.queueLibraryUpdate([file_path], jellyfin.UPDATE_DELETED)
+
+
+async def _deleteEpisodeVersion(conn, media_type: str, media_id: int, file_path: str) -> FileOperationResult:
+    """
+    Delete one episode file of a show or anime and clear the file recorded on that episode
+    row. Only a file recorded on one of the series' episodes may be removed.
+    """
+    episode = await episode_files.findEpisodeByPath(conn, media_type, media_id, file_path)
+    if episode is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="File not found for this item",
+        )
+    await _removeVersionFile(conn, file_path)
+    async with conn.transaction():
+        await media_files.delete_one(conn, episode["file_path"])
+        await episode_files.clearEpisodeFile(conn, media_type, media_id, episode["id"])
+    return FileOperationResult(
+        success=True,
+        message="Episode file deleted",
+        old_path=file_path,
+    )
+
+
 @router.delete("/{media_type}/{media_id}/version", response_model=FileOperationResult)
 async def delete_version(
     media_type: str,
@@ -546,30 +779,32 @@ async def delete_version(
     versions. Only a file tracked for this item may be removed. When the deleted file
     was the item's primary file, the item is repointed at the largest remaining version.
     """
-    table_name = validateMediaType(media_type)
+    table_name = validateFileType(media_type)
 
-    tracked = await conn.fetchrow(
-        "SELECT id FROM media_files WHERE media_type = $1 AND media_id = $2 AND file_path = $3",
-        media_type,
-        media_id,
-        file_path,
-    )
+    if episode_files.isSeries(media_type):
+        return await _deleteEpisodeVersion(conn, media_type, media_id, file_path)
+
+    if media_type == media_types.TRACK.key:
+        # A track has one file, its own, and no stored versions.
+        tracked = await conn.fetchval(
+            "SELECT id FROM tracks WHERE id = $1 AND file_path = $2",
+            media_id,
+            file_path,
+        )
+    else:
+        tracked = await conn.fetchrow(
+            "SELECT id FROM media_files WHERE media_type = $1 AND media_id = $2 AND file_path = $3",
+            media_type,
+            media_id,
+            file_path,
+        )
     if not tracked:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="File not found for this item",
         )
 
-    if os.path.isfile(file_path):
-        try:
-            os.remove(file_path)
-        except OSError as e:
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Failed to delete file: {str(e)}",
-            )
-        jellyfin.queueLibraryUpdate([file_path], jellyfin.UPDATE_DELETED)
-
+    await _removeVersionFile(conn, file_path)
     await media_files.delete_one(conn, file_path)
 
     # Repoint the item's primary file when the deleted version was the primary. Pick the

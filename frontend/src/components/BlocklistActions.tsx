@@ -6,6 +6,7 @@ import { Ban, Loader2 } from "lucide-react";
 import { api } from "@/lib/api";
 import { useToast } from "@/components/toast/ToastProvider";
 import { usePermissions } from "@/contexts/PermissionContext";
+import { apiErrorMessage } from "@/lib/apiError";
 
 interface BlocklistActionsProps {
 	mediaType: string;
@@ -53,7 +54,7 @@ export default function BlocklistActions({
 		},
 		onError: (error: any, searchAgain) => {
 			toast.error("Couldn't blocklist release", {
-				description: error.response?.data?.detail || releaseTitle,
+				description: apiErrorMessage(error, releaseTitle),
 				actions: [
 					{
 						label: "Retry",

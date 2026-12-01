@@ -26,6 +26,7 @@ from app.services.mesh.identity import publicKeyHex
 from tests.helpers.mesh import makeIdentity
 from tests.integration.conftest import adminExecute, dropDatabase, runAlembic
 from tests.integration.mesh.nodeSupport import (
+    PORT_RANGE,
     InProcessNode,
     activityCount,
     closeWriter,
@@ -40,8 +41,8 @@ from tests.integration.mesh.nodeSupport import (
 )
 from tests.conftest import TEST_DATABASE, TEST_ROLE
 
-PORT_A, PORT_B = 47101, 47102
-PORT_RELAY_A, PORT_RELAY_B, PORT_RELAY_C = 47111, 47112, 47113
+PORT_A, PORT_B = PORT_RANGE[1], PORT_RANGE[2]
+PORT_RELAY_A, PORT_RELAY_B, PORT_RELAY_C = PORT_RANGE[11], PORT_RANGE[12], PORT_RANGE[13]
 
 # Short loop intervals so joins, dials and syncs happen within a test's wait.
 FAST_INTERVALS = {
@@ -118,9 +119,11 @@ async def pair(nodeEnvironment):
     state = SimpleNamespace(a=a, b=b, alpha=alpha, bravo=bravo, outcomes={})
     try:
         await startNodes(a, b)
+        # The mesh is created once the node runs, so the mesh starts with the owner's address.
+        assert await waitFor(lambda: membership.runningNodeAddress(a.conn), 20), "node A never reported its address"
         state.meshId = await membership.createMesh(a.conn, alpha, "Test mesh")
         state.meshUid = await a.conn.fetchval("SELECT mesh_uid FROM meshes WHERE id = $1", state.meshId)
-        await waitFor(lambda: a.conn.fetchval("SELECT node_host IS NOT NULL FROM mesh_settings"), 20)
+        assert await waitFor(lambda: a.servesMesh(state.meshId), 20), "node A never served the new mesh"
 
         state.code = await membership.createInvite(a.conn, alpha, state.meshId, 1, 1)
         state.invite = membership.decodeInvite(state.code)
@@ -643,8 +646,9 @@ async def relayTrio(nodeEnvironment):
     state = SimpleNamespace(a=a, b=b, c=c, alpha=alpha, bravo=bravo, charlie=charlie, joined={})
     try:
         await startNodes(a, b, c)
+        assert await waitFor(lambda: membership.runningNodeAddress(b.conn), 20), "node B never reported its address"
         state.meshOnB = await membership.createMesh(b.conn, bravo, "Relay mesh")
-        await waitFor(lambda: b.conn.fetchval("SELECT node_host IS NOT NULL FROM mesh_settings"), 20)
+        assert await waitFor(lambda: b.servesMesh(state.meshOnB), 20), "node B never served the new mesh"
         for joiner, identity in ((a, alpha), (c, charlie)):
             code = await membership.createInvite(b.conn, bravo, state.meshOnB, 1, 1)
             meshId = await membership.joinMesh(joiner.conn, identity, code)

@@ -3,7 +3,12 @@ import re
 import time
 import shutil
 import asyncio
+import traceback
+from datetime import timedelta
 from pathlib import Path
+
+import asyncpg
+
 from app.tasks.celery_app import celery_app, runAsync
 from app.tasks.jobs import recordTaskRun
 from app.db import get_pool
@@ -25,40 +30,39 @@ from app.services import file_types, torrent_contents
 from app.services.languages import languageFromFileName
 from app.services.jellyfin import queueLibraryUpdate, UPDATE_CREATED, UPDATE_DELETED
 from app.core.clock import utcNowIso
+from app.core.cache import cacheDelete, getCacheClient
+from app.services.notifications import SEVERITY_WARNING, create_notification
 
 # Mark a download's history row completed. Used both for the terminal "media item is
 # gone" case and inside the short completion transaction.
 _MARK_DOWNLOAD_COMPLETED = """
     UPDATE download_history
-    SET status = 'completed', completed_at = NOW(), progress = 1.0, updated_at = NOW()
+    SET status = 'completed', completed_at = NOW(), import_retry_started_at = NULL, progress = 1.0, error_message = NULL, updated_at = NOW()
     WHERE torrent_hash = $1
 """
 
+# Client states in which a torrent's files are complete and in place. Checking covers
+# qBittorrent's checking, moving and allocating states, where files can still be missing.
+FINISHED_STATES = (TorrentState.SEEDING, TorrentState.PAUSED, TorrentState.COMPLETED, TorrentState.QUEUED)
 
-async def get_file_operation(conn, media_id: int, media_type: str) -> str:
-    """
-    Get file operation (hardlink/copy) from media's profile.
-    Returns 'hardlink' if use_hardlinks is True, 'copy' otherwise.
-    Defaults to 'hardlink' if no profile is set.
-    """
-    table = media_types.itemTable(media_type)
-    if not table:
-        return "hardlink"
+# A download added this recently may not be listed by the client yet, so it is never
+# marked removed for being missing from the client.
+MISSING_GRACE = "15 minutes"
 
-    result = await conn.fetchrow(
-        f"""
-        SELECT mp.use_hardlinks
-        FROM {table} m
-        LEFT JOIN media_profiles mp ON m.media_profile_id = mp.id
-        WHERE m.id = $1
-        """,
-        media_id,
-    )
+# Import attempts that fail with a transient error, such as a disk or network error, before
+# the download is marked import_failed. The count lives in the cache for IMPORT_ATTEMPT_TTL seconds.
+MAX_IMPORT_ATTEMPTS = 5
+IMPORT_ATTEMPT_TTL = 24 * 60 * 60
 
-    if result and result["use_hardlinks"] is not None:
-        return "hardlink" if result["use_hardlinks"] else "copy"
+# Without the cache there is no attempt count, so a transient import error is retried until
+# this long after the first failed attempt. The recovery of stuck imports retries a processing
+# row once per its own interval, so the window covers about MAX_IMPORT_ATTEMPTS of those retries.
+IMPORT_RETRY_WINDOW = timedelta(hours=3)
 
-    return "hardlink"
+# Notification type for an import that went ahead without torrent files missing from disk,
+# and how many of those file names the history row and notification list by name.
+IMPORT_MISSING_FILES_NOTIFICATION = "import_missing_files"
+MISSING_FILES_LISTED = 5
 
 
 async def get_profile_settings(conn, media_id: int, media_type: str) -> dict:
@@ -191,7 +195,6 @@ async def async_check_downloads():
             from app.services.download_clients.qbittorrent import SEED_HELP_TAG
 
             ourTorrents = [t for t in allTorrents if t.hash in statusByHash and SEED_HELP_TAG not in (t.tags or [])]
-            user_ids = webtransport_manager.get_active_users()
 
             progress_hashes = []
             progress_values = []
@@ -207,12 +210,11 @@ async def async_check_downloads():
                     # Push a progress update only while actively downloading. Seeding or
                     # completed torrents carry no useful delta and would spam every client.
                     if torrent.state == TorrentState.DOWNLOADING:
-                        for user_id in user_ids:
-                            await webtransport_manager.send_download_update(
-                                user_id, torrent.hash, torrent.progress, torrent.download_speed
-                            )
+                        await webtransport_manager.send_download_update(
+                            None, torrent.hash, torrent.progress, torrent.download_speed
+                        )
 
-                    if torrent.state == TorrentState.SEEDING or torrent.progress >= 1.0:
+                    if isFinished(torrent):
                         newly_completed.append(torrent.hash)
                     elif torrent.state == TorrentState.ERROR:
                         errored.append(torrent.hash)
@@ -243,27 +245,32 @@ async def async_check_downloads():
                 to_process.extend(r["torrent_hash"] for r in claimed)
 
             if errored:
-                await conn.execute(
-                    "UPDATE download_history SET status = 'failed', "
-                    "error_message = 'Torrent error in download client', updated_at = NOW() "
-                    f"WHERE torrent_hash = ANY($1) AND status IN {media_status.IN_CLIENT_SQL}",
-                    errored,
-                )
+                await _failDownloads(conn, errored, "Torrent error in download client")
+
+            # Downloads Kinora tracks as in the client that the client no longer lists, such
+            # as a torrent deleted in qBittorrent, are marked removed.
+            listedHashes = {t.hash for t in allTorrents}
+            await _reconcileMissingDownloads(
+                conn,
+                client,
+                [h for h, s in statusByHash.items() if s in media_status.IN_CLIENT_STATUSES and h not in listedHashes],
+            )
 
             # Recover downloads stuck in 'processing' (a worker died mid-import). Claiming
             # by bumping updated_at (RETURNING the claimed rows) both makes the recovery
             # race-safe and backs off the next retry by another window. The threshold sits
-            # above the task time limit so an in-progress import is never re-dispatched.
-            our_hashes = [t.hash for t in ourTorrents]
-            if our_hashes:
-                stale = await conn.fetch(
-                    "UPDATE download_history SET updated_at = NOW() "
-                    f"WHERE status = '{media_status.IMPORTING_STATUS}' AND torrent_hash = ANY($1) "
-                    "AND updated_at < NOW() - INTERVAL '35 minutes' "
-                    "RETURNING torrent_hash",
-                    our_hashes,
-                )
-                to_process.extend(r["torrent_hash"] for r in stale)
+            # above the task time limit so an in-progress import is never re-dispatched. A
+            # download whose torrent left the client is recovered too, and the import task
+            # marks it failed. Torrents re-added by mesh seed help are never imported.
+            seedHelpHashes = [t.hash for t in allTorrents if SEED_HELP_TAG in (t.tags or [])]
+            stale = await conn.fetch(
+                "UPDATE download_history SET updated_at = NOW() "
+                f"WHERE status = '{media_status.IMPORTING_STATUS}' AND torrent_hash <> ALL($1) "
+                "AND updated_at < NOW() - INTERVAL '35 minutes' "
+                "RETURNING torrent_hash",
+                seedHelpHashes,
+            )
+            to_process.extend(r["torrent_hash"] for r in stale)
 
         # Dispatch after releasing the connection. Each import runs in its own task, in
         # parallel across workers, with its own connection.
@@ -284,6 +291,61 @@ async def async_check_downloads():
 
     finally:
         await recordTaskRun(taskName, status, startTime)
+
+
+def isFinished(torrent) -> bool:
+    """Whether a torrent finished downloading and the client is done checking or moving its files."""
+    if torrent.state == TorrentState.SEEDING:
+        return True
+    return torrent.progress >= 1.0 and torrent.state in FINISHED_STATES
+
+
+async def _failDownloads(conn, hashes, reason) -> None:
+    """
+    Mark downloads still in the client as failed with a reason, and move each item out of
+    downloading once none of its downloads are active.
+    """
+    rows = await conn.fetch(
+        "UPDATE download_history SET status = 'failed', error_message = $2, import_retry_started_at = NULL, updated_at = NOW() "
+        f"WHERE torrent_hash = ANY($1) AND status IN {media_status.ACTIVE_DOWNLOAD_SQL} "
+        "RETURNING media_type, media_id",
+        hashes,
+        reason,
+    )
+    for row in rows:
+        await media_status.releaseDownloadingStatus(conn, row["media_type"], row["media_id"])
+
+
+async def _reconcileMissingDownloads(conn, client, missingHashes) -> None:
+    """
+    Mark downloads whose torrent the client no longer has as removed, and release their
+    items. Each hash is looked up again on its own first, and a download whose row changed
+    within MISSING_GRACE is skipped because the client may not list it yet.
+    """
+    if not missingHashes:
+        return
+    due = await conn.fetch(
+        "SELECT torrent_hash FROM download_history "
+        f"WHERE torrent_hash = ANY($1) AND status IN {media_status.IN_CLIENT_SQL} "
+        f"AND updated_at < NOW() - INTERVAL '{MISSING_GRACE}'",
+        missingHashes,
+    )
+    gone = []
+    for row in due:
+        if await client.get_torrent(row["torrent_hash"]) is None:
+            gone.append(row["torrent_hash"])
+    if not gone:
+        return
+    rows = await conn.fetch(
+        "UPDATE download_history SET status = 'removed', "
+        "error_message = 'Torrent no longer in download client', import_retry_started_at = NULL, updated_at = NOW() "
+        f"WHERE torrent_hash = ANY($1) AND status IN {media_status.IN_CLIENT_SQL} "
+        "RETURNING media_type, media_id",
+        gone,
+    )
+    for row in rows:
+        await media_status.releaseDownloadingStatus(conn, row["media_type"], row["media_id"])
+    print(f"Marked {len(rows)} download(s) removed because the download client no longer has them")
 
 
 @celery_app.task(name="app.tasks.download_monitor.process_completed_download")
@@ -317,12 +379,7 @@ async def async_process_completed_download(torrent_hash: str):
     torrent = await client.get_torrent(torrent_hash)
     if not torrent:
         async with pool.acquire() as conn:
-            await conn.execute(
-                "UPDATE download_history SET status = 'failed', "
-                "error_message = 'Torrent no longer in download client', updated_at = NOW() "
-                "WHERE torrent_hash = $1",
-                torrent_hash,
-            )
+            await _failDownloads(conn, [torrent_hash], "Torrent no longer in download client")
         return {"status": "failed", "reason": "torrent not found in client"}
     from app.services.download_clients.qbittorrent import SEED_HELP_TAG
 
@@ -433,14 +490,6 @@ def apply_replace_policy(download_mode, policy, old_file_path, new_file_path, ro
         print(f"Could not remove replaced path {old_file_path}: {e}")
 
 
-# Status a show or anime takes after an episode import. The finished download is already
-# marked completed, so any download still active for the series keeps it downloading.
-_SERIES_STATUS_AFTER_IMPORT = (
-    "CASE WHEN EXISTS (SELECT 1 FROM download_history WHERE media_type = '{mediaType}' "
-    "AND media_id = $2 AND status = ANY($3::text[])) THEN 'downloading' ELSE 'completed' END"
-)
-
-
 async def _markImportFailed(conn, torrent_hash, media_type, media_id, reason):
     """
     Record an import that brought nothing into the library. The download history row gets
@@ -450,7 +499,7 @@ async def _markImportFailed(conn, torrent_hash, media_type, media_id, reason):
     """
     async with conn.transaction():
         await conn.execute(
-            "UPDATE download_history SET status = 'import_failed', error_message = $2, "
+            "UPDATE download_history SET status = 'import_failed', error_message = $2, import_retry_started_at = NULL, "
             "updated_at = NOW() WHERE torrent_hash = $1",
             torrent_hash,
             f"Import failed: {reason}",
@@ -515,42 +564,6 @@ async def _shareInsight(
         print(f"Could not share the import of {torrent.hash} with the mesh: {e}")
 
 
-async def _recordEpisodeFiles(conn, episodeTable, media_id, episode_imports):
-    """
-    Mark each imported episode as having its file. Episodes are matched by season and
-    episode number. An anime file numbered only by episode, with season assumed to be 1,
-    falls back to the single episode row with that number when no row matches exactly.
-    """
-    table, parentColumn = episodeTable
-    for season, episode, path, size, quality in episode_imports:
-        updated = await conn.fetchval(
-            f"UPDATE {table} SET has_file = TRUE, file_path = $4, file_size = $5, quality_detected = $6, "
-            f"updated_at = NOW() WHERE {parentColumn} = $1 AND season_number = $2 AND episode_number = $3 "
-            f"RETURNING id",
-            media_id,
-            season,
-            episode,
-            path,
-            size,
-            quality,
-        )
-        if updated is None and table == "anime_episodes":
-            matches = await conn.fetch(
-                f"SELECT id FROM {table} WHERE {parentColumn} = $1 AND episode_number = $2", media_id, episode
-            )
-            if len(matches) == 1:
-                updated = await conn.fetchval(
-                    f"UPDATE {table} SET has_file = TRUE, file_path = $2, file_size = $3, quality_detected = $4, "
-                    f"updated_at = NOW() WHERE id = $1 RETURNING id",
-                    matches[0]["id"],
-                    path,
-                    size,
-                    quality,
-                )
-        if updated is None:
-            print(f"No {table} row for season {season} episode {episode}, file imported at {path}")
-
-
 def _videoProbeProblem(metadata):
     """Why ffprobe's result rules a file out as video, or None when it has a video stream."""
     if not metadata:
@@ -586,11 +599,14 @@ def _skippedSummary(contents):
 
 
 def _linkMedia(file_manager, source_path, destination_path, replace_existing, keep_versions):
-    """Link a video or track into the library. A different file already at the destination is kept and the new one gets a version suffix."""
+    """
+    Hardlink or copy a video or track into the library. A different file already at the
+    destination is kept and the new one gets a version suffix.
+    """
     if keep_versions or (
         os.path.exists(destination_path)
         and not replace_existing
-        and not os.path.samefile(source_path, destination_path)
+        and not file_manager.is_same_file(Path(source_path), Path(destination_path))
     ):
         destination_path = _unique_destination(destination_path)
     return file_manager.link_into_library(source_path, destination_path, replace_existing)
@@ -672,26 +688,32 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
 
         root_folder = await folderSelector.getFolder(conn, root_folder_id) if root_folder_id else None
         if not root_folder:
-            print(f"No root folder found for download {torrent.hash}")
+            await _markImportFailed(conn, torrent.hash, media_type, media_id, "the download has no root folder")
             return
 
         root_path = root_folder["root_path"]
         download_path = root_folder.get("download_path")
 
-        file_manager = FileManager()
         metadata_extractor = MetadataExtractor()
 
         profile = await get_profile_settings(conn, media_id, media_type)
+        # Files are hardlinked into the library unless the profile turns hardlinks off.
+        file_manager = FileManager(use_hardlinks=profile.get("use_hardlinks") is not False)
         illegal_replacement = naming_tokens.namingFormat(profile, "illegal_char_replacement")
         colon_replacement = naming_tokens.namingFormat(profile, "colon_replacement")
 
         if client is None:
             client = await get_qbittorrent_client()
-        torrentFiles = await torrent_contents.getTorrentFiles(client, torrent) if client else []
+        torrentFiles, missingFiles = await torrent_contents.getTorrentFiles(client, torrent) if client else ([], [])
+        if missingFiles and not await _importPresentFilesOnly(torrent.hash):
+            raise torrent_contents.TorrentFilesNotReady(missingFiles)
         if not torrentFiles:
-            await _markImportFailed(
-                conn, torrent.hash, media_type, media_id, "the download client returned no files for this torrent"
+            reason = (
+                "none of the torrent's files are on disk"
+                if missingFiles
+                else "the download client returned no files for this torrent"
             )
+            await _markImportFailed(conn, torrent.hash, media_type, media_id, reason)
             return
         import_extras = profile.get("import_extra_files")
         import_extras = True if import_extras is None else bool(import_extras)
@@ -787,7 +809,9 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
                 folder_pattern = naming_tokens.namingFormat(profile, "movie_folder_format")
 
                 source_ext = Path(source_path).suffix
-                nameContext = naming_tokens.build_movie_context(dict(movie), source_path, torrent.name)
+                nameContext = await naming_tokens.buildContext(
+                    naming_tokens.build_movie_context, dict(movie), source_path, torrent.name
+                )
                 folder_name = naming_tokens.render(
                     folder_pattern,
                     nameContext,
@@ -808,7 +832,7 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
                         file_manager, source_path, destination_path, replace_existing, keep_versions
                     )
                 except Exception as e:
-                    print(f"Hardlink failed: {e}. This should not happen - check folder configuration.")
+                    print(f"Could not place the movie file in the library because of {e}")
                     raise
                 file_size = os.path.getsize(final_path) if os.path.exists(final_path) else torrent.size
 
@@ -905,8 +929,8 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
                     episodeInfo["air_date"] = await naming_tokens.episodeAirDate(
                         conn, media_id, episodeInfo["season_number"], episodeInfo["episode_number"]
                     )
-                    nameContext = naming_tokens.build_show_context(
-                        showRow, episodeInfo, source_path, Path(source_path).name
+                    nameContext = await naming_tokens.buildContext(
+                        naming_tokens.build_show_context, showRow, episodeInfo, source_path, Path(source_path).name
                     )
                     folder_name = naming_tokens.render(
                         folder_pattern,
@@ -940,7 +964,7 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
                             )
                         )
                     except Exception as e:
-                        print(f"Hardlink failed for episode: {e}. Check folder configuration.")
+                        print(f"Could not place the episode file in the library because of {e}")
                         raise
                     if import_extras:
                         linkedSubtitles = _linkSubtitles(
@@ -977,7 +1001,7 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
 
                 media_update = (
                     # Another download of this show still running keeps it downloading.
-                    f"UPDATE shows SET status = {_SERIES_STATUS_AFTER_IMPORT.format(mediaType='show')}, "
+                    f"UPDATE shows SET status = {media_status.SERIES_STATUS_AFTER_IMPORT.format(mediaType='show')}, "
                     "root_folder_id = $1, updated_at = NOW() WHERE id = $2",
                     (root_folder_id, media_id, list(media_status.ACTIVE_DOWNLOAD_STATUSES)),
                 )
@@ -1049,8 +1073,8 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
                         "episode_title": episode_info.get("episode_title") or "",
                         "absolute_episode": episode_info.get("absolute_episode"),
                     }
-                    nameContext = naming_tokens.build_anime_context(
-                        animeRow, episodeInfo, source_path, Path(source_path).name
+                    nameContext = await naming_tokens.buildContext(
+                        naming_tokens.build_anime_context, animeRow, episodeInfo, source_path, Path(source_path).name
                     )
                     folder_name = naming_tokens.render(
                         folder_pattern,
@@ -1084,7 +1108,7 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
                             )
                         )
                     except Exception as e:
-                        print(f"Hardlink failed for anime episode: {e}. Check folder configuration.")
+                        print(f"Could not place the anime episode file in the library because of {e}")
                         raise
                     if import_extras:
                         linkedSubtitles = _linkSubtitles(
@@ -1121,7 +1145,7 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
 
                 media_update = (
                     # Another download of this anime still running keeps it downloading.
-                    f"UPDATE anime SET status = {_SERIES_STATUS_AFTER_IMPORT.format(mediaType='anime')}, "
+                    f"UPDATE anime SET status = {media_status.SERIES_STATUS_AFTER_IMPORT.format(mediaType='anime')}, "
                     "has_file = TRUE, root_folder_id = $1, updated_at = NOW() WHERE id = $2",
                     (root_folder_id, media_id, list(media_status.ACTIVE_DOWNLOAD_STATUSES)),
                 )
@@ -1263,7 +1287,7 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
                         if os.path.exists(destination_path):
                             total_size += os.path.getsize(destination_path)
                     except Exception as e:
-                        print(f"Hardlink failed for audio file: {e}. Check folder configuration.")
+                        print(f"Could not place the audio file in the library because of {e}")
                         raise
 
                     try:
@@ -1339,9 +1363,11 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
             if media_update:
                 await conn.execute(media_update[0], *media_update[1])
             if episode_imports and episodeTable:
-                await _recordEpisodeFiles(conn, episodeTable, media_id, episode_imports)
+                await media_status.recordEpisodeFiles(conn, episodeTable, media_id, episode_imports)
 
         # ---- Post-commit phase (best-effort, never blocks the completion) ----
+        if missingFiles:
+            await _reportMissingFiles(conn, torrent, media_type, media_id, title, missingFiles)
         await _shareOutcome(conn, torrent.hash, media_type, media_id, contents, episode_imports)
         await _shareInsight(
             conn, download_record, torrent, media_type, media_id, truth_meta, bundled_subtitles, episode_imports
@@ -1403,13 +1429,151 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
             except Exception as e:
                 print(f"Could not queue transcoding rule check: {e}")
 
-        for user_id in webtransport_manager.get_active_users():
-            await webtransport_manager.send_download_complete(user_id, media_id, media_type, title)
+        await webtransport_manager.send_download_complete(None, media_id, media_type, title)
 
+        await cacheDelete(_importAttemptKey(torrent.hash))
         print(f"Download completed and organized: {title}")
 
     except Exception as e:
-        print(f"Error handling completed download: {e}")
-        import traceback
+        await _handleImportError(conn, download_record, torrent.hash, e)
 
-        traceback.print_exc()
+
+def _importAttemptKey(torrentHash: str) -> str:
+    return f"import_attempts:{torrentHash}"
+
+
+async def _countImportAttempt(torrentHash: str):
+    """Count one failed import attempt and return the total, or None when the cache is unavailable."""
+    try:
+        cache = await getCacheClient()
+        if cache is None:
+            return None
+        key = _importAttemptKey(torrentHash)
+        attempts = await cache.incr(key)
+        await cache.expire(key, IMPORT_ATTEMPT_TTL)
+        return int(attempts)
+    except Exception:
+        return None
+
+
+async def _importAttemptsSoFar(torrentHash: str):
+    """The number of failed import attempts counted for a download, or None when the cache is unavailable."""
+    try:
+        cache = await getCacheClient()
+        if cache is None:
+            return None
+        return int(await cache.get(_importAttemptKey(torrentHash)) or 0)
+    except Exception:
+        return None
+
+
+async def _importPresentFilesOnly(torrentHash: str) -> bool:
+    """
+    Whether an import whose torrent lists files that are not on disk goes ahead with the
+    files that are. It waits for the missing files while the attempt budget lasts, and goes
+    ahead on the last attempt or when the attempt counter is unavailable, so a deleted file
+    never holds the download back for good.
+    """
+    attempts = await _importAttemptsSoFar(torrentHash)
+    return attempts is None or attempts >= MAX_IMPORT_ATTEMPTS - 1
+
+
+async def _reportMissingFiles(conn, torrent, media_type, media_id, title, missingFiles) -> None:
+    """Record on the history row and in a notification which torrent files were left out for not being on disk."""
+    message = (
+        f"Imported without {len(missingFiles)} file(s) that are not on disk: "
+        + ", ".join(missingFiles[:MISSING_FILES_LISTED])
+        + (f" and {len(missingFiles) - MISSING_FILES_LISTED} more" if len(missingFiles) > MISSING_FILES_LISTED else "")
+    )
+    print(f"Import of {torrent.hash} finished. {message}")
+    try:
+        await conn.execute(
+            "UPDATE download_history SET error_message = $2, updated_at = NOW() WHERE torrent_hash = $1",
+            torrent.hash,
+            message,
+        )
+    except Exception as e:
+        print(f"Could not record the missing files of {torrent.hash} because of {e}")
+    await create_notification(
+        type=IMPORT_MISSING_FILES_NOTIFICATION,
+        title=f"{title} imported with missing files",
+        message=message,
+        severity=SEVERITY_WARNING,
+        data={"media_type": media_type, "media_id": media_id, "torrent_hash": torrent.hash, "missing": missingFiles},
+    )
+
+
+def _isTransientImportError(error: Exception) -> bool:
+    """
+    Whether an import error can clear up on its own, such as files the client has not
+    finished writing, a full or unreachable disk, or a lost connection. Any other error
+    fails the same way on every attempt.
+    """
+    return isinstance(
+        error,
+        (
+            torrent_contents.TorrentFilesNotReady,
+            OSError,
+            asyncio.TimeoutError,
+            asyncpg.PostgresConnectionError,
+            asyncpg.InterfaceError,
+        ),
+    )
+
+
+async def _retriesExhausted(conn, torrentHash: str, attempts) -> bool:
+    """
+    Whether a download that failed its import with a transient error has used up its retries.
+    With the cache available that is MAX_IMPORT_ATTEMPTS counted attempts. Without it, the
+    retries end once IMPORT_RETRY_WINDOW has passed since the first failed attempt.
+    """
+    if attempts is not None:
+        return attempts >= MAX_IMPORT_ATTEMPTS
+    return bool(
+        await conn.fetchval(
+            "SELECT import_retry_started_at < NOW() - $2::interval FROM download_history WHERE torrent_hash = $1",
+            torrentHash,
+            IMPORT_RETRY_WINDOW,
+        )
+    )
+
+
+async def _handleImportError(conn, download_record, torrentHash: str, error: Exception) -> None:
+    """
+    Record a failed import attempt on the download history row. A transient error is retried,
+    files the client has not finished writing by the next poll that sees the torrent finished,
+    and anything else by the recovery of stuck imports. A non-transient error, or a transient
+    one after its retries are used up, marks the download import_failed with the error.
+    """
+    reason = f"{type(error).__name__}: {error}"
+    print(f"Import of {torrentHash} failed with {reason}")
+    traceback.print_exc()
+    attempts = await _countImportAttempt(torrentHash)
+    try:
+        if not _isTransientImportError(error) or await _retriesExhausted(conn, torrentHash, attempts):
+            await _markImportFailed(
+                conn, torrentHash, download_record.get("media_type"), download_record.get("media_id"), reason
+            )
+            await cacheDelete(_importAttemptKey(torrentHash))
+            return
+        retryStatus = (
+            "downloading"
+            if isinstance(error, torrent_contents.TorrentFilesNotReady)
+            else media_status.IMPORTING_STATUS
+        )
+        # import_retry_started_at keeps the time of the first failed attempt, which bounds the
+        # retries when the cache is down.
+        await conn.execute(
+            "UPDATE download_history SET status = $2, error_message = $3, "
+            "import_retry_started_at = COALESCE(import_retry_started_at, NOW()), updated_at = NOW() "
+            f"WHERE torrent_hash = $1 AND status = '{media_status.IMPORTING_STATUS}'",
+            torrentHash,
+            retryStatus,
+            (
+                f"Import attempt {attempts} failed with {reason}, retrying"
+                if attempts
+                else f"Import failed with {reason}, retrying"
+            ),
+        )
+    except Exception as recordError:
+        print(f"Could not record the failed import of {torrentHash} because of {recordError}")

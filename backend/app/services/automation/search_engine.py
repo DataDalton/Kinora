@@ -14,7 +14,7 @@ import hashlib
 
 from app.services import media_types, notifications
 from app.services.indexers.base import TorrentRelease
-from app.services import download_episodes
+from app.services import download_episodes, media_status
 from app.services.indexers.leetx import leetx_indexer
 from app.services.indexers.yts import yts_indexer
 from app.services.indexers.nyaa import NyaaIndexer
@@ -30,7 +30,7 @@ from app.services.mesh.records import SEARCH_SITES as BUILTIN_SITES
 from app.services.mesh.work import feedId
 from app.services.download_clients.qbittorrent import get_qbittorrent_client
 from app.core.cache import cacheGet, cacheSet
-from app.services.torrent_validator import validate_and_resume_torrent
+from app.services.torrent_validator import validate_and_resume_torrent, validationFailed
 from app.services import release_matching
 from app.services import indexer_health
 from app.services import release_trust
@@ -92,7 +92,7 @@ async def _record_download_history(
     """
     try:
         await conn.execute(
-            """
+            f"""
             INSERT INTO download_history (
                 media_id, media_type, torrent_hash, torrent_title, indexer,
                 quality, size, magnet_link, torrent_url, info_hash, status,
@@ -104,6 +104,7 @@ async def _record_download_history(
                 $14, $15, $16, $17
             )
             ON CONFLICT (torrent_hash) DO UPDATE SET
+                {media_status.DOWNLOAD_RESTART_SQL},
                 media_id = EXCLUDED.media_id,
                 media_type = EXCLUDED.media_type,
                 torrent_title = EXCLUDED.torrent_title,
@@ -1239,7 +1240,8 @@ class SearchEngine:
                     safety_template=getattr(profile, "safety_template", None),
                 )
 
-            # Trigger validation immediately after adding
+            # Trigger validation immediately after adding. A failed validation already
+            # released the item, so no hash is returned and the caller never marks it downloading.
             validation_result = await validate_and_resume_torrent(
                 torrent_hash=torrent_hash,
                 client=client,
@@ -1247,6 +1249,8 @@ class SearchEngine:
                 media_type=media_type or "movie",
             )
             print(f"Validation result: {validation_result.message}")
+            if validationFailed(validation_result):
+                return None
 
             return torrent_hash
 
@@ -1691,7 +1695,8 @@ class SearchEngine:
                     safety_template=getattr(profile, "safety_template", None),
                 )
 
-            # Trigger validation immediately after adding
+            # Trigger validation immediately after adding. A failed validation already
+            # released the item, so no hash is returned and the caller never marks it downloading.
             validation_result = await validate_and_resume_torrent(
                 torrent_hash=torrent_hash,
                 client=client,
@@ -1699,6 +1704,8 @@ class SearchEngine:
                 media_type="album",
             )
             print(f"Validation result: {validation_result.message}")
+            if validationFailed(validation_result):
+                return None
 
             return torrent_hash
 

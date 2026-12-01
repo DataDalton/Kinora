@@ -608,15 +608,18 @@ async def test_recovery_asks_for_a_scrape_before_removal(safety, monkeypatch):
     def rules(enabled, minutes):
         return {"auto_recovery_enabled": enabled, "stall_timeout_minutes": minutes}
 
-    assert await engine._recovery_due(conn, torrents, {}, states, rules(True, 5), now) == [hSoon]
-    assert await engine._recovery_due(conn, torrents, {}, states, rules(True, 60), now) == []
-    assert await engine._recovery_due(conn, torrents, {}, states, rules(False, 5), now) == []
+    # Recovery only removes torrents Kinora added, which have a download history row.
+    history = {infoHash: {"media_type": None, "media_id": None} for infoHash in (hSoon, hLater)}
+    assert await engine._recovery_due(conn, torrents, {}, states, rules(True, 5), now) == []
+    assert await engine._recovery_due(conn, torrents, history, states, rules(True, 5), now) == [hSoon]
+    assert await engine._recovery_due(conn, torrents, history, states, rules(True, 60), now) == []
+    assert await engine._recovery_due(conn, torrents, history, states, rules(False, 5), now) == []
 
     async def profileOn(*args):
         return (False, True)
 
     engine._get_media_flags = profileOn
-    assert await engine._recovery_due(conn, torrents, {}, states, rules(False, 5), now) == [hSoon]
+    assert await engine._recovery_due(conn, torrents, history, states, rules(False, 5), now) == [hSoon]
     assert publish.DEAD_AFTER_MINUTES > 5
 
     requested = await publish.noteStalledTorrents(conn, FakeClient(), torrents, [hSoon.upper()])

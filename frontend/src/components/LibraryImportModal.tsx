@@ -1,12 +1,38 @@
 "use client";
 
 import Image from "next/image";
-import { useState } from "react";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
+import { getRootFolders } from "@/lib/api/root-folders";
+import type { MediaType as RootFolderType } from "@/types/root-folder";
+import { apiErrorMessage } from "@/lib/apiError";
 import { useModalDismiss } from "@/hooks/useModalDismiss";
-import { mediaTypeOf, useMediaTypes } from "@/lib/mediaTypes";
+import {
+	type ImportJob,
+	useLibraryImportJob,
+} from "@/hooks/useLibraryImportJob";
+import { mediaTypeOf, scopeLabel, useMediaTypes } from "@/lib/mediaTypes";
+import { invalidateLibraryLists } from "@/lib/mediaQueries";
 import { X, Folder, Upload, Check, AlertCircle, Loader2 } from "lucide-react";
+import MusicImportReview, {
+	isImportable,
+	type MusicAlbum,
+	type MusicScanResult,
+} from "@/components/MusicImportReview";
+import ImportJobProgress from "@/components/ImportJobProgress";
+import SelectDropdown from "@/components/SelectDropdown";
+
+// The root folder library each import type places its files in.
+const ROOT_FOLDER_TYPE: Record<
+	LibraryImportModalProps["mediaType"],
+	RootFolderType
+> = {
+	movie: "movies",
+	show: "shows",
+	anime: "anime",
+	music: "music",
+};
 
 interface LibraryImportModalProps {
 	isOpen: boolean;
@@ -21,6 +47,11 @@ interface ScannedFile {
 	year?: number;
 	quality?: string;
 	file_size?: number;
+}
+
+interface MediaProfileOption {
+	id: number;
+	name: string;
 }
 
 interface MatchedFile {
@@ -47,14 +78,89 @@ export default function LibraryImportModal({
 	const [unmatchedFiles, setUnmatchedFiles] = useState<ScannedFile[]>([]);
 	const [selectedFiles, setSelectedFiles] = useState<Set<number>>(new Set());
 	const [importResults, setImportResults] = useState<any>(null);
+	const [musicAlbums, setMusicAlbums] = useState<MusicAlbum[]>([]);
+	const [musicSkippedCount, setMusicSkippedCount] = useState(0);
+	const [selectedAlbums, setSelectedAlbums] = useState<Set<string>>(
+		new Set(),
+	);
+	const [errorMessage, setErrorMessage] = useState<string | null>(null);
+	const [mediaProfileId, setMediaProfileId] = useState<number | "">("");
+	const [monitorAlbums, setMonitorAlbums] = useState(false);
+	const [monitorArtists, setMonitorArtists] = useState(false);
+	// The directory the music scan read, which every imported file must sit inside.
+	const [scannedDirectory, setScannedDirectory] = useState("");
+	const [importStopped, setImportStopped] = useState(false);
+	const isMusic = mediaType === "music";
+	const queryClient = useQueryClient();
+
+	const { data: rootFolders } = useQuery({
+		queryKey: ["root-folders", ROOT_FOLDER_TYPE[mediaType]],
+		queryFn: () => getRootFolders(ROOT_FOLDER_TYPE[mediaType]),
+		enabled: isOpen,
+	});
+
+	// Start the destination at the library's default root folder, or its first active one.
+	// It is filled once, so clearing the field to type another path keeps it empty.
+	const destinationFilled = useRef(false);
+	useEffect(() => {
+		if (destinationFilled.current || rootFolderPath || !rootFolders?.length)
+			return;
+		const active = rootFolders.filter((folder) => folder.isActive);
+		const preferred =
+			active.find((folder) => folder.isDefault) ??
+			[...active].sort((a, b) => a.priority - b.priority)[0];
+		if (preferred) {
+			destinationFilled.current = true;
+			setRootFolderPath(preferred.rootPath);
+		}
+	}, [rootFolders, rootFolderPath]);
 
 	const { data: profiles } = useQuery({
 		queryKey: ["media-profiles"],
 		queryFn: async () => {
-			const response = await api.get("/media-profiles");
-			return response.data;
+			const response = await api.get("/media-profiles/");
+			return response.data as MediaProfileOption[];
 		},
 	});
+
+	// A music scan or import runs as a background job. Its result arrives here when it ends.
+	const handleJobFinished = (job: ImportJob) => {
+		if (job.kind === "music_scan") {
+			if (job.status === "completed") {
+				const data = job.result as MusicScanResult;
+				setErrorMessage(null);
+				setMusicAlbums(data.albums);
+				setMusicSkippedCount(data.skipped_count);
+				// Select every matched album not in the library yet
+				setSelectedAlbums(
+					new Set(
+						data.albums
+							.filter(isImportable)
+							.map((album) => album.key),
+					),
+				);
+				setStep("review");
+			} else {
+				setErrorMessage(
+					job.status === "cancelled"
+						? "The scan was cancelled"
+						: job.error || "The directory could not be scanned",
+				);
+				setStep("setup");
+			}
+			return;
+		}
+		if (job.status === "failed") {
+			setErrorMessage(job.error || "The albums could not be imported");
+			setStep("review");
+			return;
+		}
+		setImportResults(job.result);
+		setImportStopped(job.status === "cancelled");
+		setStep("complete");
+		invalidateLibraryLists(queryClient, ["artist", "album", "track"]);
+	};
+	const musicJob = useLibraryImportJob(handleJobFinished);
 
 	const scanMutation = useMutation({
 		mutationFn: async (data: {
@@ -67,6 +173,7 @@ export default function LibraryImportModal({
 			return response.data;
 		},
 		onSuccess: (data) => {
+			setErrorMessage(null);
 			setMatchedFiles(data.matched_files);
 			setUnmatchedFiles(data.unmatched_files);
 			// Select all matched files by default
@@ -75,6 +182,29 @@ export default function LibraryImportModal({
 			);
 			setSelectedFiles(allIds);
 			setStep("review");
+		},
+		onError: (error) => {
+			setErrorMessage(
+				apiErrorMessage(error, "The directory could not be scanned"),
+			);
+			setStep("setup");
+		},
+	});
+
+	const musicScanMutation = useMutation({
+		mutationFn: async (data: {
+			directory_path: string;
+			recursive: boolean;
+		}) => {
+			const response = await api.post("/library-import/music/scan", data);
+			return response.data as { job_id: number };
+		},
+		onSuccess: (data) => musicJob.start(data.job_id),
+		onError: (error) => {
+			setErrorMessage(
+				apiErrorMessage(error, "The directory could not be scanned"),
+			);
+			setStep("setup");
 		},
 	});
 
@@ -85,19 +215,71 @@ export default function LibraryImportModal({
 			root_folder_path: string;
 			copy_mode: string;
 			monitored: boolean;
+			media_profile_id: number | null;
 		}) => {
 			const response = await api.post("/library-import/import", data);
 			return response.data;
 		},
 		onSuccess: (data) => {
+			setErrorMessage(null);
 			setImportResults(data);
 			setStep("complete");
+			if (!isMusic) invalidateLibraryLists(queryClient, [mediaType]);
+		},
+		onError: (error) => {
+			setErrorMessage(
+				apiErrorMessage(error, "The files could not be imported"),
+			);
+			setStep("review");
 		},
 	});
 
+	const musicImportMutation = useMutation({
+		mutationFn: async (data: {
+			directory_path: string;
+			albums: { deezer_album_id: number; files: unknown[] }[];
+			root_folder_path: string;
+			copy_mode: string;
+			media_profile_id: number | null;
+			monitored: boolean;
+			artist_monitored: boolean;
+		}) => {
+			const response = await api.post(
+				"/library-import/music/import",
+				data,
+			);
+			return response.data as { job_id: number };
+		},
+		onSuccess: (data) => musicJob.start(data.job_id),
+		onError: (error) => {
+			setErrorMessage(
+				apiErrorMessage(error, "The albums could not be imported"),
+			);
+			setStep("review");
+		},
+	});
+
+	const albumsToImport = musicAlbums.filter(
+		(album) => album.match && selectedAlbums.has(album.key),
+	);
+	const albumFileCount = albumsToImport.reduce(
+		(total, album) => total + album.files.length,
+		0,
+	);
+	const selectedCount = isMusic ? albumsToImport.length : selectedFiles.size;
+
 	const handleScan = () => {
 		if (!directoryPath) return;
+		setErrorMessage(null);
 		setStep("scanning");
+		if (isMusic) {
+			setScannedDirectory(directoryPath);
+			musicScanMutation.mutate({
+				directory_path: directoryPath,
+				recursive,
+			});
+			return;
+		}
 		scanMutation.mutate({
 			directory_path: directoryPath,
 			media_type: mediaType,
@@ -107,7 +289,25 @@ export default function LibraryImportModal({
 	};
 
 	const handleImport = () => {
-		if (!rootFolderPath || selectedFiles.size === 0) return;
+		if (!rootFolderPath || selectedCount === 0) return;
+		setErrorMessage(null);
+
+		if (isMusic) {
+			setStep("importing");
+			musicImportMutation.mutate({
+				directory_path: scannedDirectory,
+				albums: albumsToImport.map((album) => ({
+					deezer_album_id: album.match!.deezer_id,
+					files: album.files,
+				})),
+				root_folder_path: rootFolderPath,
+				copy_mode: copyMode,
+				media_profile_id: mediaProfileId === "" ? null : mediaProfileId,
+				monitored: monitorAlbums,
+				artist_monitored: monitorArtists,
+			});
+			return;
+		}
 
 		const filesToImport = matchedFiles.filter((f) =>
 			selectedFiles.has(f.id),
@@ -120,6 +320,7 @@ export default function LibraryImportModal({
 			root_folder_path: rootFolderPath,
 			copy_mode: copyMode,
 			monitored: true,
+			media_profile_id: mediaProfileId === "" ? null : mediaProfileId,
 		});
 	};
 
@@ -141,6 +342,41 @@ export default function LibraryImportModal({
 		}
 	};
 
+	const toggleAlbumSelection = (key: string) => {
+		const nextSelected = new Set(selectedAlbums);
+		if (nextSelected.has(key)) {
+			nextSelected.delete(key);
+		} else {
+			nextSelected.add(key);
+		}
+		setSelectedAlbums(nextSelected);
+	};
+
+	const toggleSelectAllAlbums = () => {
+		const importableKeys = musicAlbums
+			.filter(isImportable)
+			.map((album) => album.key);
+		const allSelected = importableKeys.every((key) =>
+			selectedAlbums.has(key),
+		);
+		setSelectedAlbums(allSelected ? new Set() : new Set(importableKeys));
+	};
+
+	// A changed match replaces the album in place and includes it in the import unless it is already in the library.
+	const replaceAlbum = (changed: MusicAlbum) => {
+		setMusicAlbums((albums) =>
+			albums.map((album) =>
+				album.key === changed.key ? changed : album,
+			),
+		);
+		setSelectedAlbums((keys) => {
+			const next = new Set(keys);
+			if (isImportable(changed)) next.add(changed.key);
+			else next.delete(changed.key);
+			return next;
+		});
+	};
+
 	const handleClose = () => {
 		setStep("setup");
 		setDirectoryPath("");
@@ -149,6 +385,15 @@ export default function LibraryImportModal({
 		setUnmatchedFiles([]);
 		setSelectedFiles(new Set());
 		setImportResults(null);
+		setMusicAlbums([]);
+		setMusicSkippedCount(0);
+		setSelectedAlbums(new Set());
+		setErrorMessage(null);
+		setMediaProfileId("");
+		setMonitorAlbums(false);
+		setMonitorArtists(false);
+		setScannedDirectory("");
+		setImportStopped(false);
 		onClose();
 	};
 
@@ -157,12 +402,28 @@ export default function LibraryImportModal({
 		onClose: handleClose,
 		isOpen,
 		closeOnOutsideClick: false,
-		disabled: scanMutation.isPending || importMutation.isPending,
+		disabled:
+			scanMutation.isPending ||
+			importMutation.isPending ||
+			musicScanMutation.isPending ||
+			musicImportMutation.isPending ||
+			musicJob.isActive,
 	});
 
 	if (!isOpen) return null;
 
-	const mediaTypeLabel = mediaTypeOf(mediaCatalog, mediaType)?.scope_label;
+	// Music is a library of artists, albums and tracks, so its label is the library's own.
+	const mediaTypeLabel = isMusic
+		? scopeLabel(mediaCatalog, "music")
+		: mediaTypeOf(mediaCatalog, mediaType)?.scope_label;
+	const profileOptions = [
+		{ value: "" as number | "", label: "Default naming" },
+		...(profiles ?? []).map((profile) => ({
+			value: profile.id as number | "",
+			label: profile.name,
+		})),
+	];
+	const jobProblem = musicJob.pollError ?? musicJob.cancelError;
 
 	return (
 		<div
@@ -170,7 +431,7 @@ export default function LibraryImportModal({
 			{...backdropProps}
 		>
 			<div
-				className="bg-zinc-900 rounded-lg w-full max-w-4xl max-h-[90vh] overflow-hidden flex flex-col"
+				className={`bg-zinc-900 rounded-lg w-full ${isMusic ? "max-w-5xl" : "max-w-4xl"} max-h-[90vh] overflow-hidden flex flex-col`}
 				onClick={(e) => e.stopPropagation()}
 			>
 				{/* Header */}
@@ -180,7 +441,9 @@ export default function LibraryImportModal({
 					</h2>
 					<button
 						onClick={handleClose}
-						className="text-zinc-400 hover:text-white transition-colors cursor-pointer"
+						disabled={musicJob.isActive}
+						aria-label="Close"
+						className="text-zinc-400 hover:text-white transition-colors cursor-pointer disabled:opacity-50"
 					>
 						<X size={24} />
 					</button>
@@ -188,6 +451,16 @@ export default function LibraryImportModal({
 
 				{/* Content */}
 				<div className="flex-1 overflow-y-auto p-6">
+					{errorMessage && (
+						<div className="flex items-center gap-2 bg-red-900/20 border border-red-800 rounded p-4 mb-4">
+							<AlertCircle
+								size={20}
+								className="text-red-500 shrink-0"
+							/>
+							<p className="text-red-500">{errorMessage}</p>
+						</div>
+					)}
+
 					{/* Setup Step */}
 					{step === "setup" && (
 						<div className="space-y-6">
@@ -226,7 +499,11 @@ export default function LibraryImportModal({
 										onChange={(e) =>
 											setRootFolderPath(e.target.value)
 										}
-										placeholder="/media/movies"
+										placeholder={
+											isMusic
+												? "/media/music"
+												: "/media/movies"
+										}
 										className="flex-1 bg-zinc-800 border border-zinc-700 rounded px-4 py-2 focus:outline-none focus:border-blue-500"
 									/>
 									<button className="px-4 py-2 bg-zinc-800 border border-zinc-700 rounded hover:bg-zinc-700 transition-colors cursor-pointer">
@@ -235,6 +512,21 @@ export default function LibraryImportModal({
 								</div>
 								<p className="text-sm text-zinc-400 mt-1">
 									Where files will be organized
+								</p>
+							</div>
+
+							<div>
+								<label className="block text-sm font-medium mb-2">
+									Media Profile
+								</label>
+								<SelectDropdown<number | "">
+									value={mediaProfileId}
+									options={profileOptions}
+									onChange={setMediaProfileId}
+									ariaLabel="Media Profile"
+								/>
+								<p className="text-sm text-zinc-400 mt-1">
+									Naming formats for the organized files
 								</p>
 							</div>
 
@@ -274,6 +566,54 @@ export default function LibraryImportModal({
 								</div>
 							</div>
 
+							{isMusic && (
+								<div className="space-y-2">
+									<label className="flex items-start gap-2 cursor-pointer">
+										<input
+											type="checkbox"
+											checked={monitorAlbums}
+											onChange={(e) =>
+												setMonitorAlbums(
+													e.target.checked,
+												)
+											}
+											className="accent-blue-500 mt-1"
+										/>
+										<span>
+											<span className="block">
+												Monitor imported albums
+											</span>
+											<span className="block text-sm text-zinc-400">
+												Albums missing tracks are
+												searched for and downloaded
+											</span>
+										</span>
+									</label>
+									<label className="flex items-start gap-2 cursor-pointer">
+										<input
+											type="checkbox"
+											checked={monitorArtists}
+											onChange={(e) =>
+												setMonitorArtists(
+													e.target.checked,
+												)
+											}
+											className="accent-blue-500 mt-1"
+										/>
+										<span>
+											<span className="block">
+												Monitor imported artists for new
+												releases
+											</span>
+											<span className="block text-sm text-zinc-400">
+												New albums by these artists are
+												added as wanted and downloaded
+											</span>
+										</span>
+									</label>
+								</div>
+							)}
+
 							<div className="space-y-2">
 								<label className="flex items-center gap-2 cursor-pointer">
 									<input
@@ -286,17 +626,21 @@ export default function LibraryImportModal({
 									/>
 									<span>Scan subdirectories recursively</span>
 								</label>
-								<label className="flex items-center gap-2 cursor-pointer">
-									<input
-										type="checkbox"
-										checked={skipSamples}
-										onChange={(e) =>
-											setSkipSamples(e.target.checked)
-										}
-										className="accent-blue-500"
-									/>
-									<span>Skip sample and trailer files</span>
-								</label>
+								{!isMusic && (
+									<label className="flex items-center gap-2 cursor-pointer">
+										<input
+											type="checkbox"
+											checked={skipSamples}
+											onChange={(e) =>
+												setSkipSamples(e.target.checked)
+											}
+											className="accent-blue-500"
+										/>
+										<span>
+											Skip sample and trailer files
+										</span>
+									</label>
+								)}
 							</div>
 						</div>
 					)}
@@ -314,11 +658,33 @@ export default function LibraryImportModal({
 							<p className="text-sm text-zinc-400 mt-2">
 								This may take a few minutes
 							</p>
+							{isMusic && (
+								<ImportJobProgress job={musicJob.job} />
+							)}
+							{isMusic && jobProblem && (
+								<p className="text-sm text-red-400 mt-3">
+									{apiErrorMessage(
+										jobProblem,
+										"The scan progress could not be read",
+									)}
+								</p>
+							)}
 						</div>
 					)}
 
 					{/* Review Step */}
-					{step === "review" && (
+					{step === "review" && isMusic && (
+						<MusicImportReview
+							albums={musicAlbums}
+							skippedCount={musicSkippedCount}
+							selectedKeys={selectedAlbums}
+							onToggle={toggleAlbumSelection}
+							onToggleAll={toggleSelectAllAlbums}
+							onAlbumChange={replaceAlbum}
+						/>
+					)}
+
+					{step === "review" && !isMusic && (
 						<div className="space-y-4">
 							<div className="flex items-center justify-between">
 								<div>
@@ -415,19 +781,50 @@ export default function LibraryImportModal({
 								className="animate-spin text-blue-500 mb-4"
 							/>
 							<p className="text-lg">
-								Importing {selectedFiles.size} files...
+								Importing{" "}
+								{isMusic ? albumFileCount : selectedFiles.size}{" "}
+								files...
 							</p>
 							<p className="text-sm text-zinc-400 mt-2">
 								{copyMode === "move"
 									? "Moving and organizing files"
 									: "Copying and organizing files"}
 							</p>
+							{isMusic && musicJob.isCancelling && (
+								<p className="text-sm text-yellow-500 mt-2">
+									Stopping after the current album
+								</p>
+							)}
+							{isMusic && (
+								<ImportJobProgress job={musicJob.job} />
+							)}
+							{isMusic && jobProblem && (
+								<p className="text-sm text-red-400 mt-3">
+									{apiErrorMessage(
+										jobProblem,
+										"The import progress could not be read",
+									)}
+								</p>
+							)}
 						</div>
 					)}
 
 					{/* Complete Step */}
 					{step === "complete" && importResults && (
 						<div className="space-y-4">
+							{importStopped && (
+								<div className="flex items-center gap-2 bg-zinc-800 rounded p-4">
+									<AlertCircle
+										size={20}
+										className="text-yellow-500 shrink-0"
+									/>
+									<p className="text-yellow-500">
+										The import was stopped. Albums after the
+										last finished one were left as they
+										were.
+									</p>
+								</div>
+							)}
 							<div className="flex items-center justify-center py-6">
 								<div className="text-center">
 									<Check
@@ -446,6 +843,27 @@ export default function LibraryImportModal({
 									</p>
 								</div>
 							</div>
+
+							{importResults.skipped_count > 0 && (
+								<details className="bg-zinc-800 rounded p-4">
+									<summary className="cursor-pointer text-sm text-yellow-500">
+										{importResults.skipped_count} files were
+										skipped
+									</summary>
+									<div className="mt-2 space-y-1 text-sm">
+										{importResults.skipped_items.map(
+											(item: any, idx: number) => (
+												<div
+													key={idx}
+													className="text-zinc-400"
+												>
+													{item.file}: {item.reason}
+												</div>
+											),
+										)}
+									</div>
+								</details>
+							)}
 
 							{importResults.failed_count > 0 && (
 								<div className="bg-red-900/20 border border-red-800 rounded p-4">
@@ -507,13 +925,29 @@ export default function LibraryImportModal({
 							</button>
 							<button
 								onClick={handleImport}
-								disabled={selectedFiles.size === 0}
+								disabled={selectedCount === 0}
 								className="px-6 py-2 bg-blue-600 hover:bg-blue-500 disabled:bg-zinc-700 disabled:text-zinc-500 rounded transition-colors cursor-pointer"
 							>
-								Import {selectedFiles.size} Files
+								{isMusic
+									? `Import ${selectedCount} Albums`
+									: `Import ${selectedCount} Files`}
 							</button>
 						</>
 					)}
+
+					{(step === "scanning" || step === "importing") &&
+						isMusic &&
+						musicJob.isActive && (
+							<button
+								onClick={musicJob.cancel}
+								disabled={musicJob.isCancelling}
+								className="px-4 py-2 text-zinc-400 hover:text-white transition-colors cursor-pointer disabled:opacity-50"
+							>
+								{step === "scanning"
+									? "Cancel Scan"
+									: "Stop Import"}
+							</button>
+						)}
 
 					{step === "complete" && (
 						<button

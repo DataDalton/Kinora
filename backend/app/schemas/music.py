@@ -79,8 +79,9 @@ class AlbumBase(BaseModel):
 
 
 class AlbumCreate(AlbumBase):
-    """Schema for creating an album"""
+    """Schema for creating an album. artist_id names a library artist, artist_deezer_id a Deezer artist."""
 
+    artist_deezer_id: Optional[int] = None
     nb_tracks: Optional[int] = None
     artist_name: Optional[str] = None
     explicit_lyrics: Optional[bool] = False
@@ -151,13 +152,18 @@ class TrackBase(BaseModel):
 
 
 class TrackCreate(TrackBase):
-    """Schema for creating a track"""
+    """
+    Schema for creating a track. album_id names a library album, album_deezer_id a Deezer
+    album. The profile and root folder apply to the album when it is added with the track.
+    """
 
+    album_deezer_id: Optional[int] = None
     explicit_lyrics: Optional[bool] = False
     preview: Optional[str] = None
     artist_name: Optional[str] = None
     album_title: Optional[str] = None
     media_profile_id: Optional[int] = None
+    root_folder_id: Optional[int] = None
 
 
 class TrackUpdate(BaseModel):
@@ -203,3 +209,12 @@ class TrackSearch(BaseModel):
     preview: Optional[str] = None
     artist: Optional[Dict[str, Any]] = None
     album: Optional[Dict[str, Any]] = None
+
+
+class TrackPage(BaseModel):
+    """One page of library tracks with the count of every track matching the filters"""
+
+    tracks: List[Track]
+    total: int
+    page: int
+    limit: int

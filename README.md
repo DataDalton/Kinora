@@ -1,4 +1,6 @@
-# Kinora
+<h1 align="center"><img src="docs/banner.svg" alt="Kinora" width="100%"></h1>
+
+> **AI disclosure.** I build Kinora with the help of Claude Code, an LLM coding assistant. I design every feature, decide the architecture and write portions of the code. Claude Code helps with the implementation, tests and documentation based on my designs. I fully review and test every change before it's merged.
 
 Kinora is a self-hosted manager for movies, TV shows, anime and music. It searches torrent indexers, downloads through qBittorrent behind a VPN, imports finished downloads into your library with consistent names, and keeps Jellyfin up to date.
 

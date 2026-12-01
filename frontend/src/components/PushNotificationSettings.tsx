@@ -38,6 +38,7 @@ import {
 	subscribeToInstallPrompt,
 	unsubscribeThisDevice,
 } from "@/lib/pwa";
+import { apiErrorMessage } from "@/lib/apiError";
 
 const CURRENT_DEVICE_QUERY_KEY = ["push-current-device"];
 
@@ -48,11 +49,10 @@ function useBrowserValue<T>(read: () => T, serverValue: T): T {
 	return useSyncExternalStore(noopSubscribe, read, () => serverValue);
 }
 
+// The API error detail as display text, or the error's own message when there is none.
 function errorText(err: unknown): string | undefined {
-	const detail = (err as { response?: { data?: { detail?: unknown } } })
-		?.response?.data?.detail;
-	if (typeof detail === "string") return detail;
-	return err instanceof Error ? err.message : undefined;
+	const fallback = err instanceof Error ? err.message : "";
+	return apiErrorMessage(err, fallback) || undefined;
 }
 
 function describeTestResult(result: PushTestResult): string {

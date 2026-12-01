@@ -5,7 +5,8 @@ Checks that a release is for the item being searched before any quality scoring.
 search for "Alien 1979" returns releases of Aliens, Alien Romulus and unrelated titles
 that share a word, and without this check the best-scored one could be downloaded.
 
-Movies need every significant title word and a year within one of the item's year.
+Movies need the title itself before the release's year, with only edition words beside it,
+and a year within one of the item's year.
 Shows and anime need the title and the wanted season, accepting single episodes of it,
 season packs, season ranges that include it, and complete-series packs. Anime also
 accepts absolute episode numbers. An episode upgrade search sets singleEpisode, which
@@ -17,6 +18,8 @@ Every title an item is known by (main, original, and alternative titles) is trie
 import re
 from dataclasses import dataclass, field
 from typing import Callable, Iterable, List, Optional
+
+from app.services import release_vocab
 
 _stopWords = {"the", "a", "an", "of", "and", "&"}
 _yearPattern = re.compile(r"(?<!\d)(19\d{2}|20\d{2})(?!\d)")
@@ -111,6 +114,59 @@ def namesOtherTitle(fileName: str, target: Optional[MatchTarget]) -> bool:
         return False
     targetWords = {word for title in target.titles for word in significantWords(title)}
     return not set(words) & targetWords
+
+
+# Words a release may carry between the title and the year without naming another film.
+_editionPattern = re.compile("|".join(pattern.pattern for _, pattern in release_vocab.EDITIONS), re.IGNORECASE)
+_qualifierWords = {"edition", "version", "uncut", "special", "collectors", "anniversary", "restored", "criterion"}
+# Group tags and site names some uploaders put in front of the title.
+_leadingTagPattern = re.compile(
+    r"^\s*(?:[\[({][^\])}]*[\])}]\s*|(?:www\.)?[a-z0-9-]+\.[a-z]{2,4}\s*[-_]\s*)", re.IGNORECASE
+)
+_akaPattern = re.compile(r"\baka\b", re.IGNORECASE)
+
+
+def _releaseName(releaseTitle: str) -> str:
+    """The release title with leading group tags and site names removed."""
+    name = releaseTitle
+    while True:
+        stripped = _leadingTagPattern.sub("", name, count=1)
+        if stripped == name:
+            return name
+        name = stripped
+
+
+def _nameIsTitle(name: str, title: str) -> bool:
+    """
+    True when the name before a release's year is the title itself. Edition words such as
+    Extended or Director's Cut may sit beside it, and any other word means another film,
+    so "Spring Breakaway" is no release of "Spring".
+    """
+    titleWords = set(significantWords(title))
+    nameWords = set(significantWords(_editionPattern.sub(" ", name)))
+    if not titleWords or not titleWords <= nameWords:
+        return False
+    return (nameWords - titleWords) <= _qualifierWords
+
+
+def movieTitleMatches(releaseTitle: str, title: str) -> bool:
+    """
+    True when the release names this film. The words before one of the release's years
+    must be the title, or one of the names joined by AKA. A title holding a year itself, such
+    as Blade Runner 2049, is read up to the later year. A release with no year falls back to
+    finding every title word in it.
+    """
+    if not titleMatches(releaseTitle, title):
+        return False
+    name = _releaseName(releaseTitle)
+    marks = list(_yearPattern.finditer(name))
+    if not marks:
+        return True
+    for mark in marks:
+        before = name[: mark.start()]
+        if any(_nameIsTitle(part, title) for part in _akaPattern.split(before) if part.strip()):
+            return True
+    return False
 
 
 def _yearsIn(releaseTitle: str) -> List[int]:
@@ -284,10 +340,12 @@ def releaseMatches(releaseTitle: str, target: Optional[MatchTarget]) -> bool:
     if target.kind == "album":
         artistOk = not target.artist or titleMatches(releaseTitle, target.artist)
         return artistOk and (not target.titles or anyTitleMatches(releaseTitle, target.titles))
+    if target.kind == "movie":
+        if target.titles and not any(movieTitleMatches(releaseTitle, title) for title in target.titles if title):
+            return False
+        return _movieYearMatches(releaseTitle, target)
     if target.titles and not anyTitleMatches(releaseTitle, target.titles):
         return False
-    if target.kind == "movie":
-        return _movieYearMatches(releaseTitle, target)
     if target.kind in ("show", "anime"):
         seasonOk = _seasonMatches(releaseTitle, target)
         # Anime releases without SxxEyy are numbered absolutely, so the episode number

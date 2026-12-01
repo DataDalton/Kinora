@@ -3,6 +3,7 @@ import { ChevronDown, ChevronRight, Save } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import SelectDropdown from "@/components/SelectDropdown";
 import { formatKilobytes } from "@/lib/format";
+import { apiErrorMessage } from "@/lib/apiError";
 
 export const MESH_QUERY_KEY = ["mesh"];
 
@@ -28,12 +29,9 @@ export const smallButtonClass =
 export const primaryButtonClass =
 	"flex items-center gap-2 px-4 py-2 bg-primary text-primary-foreground rounded-lg hover:opacity-90 disabled:opacity-50 transition cursor-pointer";
 
-// Reads the API error detail, which is display text or a list of validation errors.
-export function errorDetail(error: any): string | undefined {
-	const detail = error?.response?.data?.detail;
-	if (!detail) return undefined;
-	if (typeof detail === "string") return detail;
-	return detail[0]?.msg || "Validation error";
+// Reads the API error detail as display text, or undefined when the response has none.
+export function errorDetail(error: unknown): string | undefined {
+	return apiErrorMessage(error, "") || undefined;
 }
 
 // The mesh_settings column a record kind's share or use switch sets, from the backend's

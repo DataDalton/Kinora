@@ -41,7 +41,7 @@ function transformFolder(data: Record<string, unknown>): RootFolder {
 export async function getRootFolders(
 	mediaType?: MediaType,
 ): Promise<RootFolder[]> {
-	const params = mediaType ? { mediaType } : {};
+	const params = mediaType ? { media_type: mediaType } : {};
 	const response = await api.get("/root-folders", { params });
 	return response.data.map(transformFolder);
 }
@@ -67,9 +67,19 @@ export async function createRootFolder(
 	return transformFolder(response.data);
 }
 
+// Changes to a saved root folder. A threshold set to null turns that limit off, and a
+// field left undefined keeps its stored value.
+export type RootFolderChanges = Omit<
+	UpdateRootFolderRequest,
+	"fillThresholdPercent" | "fillThresholdGb"
+> & {
+	fillThresholdPercent?: number | null;
+	fillThresholdGb?: number | null;
+};
+
 export async function updateRootFolder(
 	id: number,
-	data: UpdateRootFolderRequest,
+	data: RootFolderChanges,
 ): Promise<RootFolder> {
 	const payload: Record<string, unknown> = {};
 	if (data.name !== undefined) payload.name = data.name;

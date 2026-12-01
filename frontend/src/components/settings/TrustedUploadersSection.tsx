@@ -17,6 +17,7 @@ import PageHeader from "@/components/PageHeader";
 import ConfirmModal from "@/components/ConfirmModal";
 import { useToast } from "@/components/toast/ToastProvider";
 import { useTrustTemplates } from "@/lib/trustTemplates";
+import { apiErrorMessage } from "@/lib/apiError";
 
 // The Kinora list category is the one edited on this page.
 const LIST_CATEGORY = "kinora_list";
@@ -73,7 +74,7 @@ export default function TrustedUploadersSection() {
 	const refresh = () =>
 		queryClient.invalidateQueries({ queryKey: ["trusted-uploaders"] });
 	const onError = (title: string) => (error: any) =>
-		toast.error(title, { description: error.response?.data?.detail });
+		toast.error(title, { description: apiErrorMessage(error, "") });
 
 	const saveMutation = useMutation({
 		mutationFn: async () => {

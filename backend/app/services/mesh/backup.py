@@ -843,16 +843,17 @@ async def storeHeld(conn: asyncpg.Connection, meshId: int, ownerKey: str, serial
         return False, str(e)[:200]
     if header["owner"] != ownerKey or header["serial"] != serial:
         return False, "the backup names another owner or serial"
-    from app.services.mesh import serve
-
-    if not await serve.consumeQuota(conn, ownerKey, "bput", 1, protocol.BPUT_DAILY_MESSAGES):
-        return False, "the sender passed its daily backup limit"
     existing = await conn.fetchrow("SELECT serial FROM mesh_backup_held WHERE owner_key = $1", ownerKey)
     if existing and existing["serial"] > serial:
         return False, "a newer backup from this member is held already"
     cap = int(settings.get("backup_hold_cap_kb") or 0) * 1024
     if await heldBytes(conn, ownerKey) + len(blob) > cap:
         return False, "this member has no room left for backups"
+    from app.services.mesh import serve
+
+    # Spent only by a backup that is going to be kept, so refused uploads leave the quota alone.
+    if not await serve.consumeQuota(conn, ownerKey, "bput", 1, protocol.BPUT_DAILY_MESSAGES):
+        return False, "the sender passed its daily backup limit"
     await conn.execute(
         """
         INSERT INTO mesh_backup_held (owner_key, mesh_id, serial, blob, size, stored_at, expires_at)

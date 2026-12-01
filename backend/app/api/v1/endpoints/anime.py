@@ -8,12 +8,14 @@ import json
 
 from app.services.jellyfin import queueLibraryUpdate, UPDATE_DELETED
 from app.db import get_db
+from app.db.listing import MAX_PAGE, containsPattern
 from app.services import file_types
 from app.db.repositories import AnimeRepository, AnimeEpisodeRepository
-from app.api.v1.endpoints.auth import get_current_user, require_permission
+from app.api.v1.endpoints.auth import require_permission
 from app.schemas.user import UserWithPermissions
 from app.services.metadata.anilist import anilist_service
 from app.services.folder_selector import resolve_media_folder
+from app.services import library_paths
 from app.core.permissions import userHasPermission
 
 router = APIRouter()
@@ -23,6 +25,7 @@ class AnimeCreate(BaseModel):
     anilist_id: int
     monitored: bool = True
     media_profile_id: Optional[int] = None
+    root_folder_id: Optional[int] = None
     episode_monitoring: str = "all"
     add_sequels: bool = True  # Auto-add all sequel seasons
 
@@ -35,9 +38,10 @@ class AnimeMonitoringUpdate(BaseModel):
 
 @router.get("/")
 async def get_anime(
-    page: int = 1,
-    limit: int = 20,
+    page: int = Query(1, ge=1, le=MAX_PAGE),
+    limit: int = Query(20, ge=1, le=200),
     status: Optional[str] = None,
+    search: Optional[str] = Query(None, description="Case-insensitive title match"),
     monitored: Optional[bool] = None,
     grouped: bool = True,
     conn: asyncpg.Connection = Depends(get_db),
@@ -65,11 +69,19 @@ async def get_anime(
         params.append(monitored)
         paramCount += 1
 
+    if search:
+        conditions.append(f"a.title ILIKE ${paramCount}")
+        params.append(containsPattern(search))
+        paramCount += 1
+
     # When grouped, only show series parent entries (season_order = 1 or no series)
     if grouped:
         conditions.append(f"(a.season_order = 1 OR a.season_order IS NULL)")
 
     whereClause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+
+    # The total counts every entry matching the same filters, so paging spans the filtered set.
+    total = await conn.fetchval(f"SELECT COUNT(*) FROM anime a {whereClause}", *params)
 
     # Query with JSON aggregation for tags and season count
     query = f"""
@@ -99,7 +111,7 @@ async def get_anime(
         anime["season_count"] = max(1, anime.get("season_count") or 1)
         animeList.append(anime)
 
-    return {"anime": animeList, "page": page, "limit": limit}
+    return {"anime": animeList, "page": page, "limit": limit, "total": total}
 
 
 @router.get("/{anime_id}")
@@ -178,6 +190,7 @@ async def add_anime(
     If user only has anime.request permission, creates a request for approval.
     """
     repo = AnimeRepository(conn)
+    rootFolderId = await library_paths.requireRootFolderFor(conn, anime_data.root_folder_id, "anime")
 
     # Check if user can add directly (has download permission) or needs to create request
     canDownload = await userHasPermission(conn, current_user.id, "anime.download")
@@ -199,6 +212,7 @@ async def add_anime(
             "status": "wanted",
             "monitored": anime_data.monitored,
             "media_profile_id": anime_data.media_profile_id,
+            "root_folder_id": rootFolderId,
             "absolute_numbering": True,
             "has_file": False,
             "episode_monitoring": anime_data.episode_monitoring,
@@ -231,6 +245,7 @@ async def add_anime(
                         "status": "wanted",
                         "monitored": anime_data.monitored,
                         "media_profile_id": anime_data.media_profile_id,
+                        "root_folder_id": rootFolderId,
                         "absolute_numbering": True,
                         "has_file": False,
                         "episode_monitoring": anime_data.episode_monitoring,
@@ -481,7 +496,7 @@ async def refresh_anime_metadata(
 async def rescan_anime_files(
     anime_id: int,
     conn: asyncpg.Connection = Depends(get_db),
-    current_user=Depends(get_current_user),
+    current_user: UserWithPermissions = Depends(require_permission("anime.manage")),
 ):
     """Rescan anime files on disk and update database."""
     repo = AnimeRepository(conn)
@@ -512,7 +527,7 @@ async def rescan_anime_files(
 async def get_anime_credits(
     anime_id: int,
     conn: asyncpg.Connection = Depends(get_db),
-    current_user=Depends(get_current_user),
+    current_user: UserWithPermissions = Depends(require_permission("anime.view")),
 ):
     """Get anime characters and staff from AniList."""
     repo = AnimeRepository(conn)
@@ -562,7 +577,7 @@ async def get_anime_credits(
 async def get_anime_episodes(
     anime_id: int,
     conn: asyncpg.Connection = Depends(get_db),
-    current_user=Depends(get_current_user),
+    current_user: UserWithPermissions = Depends(require_permission("anime.view")),
 ):
     """Get episodes for an anime."""
     animeRepo = AnimeRepository(conn)
@@ -590,7 +605,7 @@ async def update_anime_episode(
     episode_number: int,
     monitored: Optional[bool] = None,
     conn: asyncpg.Connection = Depends(get_db),
-    current_user=Depends(get_current_user),
+    current_user: UserWithPermissions = Depends(require_permission("anime.manage")),
 ):
     """Update a specific episode's monitoring status."""
     animeRepo = AnimeRepository(conn)

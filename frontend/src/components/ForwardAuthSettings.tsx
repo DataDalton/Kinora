@@ -2,49 +2,65 @@
 
 import { useState } from "react";
 import { Loader2, Shield, Plus, X, Info } from "lucide-react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import { SwitchTrack } from "@/components/settings/mesh/meshUtils";
+import { apiErrorMessage } from "@/lib/apiError";
+
+const ENABLED_KEY = "forward_auth_enabled";
+const PROXIES_KEY = "forward_auth_trusted_proxies";
+const ENABLED_QUERY_KEY = ["settings", ENABLED_KEY];
+const PROXIES_QUERY_KEY = ["settings", PROXIES_KEY];
+
+async function readSetting(key: string): Promise<string | null> {
+	const response = await api.get(`/settings/${key}`);
+	return response.data?.value ?? null;
+}
+
+function parseProxies(value: string | null): string[] {
+	if (!value) return [];
+	try {
+		const parsed = JSON.parse(value);
+		return Array.isArray(parsed) ? parsed.map(String) : [];
+	} catch {
+		return [];
+	}
+}
 
 export default function ForwardAuthSettings() {
+	const queryClient = useQueryClient();
 	const [saving, setSaving] = useState(false);
+	const [enabled, setEnabled] = useState(false);
 	const [trustedProxies, setTrustedProxies] = useState<string[]>([]);
 	const [newProxy, setNewProxy] = useState("");
 	const [error, setError] = useState<string | null>(null);
 	const [success, setSuccess] = useState(false);
 
-	const defaultRanges = [
-		"127.0.0.1/32",
-		"10.0.0.0/8",
-		"172.16.0.0/12",
-		"192.168.0.0/16",
-	];
+	const { data: loadedEnabled, isPending: enabledLoading } =
+		useQuery<boolean>({
+			queryKey: ENABLED_QUERY_KEY,
+			queryFn: async () =>
+				(await readSetting(ENABLED_KEY))?.toLowerCase() === "true",
+			retry: false,
+		});
 
-	const { data: loadedProxies, isPending: loading } = useQuery<string[]>({
-		queryKey: ["settings", "forward_auth_trusted_proxies"],
-		queryFn: async () => {
-			try {
-				const response = await api.get(
-					"/settings/forward_auth_trusted_proxies",
-				);
-				const value = response.data?.value;
-				if (!value) return [];
-				try {
-					const parsed = JSON.parse(value);
-					return Array.isArray(parsed) ? parsed : [];
-				} catch {
-					return [];
-				}
-			} catch (err: any) {
-				// A missing setting just means nothing has been configured yet.
-				if (err.response?.status === 404) return [];
-				throw new Error("Failed to load forward auth settings");
-			}
-		},
+	const { data: loadedProxies, isPending: proxiesLoading } = useQuery<
+		string[]
+	>({
+		queryKey: PROXIES_QUERY_KEY,
+		queryFn: async () => parseProxies(await readSetting(PROXIES_KEY)),
 		retry: false,
 	});
 
-	// The list is edited before saving, so the loaded value seeds local state.
+	// Both values are edited before saving, so the loaded values seed local state.
+	const [seenLoadedEnabled, setSeenLoadedEnabled] = useState(loadedEnabled);
+	if (seenLoadedEnabled !== loadedEnabled) {
+		setSeenLoadedEnabled(loadedEnabled);
+		if (loadedEnabled !== undefined) {
+			setEnabled(loadedEnabled);
+		}
+	}
 	const [seenLoadedProxies, setSeenLoadedProxies] = useState(loadedProxies);
 	if (seenLoadedProxies !== loadedProxies) {
 		setSeenLoadedProxies(loadedProxies);
@@ -58,29 +74,21 @@ export default function ForwardAuthSettings() {
 			setSaving(true);
 			setError(null);
 
-			const value =
-				trustedProxies.length > 0
-					? JSON.stringify(trustedProxies)
-					: null;
-
-			if (value) {
-				await api.put("/settings/forward_auth_trusted_proxies", {
-					value,
-				});
-			} else {
-				try {
-					await api.delete("/settings/forward_auth_trusted_proxies");
-				} catch (err: any) {
-					if (err.response?.status !== 404) {
-						throw err;
-					}
-				}
-			}
+			await api.put(`/settings/${PROXIES_KEY}`, {
+				value: JSON.stringify(trustedProxies),
+			});
+			await api.put(`/settings/${ENABLED_KEY}`, {
+				value: enabled ? "true" : "false",
+			});
+			await Promise.all([
+				queryClient.invalidateQueries({ queryKey: ENABLED_QUERY_KEY }),
+				queryClient.invalidateQueries({ queryKey: PROXIES_QUERY_KEY }),
+			]);
 
 			setSuccess(true);
 			setTimeout(() => setSuccess(false), 3000);
 		} catch (err: any) {
-			setError(err.response?.data?.detail || "Failed to save settings");
+			setError(apiErrorMessage(err, "Failed to save settings"));
 		} finally {
 			setSaving(false);
 		}
@@ -103,12 +111,7 @@ export default function ForwardAuthSettings() {
 		setTrustedProxies(trustedProxies.filter((_, i) => i !== index));
 	};
 
-	const handleReset = () => {
-		setTrustedProxies([]);
-		setError(null);
-	};
-
-	if (loading) {
+	if (enabledLoading || proxiesLoading) {
 		return (
 			<div className="bg-card border border-border rounded-lg p-6">
 				<div className="flex items-center justify-center py-8">
@@ -117,8 +120,6 @@ export default function ForwardAuthSettings() {
 			</div>
 		);
 	}
-
-	const usingDefaults = trustedProxies.length === 0;
 
 	return (
 		<div className="bg-card border border-border rounded-lg p-6">
@@ -144,21 +145,14 @@ export default function ForwardAuthSettings() {
 						<p className="font-semibold mb-1">
 							How Forward Auth Works:
 						</p>
-						<p className="mb-2">
+						<p>
 							When Authelia or Authentik is configured as a
 							reverse proxy in front of Kinora, authentication
-							headers are automatically forwarded. Kinora will
-							only accept these headers from trusted proxy IP
-							addresses.
+							headers are automatically forwarded. Kinora accepts
+							these headers only while forward auth is turned on,
+							and only from the proxy addresses listed below. With
+							an empty list no proxy is trusted.
 						</p>
-						<p className="font-semibold mb-1">
-							Default Trusted Ranges (used when list is empty):
-						</p>
-						<ul className="list-disc list-inside space-y-1 font-mono text-xs">
-							{defaultRanges.map((range) => (
-								<li key={range}>{range}</li>
-							))}
-						</ul>
 					</div>
 				</div>
 			</div>
@@ -178,14 +172,28 @@ export default function ForwardAuthSettings() {
 			)}
 
 			<div className="space-y-4">
+				<button
+					type="button"
+					role="switch"
+					aria-checked={enabled}
+					onClick={() => setEnabled((value) => !value)}
+					className="w-full flex items-center justify-between gap-4 p-3 bg-background border border-border rounded-lg cursor-pointer"
+				>
+					<span className="text-left">
+						<span className="block text-sm font-medium">
+							Sign in with forward auth headers
+						</span>
+						<span className="block text-xs text-muted-foreground">
+							Users signed in at the proxy are signed in to Kinora
+							as the same username
+						</span>
+					</span>
+					<SwitchTrack checked={enabled} />
+				</button>
+
 				<div>
 					<label className="block text-sm font-medium mb-2">
 						Trusted Proxy IPs/Ranges
-						{usingDefaults && (
-							<span className="ml-2 text-xs text-muted-foreground">
-								(Using defaults)
-							</span>
-						)}
 					</label>
 
 					<div className="flex gap-2 mb-3">
@@ -193,7 +201,7 @@ export default function ForwardAuthSettings() {
 							type="text"
 							value={newProxy}
 							onChange={(e) => setNewProxy(e.target.value)}
-							onKeyPress={(e) =>
+							onKeyDown={(e) =>
 								e.key === "Enter" && handleAddProxy()
 							}
 							placeholder="e.g., 172.18.0.1 or 10.0.0.0/8"
@@ -212,7 +220,7 @@ export default function ForwardAuthSettings() {
 						<div className="space-y-2">
 							{trustedProxies.map((proxy, index) => (
 								<div
-									key={index}
+									key={proxy}
 									className="flex items-center justify-between p-3 bg-background border border-border rounded-lg"
 								>
 									<code className="text-sm font-mono">
@@ -220,6 +228,7 @@ export default function ForwardAuthSettings() {
 									</code>
 									<button
 										onClick={() => handleRemoveProxy(index)}
+										aria-label={`Remove ${proxy}`}
 										className="p-1 hover:bg-destructive/10 text-destructive rounded transition cursor-pointer"
 									>
 										<X className="w-4 h-4" />
@@ -230,8 +239,8 @@ export default function ForwardAuthSettings() {
 					) : (
 						<div className="p-4 bg-muted/30 border border-border rounded-lg text-center">
 							<p className="text-sm text-muted-foreground">
-								No custom proxies configured. Using default
-								private IP ranges.
+								No trusted proxies. Forward auth headers are
+								refused from every address.
 							</p>
 						</div>
 					)}
@@ -255,25 +264,16 @@ export default function ForwardAuthSettings() {
 							"Save Settings"
 						)}
 					</button>
-
-					{trustedProxies.length > 0 && (
-						<button
-							onClick={handleReset}
-							disabled={saving}
-							className="px-6 py-2 bg-muted text-foreground rounded-lg hover:opacity-90 transition cursor-pointer"
-						>
-							Reset to Defaults
-						</button>
-					)}
 				</div>
 			</div>
 
 			<div className="mt-6 p-4 bg-muted/30 border border-border rounded-lg">
 				<p className="text-xs text-muted-foreground">
-					<strong>Security Note:</strong> Only add IP addresses that
-					you trust. These IPs can authenticate users to your system
-					via headers. Common values include your Docker network
-					gateway (e.g., 172.18.0.1) or your reverse proxy's IP
+					<strong>Security Note:</strong> Only add the address of the
+					reverse proxy that runs the forward auth check. Any host in
+					this list can sign in as any user by sending the headers. On
+					Docker every container on the network shares the same
+					private range, so list the proxy container&apos;s own
 					address.
 				</p>
 			</div>

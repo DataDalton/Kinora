@@ -7,6 +7,7 @@ import { Search, Plus, Upload, Check } from "lucide-react";
 import Link from "next/link";
 import Image from "next/image";
 import LibraryImportModal from "@/components/LibraryImportModal";
+import { usePermissions } from "@/contexts/PermissionContext";
 import PageHeader from "@/components/PageHeader";
 import BulkSelectionToolbar from "@/components/BulkSelectionToolbar";
 import { MediaStatusBadge } from "@/components/StatusBadge";
@@ -38,16 +39,22 @@ export default function ShowsPage() {
 	const [statusFilter, setStatusFilter] = useState<string>("all");
 	const [searchQuery, setSearchQuery] = useState("");
 	const [showImportModal, setShowImportModal] = useState(false);
+	// Library import scans server folders, so the backend allows it for admins only.
+	const { isAdmin, canManage } = usePermissions();
+	const canBulkManage = canManage("shows");
 	const [isSelectionMode, setIsSelectionMode] = useState(false);
 	const [selectedIds, setSelectedIds] = useState<number[]>([]);
 	const queryClient = useQueryClient();
 
 	const { data, isLoading } = useQuery({
-		queryKey: ["shows", page, statusFilter],
+		queryKey: ["shows", page, statusFilter, searchQuery],
 		queryFn: async () => {
 			const params: any = { page, limit: 20 };
 			if (statusFilter !== "all") {
 				params.status = statusFilter;
+			}
+			if (searchQuery.trim()) {
+				params.search = searchQuery.trim();
 			}
 			const response = await api.get("/shows", { params });
 			return response.data;
@@ -59,14 +66,25 @@ export default function ShowsPage() {
 		return `https://image.tmdb.org/t/p/w500${path}`;
 	};
 
-	const filteredShows =
-		data?.shows?.filter((show: Show) =>
-			show.title.toLowerCase().includes(searchQuery.toLowerCase()),
-		) || [];
+	// The server filters by title and status, so the page holds only matching rows.
+	const filteredShows: Show[] = data?.shows || [];
 
 	const totalItems = data?.total || 0;
 	const limit = 20;
 	const totalPages = totalItems > 0 ? Math.ceil(totalItems / limit) : 1;
+
+	// A filter or search change starts again from the first page, so the new results
+	// never open on a page past their end.
+	const changeStatusFilter = (nextFilter: string) => {
+		setStatusFilter(nextFilter);
+		setPage(1);
+	};
+	const changeSearchQuery = (nextQuery: string) => {
+		setSearchQuery(nextQuery);
+		setPage(1);
+	};
+	// Items removed elsewhere can leave the current page past the last one.
+	if (data && page > totalPages) setPage(totalPages);
 
 	const handleToggleSelection = (showId: number) => {
 		setSelectedIds((prev) =>
@@ -122,17 +140,19 @@ export default function ShowsPage() {
 							type="text"
 							placeholder="Search your TV show library..."
 							value={searchQuery}
-							onChange={(e) => setSearchQuery(e.target.value)}
+							onChange={(e) => changeSearchQuery(e.target.value)}
 							className="w-full pl-12 pr-4 py-3 bg-card border-2 border-border rounded-lg focus:outline-none focus:border-primary transition-colors"
 						/>
 					</div>
-					<button
-						onClick={() => setShowImportModal(true)}
-						className="flex items-center gap-2 px-6 py-3 bg-card border-2 border-border text-foreground rounded-lg hover:bg-accent transition font-medium whitespace-nowrap cursor-pointer"
-					>
-						<Upload className="w-5 h-5" />
-						Import Library
-					</button>
+					{isAdmin && (
+						<button
+							onClick={() => setShowImportModal(true)}
+							className="flex items-center gap-2 px-6 py-3 bg-card border-2 border-border text-foreground rounded-lg hover:bg-accent transition font-medium whitespace-nowrap cursor-pointer"
+						>
+							<Upload className="w-5 h-5" />
+							Import Library
+						</button>
+					)}
 					<Link
 						href="/search?type=show"
 						className="flex items-center gap-2 px-6 py-3 bg-primary text-primary-foreground rounded-lg hover:opacity-90 transition font-medium whitespace-nowrap"
@@ -145,7 +165,7 @@ export default function ShowsPage() {
 				{/* Filter Tabs */}
 				<div className="flex gap-2 flex-wrap mb-6">
 					<button
-						onClick={() => setStatusFilter("all")}
+						onClick={() => changeStatusFilter("all")}
 						className={`flex items-center gap-2 px-4 py-2 rounded-lg font-medium transition cursor-pointer ${
 							statusFilter === "all"
 								? "bg-primary text-primary-foreground shadow-lg"
@@ -160,7 +180,7 @@ export default function ShowsPage() {
 						)}
 					</button>
 					<button
-						onClick={() => setStatusFilter("wanted")}
+						onClick={() => changeStatusFilter("wanted")}
 						className={`flex items-center gap-2 px-4 py-2 rounded-lg font-medium transition cursor-pointer ${
 							statusFilter === "wanted"
 								? "bg-primary text-primary-foreground shadow-lg"
@@ -170,7 +190,7 @@ export default function ShowsPage() {
 						Wanted
 					</button>
 					<button
-						onClick={() => setStatusFilter("downloading")}
+						onClick={() => changeStatusFilter("downloading")}
 						className={`flex items-center gap-2 px-4 py-2 rounded-lg font-medium transition cursor-pointer ${
 							statusFilter === "downloading"
 								? "bg-primary text-primary-foreground shadow-lg"
@@ -181,21 +201,23 @@ export default function ShowsPage() {
 					</button>
 				</div>
 
-				{/* Bulk Selection Toolbar */}
-				<div className="mb-6">
-					<BulkSelectionToolbar
-						mediaType="show"
-						selectedIds={selectedIds}
-						totalCount={filteredShows.length}
-						onSelectAll={handleSelectAll}
-						onDeselectAll={handleDeselectAll}
-						onSelectionModeToggle={handleSelectionModeToggle}
-						isSelectionMode={isSelectionMode}
-						onOperationComplete={handleOperationComplete}
-						items={filteredShows}
-						onSelectByTag={handleSelectByTag}
-					/>
-				</div>
+				{/* Bulk actions need manage permission for the media type */}
+				{canBulkManage && (
+					<div className="mb-6">
+						<BulkSelectionToolbar
+							mediaType="show"
+							selectedIds={selectedIds}
+							totalCount={filteredShows.length}
+							onSelectAll={handleSelectAll}
+							onDeselectAll={handleDeselectAll}
+							onSelectionModeToggle={handleSelectionModeToggle}
+							isSelectionMode={isSelectionMode}
+							onOperationComplete={handleOperationComplete}
+							items={filteredShows}
+							onSelectByTag={handleSelectByTag}
+						/>
+					</div>
+				)}
 
 				{isLoading ? (
 					<div className="text-center py-12">Loading shows...</div>
@@ -351,37 +373,41 @@ export default function ShowsPage() {
 								);
 							})}
 						</div>
-
-						<div className="mt-8 flex flex-col items-center gap-2">
-							<div className="flex justify-center gap-2">
-								<button
-									onClick={() =>
-										setPage((p) => Math.max(1, p - 1))
-									}
-									disabled={page === 1}
-									className="px-4 py-2 bg-card border border-border text-foreground rounded-lg disabled:opacity-50 hover:bg-accent transition cursor-pointer"
-								>
-									Previous
-								</button>
-								<span className="px-4 py-2 text-muted-foreground">
-									Page {page} of {totalPages}
-								</span>
-								<button
-									onClick={() => setPage((p) => p + 1)}
-									disabled={page >= totalPages}
-									className="px-4 py-2 bg-card border border-border text-foreground rounded-lg disabled:opacity-50 hover:bg-accent transition cursor-pointer"
-								>
-									Next
-								</button>
-							</div>
-							{totalItems > 0 && (
-								<span className="text-sm text-muted-foreground">
-									Showing {filteredShows.length} of{" "}
-									{totalItems} shows
-								</span>
-							)}
-						</div>
 					</>
+				)}
+
+				{/* The pager shows whenever there is more than one page, even when the
+				    search matches nothing on the current page. */}
+				{!isLoading && (filteredShows.length > 0 || totalPages > 1) && (
+					<div className="mt-8 flex flex-col items-center gap-2">
+						<div className="flex justify-center gap-2">
+							<button
+								onClick={() =>
+									setPage((p) => Math.max(1, p - 1))
+								}
+								disabled={page === 1}
+								className="px-4 py-2 bg-card border border-border text-foreground rounded-lg disabled:opacity-50 hover:bg-accent transition cursor-pointer"
+							>
+								Previous
+							</button>
+							<span className="px-4 py-2 text-muted-foreground">
+								Page {page} of {totalPages}
+							</span>
+							<button
+								onClick={() => setPage((p) => p + 1)}
+								disabled={page >= totalPages}
+								className="px-4 py-2 bg-card border border-border text-foreground rounded-lg disabled:opacity-50 hover:bg-accent transition cursor-pointer"
+							>
+								Next
+							</button>
+						</div>
+						{totalItems > 0 && (
+							<span className="text-sm text-muted-foreground">
+								Showing {filteredShows.length} of {totalItems}{" "}
+								shows
+							</span>
+						)}
+					</div>
 				)}
 			</div>
 

@@ -336,6 +336,9 @@ DEFAULT_GROUPS: List[Dict[str, Any]] = [
     },
 ]
 
+# The permission that grants every other one. Only holders of it may grant or remove it.
+ADMIN_PERMISSION = "system.admin"
+
 # Group the first account joins, through the register form or an auth provider.
 FIRST_USER_GROUP = "administrator"
 # Group every later self-registered account joins.
@@ -635,7 +638,8 @@ async def setUserGroups(
     conn: asyncpg.Connection, userId: int, groupIds: List[int], assignedBy: int | None = None
 ) -> None:
     """
-    Set a user's group memberships, replacing any existing memberships.
+    Set a user's group memberships, replacing any existing memberships. The delete and the
+    inserts run in one transaction, so a failed insert leaves the old memberships in place.
 
     Args:
         conn: Database connection
@@ -643,15 +647,54 @@ async def setUserGroups(
         groupIds: List of group IDs to assign
         assignedBy: ID of user making the assignment (optional)
     """
-    await conn.execute(
-        "DELETE FROM user_groups WHERE user_id = $1",
-        userId,
-    )
-    if groupIds:
-        await conn.executemany(
-            "INSERT INTO user_groups (user_id, group_id, assigned_by) VALUES ($1, $2, $3)",
-            [(userId, groupId, assignedBy) for groupId in groupIds],
+    async with conn.transaction():
+        await conn.execute(
+            "DELETE FROM user_groups WHERE user_id = $1",
+            userId,
         )
+        if groupIds:
+            await conn.executemany(
+                "INSERT INTO user_groups (user_id, group_id, assigned_by) VALUES ($1, $2, $3)",
+                [(userId, groupId, assignedBy) for groupId in dict.fromkeys(groupIds)],
+            )
+
+
+async def groupsGrantAdmin(conn: asyncpg.Connection, groupIds: Iterable[int]) -> bool:
+    """True when any of the groups holds ADMIN_PERMISSION directly."""
+    ids = list(groupIds)
+    if not ids:
+        return False
+    return await conn.fetchval(
+        "SELECT EXISTS(SELECT 1 FROM permission_group_permissions WHERE group_id = ANY($1::int[]) "
+        "AND permission_name = $2)",
+        ids,
+        ADMIN_PERMISSION,
+    )
+
+
+async def countAdminUsers(
+    conn: asyncpg.Connection, excludeUserId: Optional[int] = None, excludeGroupId: Optional[int] = None
+) -> int:
+    """
+    Number of active users holding ADMIN_PERMISSION through a group, leaving out excludeUserId
+    and any admin rights that come only from excludeGroupId. Used to check that a change keeps
+    at least one administrator.
+    """
+    return await conn.fetchval(
+        """
+        SELECT COUNT(DISTINCT ug.user_id)
+        FROM user_groups ug
+        JOIN permission_group_permissions pgp ON pgp.group_id = ug.group_id
+        JOIN users u ON u.id = ug.user_id
+        WHERE pgp.permission_name = $1
+          AND u.is_active
+          AND ug.user_id IS DISTINCT FROM $2
+          AND ug.group_id IS DISTINCT FROM $3
+        """,
+        ADMIN_PERMISSION,
+        excludeUserId,
+        excludeGroupId,
+    )
 
 
 async def validateGroupIds(conn: asyncpg.Connection, groupIds: List[int]) -> List[int]:

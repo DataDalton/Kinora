@@ -20,6 +20,7 @@ import {
 	Play,
 } from "lucide-react";
 import { formatBytes } from "@/lib/format";
+import { seasonEpisodesKey, showSeasonsKey } from "@/lib/mediaQueries";
 
 interface Episode {
 	id: number;
@@ -85,14 +86,19 @@ export default function SeasonEpisodeList({
 	);
 	const queryClient = useQueryClient();
 
-	const { data: seasons = [] } = useQuery({
-		queryKey: ["seasons", showId],
+	// Shares the show page's seasons query, so the page's rescan, refresh and monitoring
+	// handlers refetch this list too.
+	const { data: seasonsResponse } = useQuery({
+		queryKey: showSeasonsKey(showId),
 		queryFn: async () => {
 			const response = await api.get(`/shows/${showId}/seasons`);
-			return (response.data?.seasons || response.data || []) as Season[];
+			return response.data as {
+				seasons: Season[];
+				total_seasons: number;
+			};
 		},
-		initialData: initialSeasons,
 	});
+	const seasons = seasonsResponse?.seasons ?? initialSeasons ?? [];
 
 	const toggleSeasonMutation = useMutation({
 		mutationFn: async ({
@@ -107,8 +113,7 @@ export default function SeasonEpisodeList({
 			});
 		},
 		onSuccess: () => {
-			queryClient.invalidateQueries({ queryKey: ["seasons", showId] });
-			queryClient.invalidateQueries({ queryKey: ["episodes", showId] });
+			queryClient.invalidateQueries({ queryKey: showSeasonsKey(showId) });
 		},
 	});
 
@@ -125,7 +130,7 @@ export default function SeasonEpisodeList({
 			});
 		},
 		onSuccess: () => {
-			queryClient.invalidateQueries({ queryKey: ["episodes", showId] });
+			queryClient.invalidateQueries({ queryKey: showSeasonsKey(showId) });
 		},
 	});
 
@@ -143,14 +148,12 @@ export default function SeasonEpisodeList({
 		const isExpanded = expandedSeasons.has(season.season_number);
 
 		const { data: episodes = [], isLoading: episodesLoading } = useQuery({
-			queryKey: ["episodes", showId, season.season_number],
+			queryKey: seasonEpisodesKey(showId, season.season_number),
 			queryFn: async () => {
 				const response = await api.get(
 					`/shows/${showId}/seasons/${season.season_number}/episodes`,
 				);
-				return (response.data?.episodes ||
-					response.data ||
-					[]) as Episode[];
+				return (response.data?.episodes ?? []) as Episode[];
 			},
 			enabled: isExpanded,
 		});

@@ -9,10 +9,12 @@ import { useToast } from "@/components/toast/ToastProvider";
 import { Folder, HardDrive, User, ArrowLeft, X } from "lucide-react";
 import { usePermissions } from "@/contexts/PermissionContext";
 import { createRequest } from "@/lib/api/requests";
+import { buildMediaAddPayload } from "@/lib/mediaAddPayload";
 import { useModalDismiss } from "@/hooks/useModalDismiss";
 import SelectDropdown from "@/components/SelectDropdown";
 import { formatBytes, formatClock, formatRuntime } from "@/lib/format";
 import { mediaTypeOf, useMediaTypes } from "@/lib/mediaTypes";
+import { apiErrorMessage } from "@/lib/apiError";
 
 interface Media {
 	id: number;
@@ -244,14 +246,7 @@ export default function MediaDetailModal({
 	});
 
 	const addMediaMutation = useMutation({
-		mutationFn: async (data: {
-			tmdb_id?: number;
-			deezer_id?: number;
-			monitored: boolean;
-			media_profile_id?: number | null;
-			root_folder_id?: number | null;
-			add_sequels?: boolean;
-		}) => {
+		mutationFn: async (data: Record<string, unknown>) => {
 			if (!mediaTypeInfo) {
 				throw new Error(`Unknown media type ${mediaType}`);
 			}
@@ -297,19 +292,14 @@ export default function MediaDetailModal({
 
 	// Build the add payload from the current selections. Used both by the plain add and by
 	// the deferred add that runs on the first download from Add & Search.
-	const buildAddPayload = () => {
-		if (!mediaDetails?.id) return null;
-		const base = {
-			monitored: autoSearch,
-			media_profile_id: selectedProfileId,
-			root_folder_id: selectedFolderId,
-		};
-		if (mediaType === "anime")
-			return { ...base, anilist_id: mediaDetails.id } as any;
-		if (mediaType === "album")
-			return { ...base, deezer_id: mediaDetails.id } as any;
-		return { ...base, tmdb_id: mediaDetails.id } as any;
-	};
+	const buildAddPayload = () =>
+		mediaDetails?.id
+			? buildMediaAddPayload(mediaType, mediaDetails, {
+					monitored: autoSearch,
+					media_profile_id: selectedProfileId,
+					root_folder_id: selectedFolderId,
+				})
+			: null;
 
 	// Create the library item on demand (first download from Add & Search) and return its
 	// id. Repeated downloads reuse the already-created item. Throws a clear message when the
@@ -1683,82 +1673,7 @@ export default function MediaDetailModal({
 											return;
 										}
 
-										if (mediaType === "artist") {
-											addMediaMutation.mutate({
-												name: mediaDetails.name,
-												deezer_id: mediaDetails.id,
-												picture: mediaDetails.picture,
-												picture_medium:
-													mediaDetails.picture_medium,
-												picture_big:
-													mediaDetails.picture_big,
-												picture_xl:
-													mediaDetails.picture_xl ||
-													mediaDetails.poster_path,
-												nb_album: mediaDetails.nb_album,
-												nb_fan: mediaDetails.nb_fan,
-												monitored: autoSearch,
-												media_profile_id:
-													selectedProfileId,
-												root_folder_id:
-													selectedFolderId,
-											} as any);
-										} else if (mediaType === "album") {
-											addMediaMutation.mutate({
-												title:
-													mediaDetails.title ||
-													mediaDetails.name,
-												deezer_id: mediaDetails.id,
-												cover:
-													mediaDetails.cover ||
-													mediaDetails.poster_path,
-												cover_medium:
-													mediaDetails.cover_medium,
-												cover_big:
-													mediaDetails.cover_big,
-												cover_xl:
-													mediaDetails.cover_xl ||
-													mediaDetails.poster_path,
-												release_date:
-													mediaDetails.release_date,
-												artist_id:
-													mediaDetails.artist?.id,
-												nb_tracks:
-													mediaDetails.nb_tracks,
-												monitored: autoSearch,
-												media_profile_id:
-													selectedProfileId,
-												root_folder_id:
-													selectedFolderId,
-											} as any);
-										} else if (mediaType === "track") {
-											addMediaMutation.mutate({
-												title:
-													mediaDetails.title ||
-													mediaDetails.name,
-												deezer_id: mediaDetails.id,
-												duration: mediaDetails.duration,
-												track_position:
-													mediaDetails.track_position,
-												disk_number:
-													mediaDetails.disk_number,
-												isrc: mediaDetails.isrc,
-												explicit_lyrics:
-													mediaDetails.explicit_lyrics,
-												preview: mediaDetails.preview,
-												artist_name:
-													mediaDetails.artist?.name,
-												album_id:
-													mediaDetails.album?.id,
-												album_title:
-													mediaDetails.album?.title,
-												monitored: autoSearch,
-												media_profile_id:
-													selectedProfileId,
-												root_folder_id:
-													selectedFolderId,
-											} as any);
-										} else if (
+										if (
 											addCollection &&
 											collectionDetails?.parts?.length > 0
 										) {
@@ -1812,25 +1727,12 @@ export default function MediaDetailModal({
 													setShowAddModal(false);
 												},
 											);
-										} else if (mediaType === "anime") {
-											addMediaMutation.mutate({
-												anilist_id: mediaDetails.id,
-												monitored: autoSearch,
-												media_profile_id:
-													selectedProfileId,
-												root_folder_id:
-													selectedFolderId,
-												add_sequels: true,
-											} as any);
 										} else {
-											addMediaMutation.mutate({
-												tmdb_id: mediaDetails.id,
-												monitored: autoSearch,
-												media_profile_id:
-													selectedProfileId,
-												root_folder_id:
-													selectedFolderId,
-											});
+											const payload = buildAddPayload();
+											if (payload)
+												addMediaMutation.mutate(
+													payload,
+												);
 										}
 									}}
 									disabled={
@@ -1953,8 +1855,10 @@ export default function MediaDetailModal({
 												{
 													media: toastMedia(),
 													description:
-														error?.response?.data
-															?.detail,
+														apiErrorMessage(
+															error,
+															"",
+														),
 												},
 											);
 										} finally {

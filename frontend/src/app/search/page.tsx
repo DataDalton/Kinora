@@ -212,7 +212,7 @@ function SearchContent() {
 		queryKey: ["search", debouncedQuery, mediaType],
 		queryFn: async () => {
 			if (!debouncedQuery) return [];
-			const response = await api.get("/search", {
+			const response = await api.get("/search/", {
 				params: { query: debouncedQuery, media_type: mediaType },
 			});
 			return response.data;

@@ -28,7 +28,9 @@ export default function HomePage() {
 					api.get("/movies", { params: { limit: 1 } }),
 					api.get("/shows", { params: { limit: 1 } }),
 					api.get("/anime", { params: { limit: 1 } }),
-					api.get("/music/artists").catch(() => ({ data: [] })),
+					api
+						.get("/music/artists", { params: { limit: 1 } })
+						.catch(() => ({ data: { total: 0 } })),
 				]);
 
 				return {
@@ -38,7 +40,7 @@ export default function HomePage() {
 						shows.data.total || shows.data.shows?.length || 0,
 					animeCount:
 						anime.data.total || anime.data.anime?.length || 0,
-					musicCount: artists.data?.length || 0,
+					musicCount: artists.data?.total || 0,
 				};
 			} catch (error) {
 				return {
@@ -66,7 +68,11 @@ export default function HomePage() {
 					api
 						.get("/anime", { params: { limit: 6, page: 1 } })
 						.catch(() => ({ data: { anime: [] } })),
-					api.get("/music/albums").catch(() => ({ data: [] })),
+					api
+						.get("/music/albums", {
+							params: { limit: 6, page: 1, sort: "added" },
+						})
+						.catch(() => ({ data: { albums: [] } })),
 				]);
 
 				const allItems: RecentItem[] = [
@@ -82,7 +88,7 @@ export default function HomePage() {
 						...a,
 						mediaType: "anime" as const,
 					})),
-					...(albums.data || []).map((a: any) => ({
+					...(albums.data.albums || []).map((a: any) => ({
 						...a,
 						title: a.title || a.name,
 						mediaType: "album" as const,

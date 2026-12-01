@@ -23,10 +23,14 @@ import asyncpg
 from app.db import connection
 from app.services.mesh import protocol
 from app.services.mesh.identity import Identity
-from tests.conftest import testDatabaseUrl
+from tests.conftest import REDIS_INDEX, testDatabaseUrl
 
-# Loopback ports the node tests may listen on.
-PORT_RANGE = range(47100, 47200)
+# Loopback ports the node tests may listen on. They sit below the ephemeral range, so no outgoing
+# connection of this container can hold one when a node starts listening on it. Each session takes
+# the block of its claimed Dragonfly index, which no parallel session shares.
+PORT_BLOCK_SIZE = 100
+PORT_RANGE = range(30000 + REDIS_INDEX * PORT_BLOCK_SIZE, 30000 + (REDIS_INDEX + 1) * PORT_BLOCK_SIZE)
+EPHEMERAL_RANGE_PATH = "/proc/sys/net/ipv4/ip_local_port_range"
 # The logger every mesh node module writes to.
 MESH_LOGGER = "kinora.mesh"
 
@@ -90,11 +94,22 @@ async def setupCodecs(conn: asyncpg.Connection) -> None:
     await connection._setupConnection(conn)
 
 
+def inEphemeralRange(port: int) -> bool:
+    """True when outgoing connections of this container may take the port as their local port."""
+    try:
+        with open(EPHEMERAL_RANGE_PATH) as source:
+            low, high = (int(value) for value in source.read().split())
+    except OSError, ValueError:
+        return False
+    return low <= port <= high
+
+
 class InProcessNode:
     """One mesh node running as tasks in this process against its own database."""
 
     def __init__(self, label: str, database: str, port: int, identity: Identity, **options: Any):
         assert port in PORT_RANGE, f"node port {port} is outside the test range"
+        assert not inEphemeralRange(port), f"node port {port} is inside this container's ephemeral port range"
         self.label = label
         self.databaseName = database
         self.port = port
@@ -109,7 +124,7 @@ class InProcessNode:
 
     async def open(self) -> None:
         dsn = testDatabaseUrl(self.databaseName)
-        pool = await asyncpg.create_pool(dsn, min_size=1, max_size=8, setup=setupCodecs)
+        pool = await asyncpg.create_pool(dsn, min_size=1, max_size=8, init=setupCodecs)
         self.database = NodeDatabase(self.databaseName, pool, dsn)
         self.conn = await asyncpg.connect(dsn)
         await setupCodecs(self.conn)
@@ -177,6 +192,10 @@ class InProcessNode:
             await self.conn.close()
         if self.database is not None:
             await self.database.pool.close()
+
+    async def servesMesh(self, meshId: int) -> bool:
+        """True once the running node answers hellos for the mesh, which it picks up on a lifecycle pass."""
+        return self.node is not None and any(served[0] == meshId for served in self.node.servedMeshes)
 
     def logText(self, start: int = 0) -> str:
         return self.log.text(start) if self.log else ""

@@ -344,8 +344,12 @@ class FolderSelector:
             "isActive": "is_active",
         }
 
+        # Thresholds passed as None are written as NULL, which turns that limit off.
+        # Every other field passed as None keeps its stored value.
+        clearableFields = {"fillThresholdPercent", "fillThresholdGb"}
+
         for pyField, dbField in fieldMap.items():
-            if pyField in kwargs and kwargs[pyField] is not None:
+            if pyField in kwargs and (kwargs[pyField] is not None or pyField in clearableFields):
                 updates.append(f"{dbField} = ${paramIdx}")
                 values.append(kwargs[pyField])
                 paramIdx += 1

@@ -7,9 +7,14 @@ from app.db import get_db
 from app.api.v1.endpoints.auth import get_current_user, require_permission
 from app.schemas.user import UserWithPermissions
 from app.core.security import encrypt_value
+from app.core.forward_auth import FORWARD_AUTH_SETTINGS, validateForwardAuthSetting
 from app.services.app_settings import INTERNAL_CATEGORY, settingLabel
 
 router = APIRouter()
+
+# Settings with a known shape that may not have a row yet. Reading one returns its default and
+# saving one creates the row.
+KNOWN_SETTINGS: Dict[str, Dict[str, Any]] = {**FORWARD_AUTH_SETTINGS}
 
 
 class SettingUpdate(BaseModel):
@@ -260,6 +265,18 @@ async def get_setting(
         key,
     )
 
+    if not row and key in KNOWN_SETTINGS:
+        known = KNOWN_SETTINGS[key]
+        return SettingResponse(
+            key=key,
+            label=settingLabel(key),
+            value=known["value"],
+            category=known["category"],
+            description=known["description"],
+            is_sensitive=False,
+            value_type=known["value_type"],
+        )
+
     if not row:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -291,6 +308,28 @@ async def update_setting(
     Update a setting value in app_settings table
     Only administrators can update settings
     """
+
+    if key in FORWARD_AUTH_SETTINGS:
+        try:
+            validateForwardAuthSetting(key, setting_update.value)
+        except ValueError as e:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+    if key in KNOWN_SETTINGS:
+        known = KNOWN_SETTINGS[key]
+        await conn.execute(
+            """
+            INSERT INTO app_settings (key, value, value_type, is_encrypted, category, description)
+            VALUES ($1, $2, $3, FALSE, $4, $5)
+            ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
+            """,
+            key,
+            setting_update.value,
+            known["value_type"],
+            known["category"],
+            known["description"],
+        )
+        return {"message": f"Setting '{key}' updated successfully"}
 
     # Check if setting exists
     existing = await conn.fetchrow(

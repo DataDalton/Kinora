@@ -116,7 +116,8 @@ export default function AlbumDetailPage() {
 	const { data: tracks, isLoading: tracksLoading } = useQuery({
 		queryKey: ["tracks", albumId],
 		queryFn: async () => {
-			const response = await api.get(`/music/tracks?album_id=${albumId}`);
+			// The album tracks route returns every track of the album in one response.
+			const response = await api.get(`/music/albums/${albumId}/tracks`);
 			return response.data as Track[];
 		},
 	});
@@ -197,6 +198,17 @@ export default function AlbumDetailPage() {
 		},
 		onSuccess: () => {
 			queryClient.invalidateQueries({ queryKey: ["albums"] });
+			queryClient.invalidateQueries({ queryKey: ["tracks"] });
+			queryClient.invalidateQueries({ queryKey: ["artists"] });
+			if (album?.artist_id) {
+				const artistKey = String(album.artist_id);
+				queryClient.invalidateQueries({
+					queryKey: ["artist", artistKey],
+				});
+				queryClient.invalidateQueries({
+					queryKey: ["discography", artistKey],
+				});
+			}
 			if (album?.artist_id) {
 				router.push(`/music/artist/${album.artist_id}`);
 			} else {

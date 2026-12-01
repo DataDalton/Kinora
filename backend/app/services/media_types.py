@@ -169,6 +169,9 @@ DOWNLOAD_TYPES: Tuple[MediaType, ...] = tuple(t for t in MEDIA_TYPES if t.downlo
 DOWNLOAD_KEYS: Tuple[str, ...] = tuple(t.key for t in DOWNLOAD_TYPES)
 FOLDER_TYPES: Tuple[MediaType, ...] = tuple(t for t in MEDIA_TYPES if t.hasFolder)
 FOLDER_TYPE_KEYS: Tuple[str, ...] = tuple(t.key for t in FOLDER_TYPES)
+# Types whose rows record a library file or folder path, which file info, rescans, deletes and
+# monitoring act on. A track keeps its own file inside its album folder.
+FILE_TYPE_KEYS: Tuple[str, ...] = FOLDER_TYPE_KEYS + (TRACK.key,)
 
 
 def get(name: Optional[str]) -> Optional[MediaType]:

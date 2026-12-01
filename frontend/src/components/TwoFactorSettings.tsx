@@ -22,6 +22,8 @@ import {
 } from "@/lib/twoFactorCode";
 import { cn } from "@/lib/utils";
 import { useModalDismiss } from "@/hooks/useModalDismiss";
+import { attestationToJson, toCreationOptions } from "@/lib/webauthn";
+import { apiErrorMessage } from "@/lib/apiError";
 
 interface TOTPStatus {
 	enabled: boolean;
@@ -49,16 +51,6 @@ interface TOTPSetupData {
 	secret: string;
 	qr_code_url: string;
 	backup_codes: string[];
-}
-
-function base64urlToUint8Array(base64url: string): Uint8Array {
-	const base64 = base64url.replace(/-/g, "+").replace(/_/g, "/");
-	const paddedBase64 = base64.padEnd(
-		base64.length + ((4 - (base64.length % 4)) % 4),
-		"=",
-	);
-	const binary = atob(paddedBase64);
-	return Uint8Array.from(binary, (c) => c.charCodeAt(0));
 }
 
 export default function TwoFactorSettings() {
@@ -108,7 +100,7 @@ export default function TwoFactorSettings() {
 			setError(null);
 		},
 		onError: (err: any) => {
-			setError(err.response?.data?.detail || "Failed to setup TOTP");
+			setError(apiErrorMessage(err, "Failed to setup TOTP"));
 		},
 	});
 
@@ -126,7 +118,7 @@ export default function TwoFactorSettings() {
 			setTimeout(() => setSuccess(null), 3000);
 		},
 		onError: (err: any) => {
-			setError(err.response?.data?.detail || "Invalid TOTP code");
+			setError(apiErrorMessage(err, "Invalid TOTP code"));
 		},
 	});
 
@@ -144,7 +136,7 @@ export default function TwoFactorSettings() {
 			setTimeout(() => setSuccess(null), 3000);
 		},
 		onError: (err: any) => {
-			setError(err.response?.data?.detail || "Invalid TOTP code");
+			setError(apiErrorMessage(err, "Invalid TOTP code"));
 		},
 	});
 
@@ -156,50 +148,18 @@ export default function TwoFactorSettings() {
 			);
 			const options = startResponse.data.options;
 
+			// Registered keys come back as base64url ids and are decoded so the browser
+			// recognizes them and refuses to register the same key twice.
 			const credential = (await navigator.credentials.create({
-				publicKey: {
-					...options,
-					challenge: base64urlToUint8Array(options.challenge),
-					user: {
-						...options.user,
-						id: base64urlToUint8Array(options.user.id),
-					},
-				},
+				publicKey: toCreationOptions(options),
 			})) as PublicKeyCredential | null;
 
 			if (!credential) {
 				throw new Error("Failed to create credential");
 			}
 
-			const attestationResponse =
-				credential.response as AuthenticatorAttestationResponse;
-
 			const response = await api.post("/2fa/webauthn/register/verify", {
-				credential: {
-					id: credential.id,
-					rawId: btoa(
-						String.fromCharCode(
-							...new Uint8Array(credential.rawId),
-						),
-					),
-					response: {
-						clientDataJSON: btoa(
-							String.fromCharCode(
-								...new Uint8Array(
-									attestationResponse.clientDataJSON,
-								),
-							),
-						),
-						attestationObject: btoa(
-							String.fromCharCode(
-								...new Uint8Array(
-									attestationResponse.attestationObject,
-								),
-							),
-						),
-					},
-					type: credential.type,
-				},
+				credential: attestationToJson(credential),
 				name,
 			});
 
@@ -217,9 +177,10 @@ export default function TwoFactorSettings() {
 		onError: (err: any) => {
 			console.error("WebAuthn error:", err);
 			setError(
-				err.response?.data?.detail ||
-					err.message ||
-					"Failed to register security key",
+				apiErrorMessage(
+					err,
+					err.message || "Failed to register security key",
+				),
 			);
 		},
 	});
@@ -237,9 +198,7 @@ export default function TwoFactorSettings() {
 			setTimeout(() => setSuccess(null), 3000);
 		},
 		onError: (err: any) => {
-			setError(
-				err.response?.data?.detail || "Failed to remove security key",
-			);
+			setError(apiErrorMessage(err, "Failed to remove security key"));
 		},
 	});
 

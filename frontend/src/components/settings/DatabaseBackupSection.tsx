@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
+import { apiErrorMessage } from "@/lib/apiError";
 import PageHeader from "@/components/PageHeader";
 import FilePicker from "@/components/FilePicker";
 import { usePermissions } from "@/contexts/PermissionContext";
@@ -304,10 +305,7 @@ export default function DatabaseBackupSection() {
 			setImportFile(null);
 			setImportConfirm(false);
 		} catch (error: unknown) {
-			const detail =
-				(error as { response?: { data?: { detail?: string } } })
-					?.response?.data?.detail || "Import failed.";
-			setImportMessage(detail);
+			setImportMessage(apiErrorMessage(error, "Import failed."));
 		} finally {
 			setImportBusy(false);
 		}

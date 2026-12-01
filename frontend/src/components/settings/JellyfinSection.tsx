@@ -17,6 +17,7 @@ import PageHeader from "@/components/PageHeader";
 import { useToast } from "@/components/toast/ToastProvider";
 import { usePermissions } from "@/contexts/PermissionContext";
 import JellyfinLoginCard, { JellyfinSetupStatus } from "./JellyfinLoginCard";
+import { apiErrorMessage } from "@/lib/apiError";
 
 interface JellyfinPathMapping {
 	kinora_path: string;
@@ -123,7 +124,7 @@ export function JellyfinSection() {
 		},
 		onError: (error: any) => {
 			toast.error("Couldn't save Jellyfin settings", {
-				description: error.response?.data?.detail,
+				description: apiErrorMessage(error, ""),
 			});
 		},
 	});
@@ -148,7 +149,7 @@ export function JellyfinSection() {
 		},
 		onError: (error: any) => {
 			toast.error("Couldn't remove the API key", {
-				description: error.response?.data?.detail,
+				description: apiErrorMessage(error, ""),
 			});
 		},
 	});
@@ -161,7 +162,7 @@ export function JellyfinSection() {
 		onSuccess: (saved) => queryClient.setQueryData(QUERY_KEY, saved),
 		onError: (error: any) => {
 			toast.error("Couldn't restart Jellyfin linking", {
-				description: error.response?.data?.detail,
+				description: apiErrorMessage(error, ""),
 			});
 		},
 	});
@@ -178,9 +179,10 @@ export function JellyfinSection() {
 		onError: (error: any) =>
 			setTestResult({
 				success: false,
-				message:
-					error.response?.data?.detail ||
+				message: apiErrorMessage(
+					error,
 					"The connection test did not complete",
+				),
 			}),
 	});
 

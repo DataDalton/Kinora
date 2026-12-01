@@ -25,7 +25,7 @@ class RootFolderCreate(RootFolderBase):
 
 
 class RootFolderUpdate(BaseModel):
-    """Schema for updating a root folder"""
+    """Schema for updating a root folder. A threshold sent as null clears it, a field left out stays as it is."""
 
     name: Optional[str] = Field(None, max_length=100)
     root_path: Optional[str] = Field(None, max_length=500)
@@ -40,6 +40,7 @@ class RootFolderResponse(RootFolderBase):
     """Schema for root folder response"""
 
     id: int
+    is_default: bool = False
     total_space_bytes: Optional[int] = None
     free_space_bytes: Optional[int] = None
     last_health_check: Optional[datetime] = None
@@ -81,8 +82,9 @@ class FolderSelectionSettingsResponse(FolderSelectionSettingsBase):
     """Schema for folder selection settings response"""
 
     id: int
-    created_at: datetime
-    updated_at: datetime
+    # Both are None when the media type has no saved row and the default mode applies.
+    created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
 
     model_config = ConfigDict(from_attributes=True)
 

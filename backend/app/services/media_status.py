@@ -3,7 +3,8 @@ Keeps a library item's status in step with its downloads.
 
 An item is set to 'downloading' when a release is sent to the download client. When that
 download goes away without importing, the item has to leave 'downloading' or the library
-keeps showing it as in progress.
+keeps showing it as in progress. Episode imports record their files on the episode rows,
+and the series row only takes the status that follows.
 """
 
 import asyncpg
@@ -26,6 +27,25 @@ def sqlList(values) -> str:
 
 ACTIVE_DOWNLOAD_SQL = sqlList(ACTIVE_DOWNLOAD_STATUSES)
 IN_CLIENT_SQL = sqlList(IN_CLIENT_STATUSES)
+
+# The ON CONFLICT assignments that restart tracking when a release whose hash already has a
+# finished, failed or removed history row is downloaded again, so the new download is tracked
+# and imported. A row whose download is still active keeps its state.
+DOWNLOAD_RESTART_SQL = f"""
+    status = CASE WHEN download_history.status IN {ACTIVE_DOWNLOAD_SQL}
+        THEN download_history.status ELSE EXCLUDED.status END,
+    progress = CASE WHEN download_history.status IN {ACTIVE_DOWNLOAD_SQL}
+        THEN download_history.progress ELSE 0 END,
+    error_message = CASE WHEN download_history.status IN {ACTIVE_DOWNLOAD_SQL}
+        THEN download_history.error_message END,
+    completed_at = CASE WHEN download_history.status IN {ACTIVE_DOWNLOAD_SQL}
+        THEN download_history.completed_at END,
+    import_retry_started_at = CASE WHEN download_history.status IN {ACTIVE_DOWNLOAD_SQL}
+        THEN download_history.import_retry_started_at END,
+    validation_step = CASE WHEN download_history.status IN {ACTIVE_DOWNLOAD_SQL}
+        THEN download_history.validation_step END,
+    validation_report = CASE WHEN download_history.status IN {ACTIVE_DOWNLOAD_SQL}
+        THEN download_history.validation_report END"""
 
 
 async def itemHasFile(conn: asyncpg.Connection, mediaType: str, mediaId: int) -> bool:
@@ -74,3 +94,58 @@ async def releaseDownloadingStatus(conn: asyncpg.Connection, mediaType: str, med
         mediaId,
         "completed" if hasFile else "wanted",
     )
+
+
+# Status a show or anime takes after an episode import, for an UPDATE whose $2 is the series
+# id and $3 the active download statuses. Any download still active for the series keeps it
+# downloading.
+SERIES_STATUS_AFTER_IMPORT = (
+    "CASE WHEN EXISTS (SELECT 1 FROM download_history WHERE media_type = '{mediaType}' "
+    "AND media_id = $2 AND status = ANY($3::text[])) THEN 'downloading' ELSE 'completed' END"
+)
+
+
+async def findEpisodeRowId(conn: asyncpg.Connection, episodeTable, seriesId: int, season, episode):
+    """
+    The id of the episode row for a season and episode number, or None. An anime file
+    numbered only by episode, with season assumed to be 1, falls back to the single episode
+    row with that number when no row matches exactly.
+    """
+    table, parentColumn = episodeTable
+    rowId = await conn.fetchval(
+        f"SELECT id FROM {table} WHERE {parentColumn} = $1 AND season_number = $2 AND episode_number = $3",
+        seriesId,
+        season,
+        episode,
+    )
+    if rowId is None and table == "anime_episodes":
+        matches = await conn.fetch(
+            f"SELECT id FROM {table} WHERE {parentColumn} = $1 AND episode_number = $2", seriesId, episode
+        )
+        if len(matches) == 1:
+            rowId = matches[0]["id"]
+    return rowId
+
+
+async def recordEpisodeFiles(conn: asyncpg.Connection, episodeTable, seriesId: int, episodeImports) -> list:
+    """
+    Mark each imported episode as having its file. episodeImports holds (season, episode,
+    path, size, quality) per file. Returns the (season, episode) pairs that matched no row.
+    """
+    table, _parentColumn = episodeTable
+    unmatched = []
+    for season, episode, path, size, quality in episodeImports:
+        rowId = await findEpisodeRowId(conn, episodeTable, seriesId, season, episode)
+        if rowId is None:
+            print(f"No {table} row for season {season} episode {episode}, file imported at {path}")
+            unmatched.append((season, episode))
+            continue
+        await conn.execute(
+            f"UPDATE {table} SET has_file = TRUE, file_path = $2, file_size = $3, quality_detected = $4, "
+            "updated_at = NOW() WHERE id = $1",
+            rowId,
+            path,
+            size,
+            quality,
+        )
+    return unmatched

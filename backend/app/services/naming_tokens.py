@@ -11,8 +11,9 @@ media info and the release filename, then cleans up empty groups and separators.
 The presets themselves are never modified.
 """
 
+import asyncio
 import re
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Callable, Dict, Iterable, List, Optional
 
 from app.services import music_quality, release_vocab
 from app.services.metadata_extractor import metadata_extractor
@@ -367,6 +368,14 @@ def build_show_context(
         }
     )
     return ctx
+
+
+async def buildContext(builder: Callable[..., Dict[str, str]], *args: Any) -> Dict[str, str]:
+    """
+    Run build_movie_context, build_show_context or build_anime_context in a worker thread.
+    Each one reads the file with ffprobe, which would otherwise block the event loop.
+    """
+    return await asyncio.to_thread(builder, *args)
 
 
 async def episodeAirDate(conn, showId: int, seasonNumber: Any, episodeNumber: Any) -> str:

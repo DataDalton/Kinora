@@ -468,7 +468,14 @@ async def test_publishing_own_searches(txConn, me, monkeypatch):
 
 async def test_proactive_indexing_skips_titles_trusted_nodes_covered(txConn, me):
     honest = makeIdentity("H3")
-    now = datetime.datetime(2026, 11, 27, 12, 0, 0)
+    # The run happens in the last hour of the current month, because the feature status counts
+    # cache hits for the month of the real clock.
+    today = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+    nextMonth = (today.replace(day=1) + datetime.timedelta(days=32)).replace(
+        day=1, hour=0, minute=0, second=0, microsecond=0
+    )
+    runAt = nextMonth - datetime.timedelta(hours=1)
+    now = runAt - datetime.timedelta(days=3, hours=11)
     month = proactive.monthKey(now)
     await txConn.execute(
         "UPDATE proactive_settings SET enabled = TRUE, movie_count = 3, list_month = $1, list_built_at = NOW() WHERE id = 1",
@@ -515,7 +522,7 @@ async def test_proactive_indexing_skips_titles_trusted_nodes_covered(txConn, me)
 
     summary = await proactive.runOnce(
         txConn,
-        now=datetime.datetime(2026, 11, 30, 23, 0, 0),
+        now=runAt,
         searcher=searcher,
         maxSearches=5,
         spacingSeconds=0,

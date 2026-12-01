@@ -39,8 +39,9 @@ Facts expire with their bundle, a member that leaves, is removed or asks to be f
 takes its facts along, and a row with no facts left is deleted.
 
 Seeder refresh results never change what a row's sources listed. They go into the
-tracker_ columns of any row holding that hash, a newer result replacing an older one, and
-searches use them while the use switch is on.
+tracker_ columns, a newer result replacing an older one, and searches use them while the use
+switch is on. Another member's results reach only rows made from that mesh's facts. This
+instance's own results reach any row holding the hash.
 """
 
 import calendar
@@ -429,15 +430,31 @@ async def applyBundle(conn: asyncpg.Connection, meshId: int, record: Record) -> 
     return len(entries)
 
 
-async def applySeeders(conn: asyncpg.Connection, record: Record) -> int:
-    """Put a release.seeders bundle's counts on every release row holding those hashes, where newer. Returns rows changed."""
+async def applySeeders(conn: asyncpg.Connection, meshId: int, record: Record) -> int:
+    """
+    Put a release.seeders bundle's counts on the release rows holding those hashes, where newer.
+    Another member's counts reach only rows made from release facts of this mesh, never a row
+    this instance indexed itself. This instance's own counts reach any row holding a hash some
+    member of this mesh reported in a release fact. A count dated after its arrival is dated at
+    its arrival, so a future date cannot keep it ahead of later counts. Returns rows changed.
+    """
     entries = record.body["entries"]
+    if record.author == await _selfKey(conn):
+        rowScope = "EXISTS (SELECT 1 FROM mesh_release_facts f WHERE f.mesh_id = $1 AND f.info_hash = e.h)"
+    else:
+        rowScope = "r.mesh_origin_key IS NOT NULL AND r.mesh_origin_mesh = $1"
     result = await conn.execute(
-        """
+        f"""
         UPDATE releases r SET tracker_seeders = e.se, tracker_leechers = e.le, tracker_seen_at = e.at
-        FROM unnest($1::text[], $2::int[], $3::int[], $4::timestamp[]) AS e(h, se, le, at)
-        WHERE r.info_hash = e.h AND (r.tracker_seen_at IS NULL OR r.tracker_seen_at < e.at)
+        FROM (
+            SELECT h, se, le, LEAST(at, (NOW() AT TIME ZONE 'UTC')::timestamp) AS at
+            FROM unnest($2::text[], $3::int[], $4::int[], $5::timestamp[]) AS u(h, se, le, at)
+        ) AS e
+        WHERE r.info_hash = e.h
+          AND {rowScope}
+          AND (r.tracker_seen_at IS NULL OR r.tracker_seen_at < e.at)
         """,
+        meshId,
         [e["hash"] for e in entries],
         [e["seeders"] for e in entries],
         [e["leechers"] for e in entries],

@@ -3,6 +3,8 @@
 import { useState, useEffect, useRef } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
+import { apiErrorMessage } from "@/lib/apiError";
+import { invalidateMediaItem } from "@/lib/mediaQueries";
 import {
 	X,
 	Search,
@@ -460,13 +462,14 @@ export default function InteractiveSearchModal({
 	}
 
 	// The modal stays mounted while closed, so opening it clears the previous
-	// session. The key mirrors the inputs the effect used to watch.
-	const openKey = `${isOpen}|${mediaTitle}|${mediaId}`;
+	// session and starts from the query the parent passed, which can carry an artist
+	// or a year the title alone lacks.
+	const openKey = `${isOpen}|${mediaTitle}|${mediaId}|${initialSearchQuery ?? ""}`;
 	const [prevOpenKey, setPrevOpenKey] = useState(openKey);
 	if (openKey !== prevOpenKey) {
 		setPrevOpenKey(openKey);
 		if (isOpen) {
-			setSearchQuery(mediaTitle);
+			setSearchQuery(initialSearchQuery || mediaTitle);
 			setDownloadMonitoringMode(null);
 			setEffectiveMediaId(mediaId);
 			setManualRelease(null);
@@ -494,19 +497,33 @@ export default function InteractiveSearchModal({
 
 	const backdropProps = useModalDismiss({ onClose, isOpen });
 
+	// The typed search and its filters, the leading part of the interactive search key.
+	const searchTermsKey = [
+		"interactive-search",
+		mediaType,
+		searchQuery,
+		selectedIndexers,
+		selectedQuality,
+	];
+
 	const {
 		data: searchResults,
 		isLoading,
 		refetch,
 		isFetching,
 	} = useQuery({
-		queryKey: [
-			"interactive-search",
-			mediaType,
-			searchQuery,
-			selectedIndexers,
-			selectedQuality,
-		],
+		// Every value the request sends is part of the key, since the backend scores
+		// results against the item, episode and profile.
+		queryKey: [...searchTermsKey, effectiveMediaId, episodeId, profileId],
+		// A deferred add fills in effectiveMediaId on the first download. The results on
+		// screen stay listed while only the item, episode or profile part of the key moved.
+		placeholderData: (previous, previousQuery) =>
+			previousQuery &&
+			JSON.stringify(
+				previousQuery.queryKey.slice(0, searchTermsKey.length),
+			) === JSON.stringify(searchTermsKey)
+				? previous
+				: undefined,
 		queryFn: async () => {
 			const response = await api.post("/search/interactive", {
 				query: searchQuery,
@@ -569,7 +586,7 @@ export default function InteractiveSearchModal({
 				// Only sent after the user ticked the confirmation in the download dialog.
 				confirmed_mesh_warning: !!result.mesh_malware,
 			});
-			return response.data;
+			return { ...response.data, targetId };
 		},
 		onSuccess: (data) => {
 			if (data?.monitoring_mode === "satisfied") {
@@ -604,6 +621,8 @@ export default function InteractiveSearchModal({
 				toast.success("Download started", { media: toastMedia });
 			}
 			queryClient.invalidateQueries({ queryKey: ["history"] });
+			// The item's status badge reads from its detail and library list queries.
+			invalidateMediaItem(queryClient, mediaType, data.targetId);
 		},
 		onError: (error: any, variables) => {
 			// A pasted magnet has no search flags, so a mesh malware refusal opens the
@@ -627,7 +646,7 @@ export default function InteractiveSearchModal({
 			// throw a plain Error whose message explains why the item could not be added.
 			toast.error("Couldn't start download", {
 				media: toastMedia,
-				description: error.response?.data?.detail || error.message,
+				description: apiErrorMessage(error, error.message),
 				actions: [
 					{
 						label: "Retry",
@@ -663,9 +682,9 @@ export default function InteractiveSearchModal({
 		},
 		onSuccess: (nextMode) => {
 			setDownloadMonitoringMode(nextMode);
-			queryClient.invalidateQueries({
-				queryKey: [mediaType, effectiveMediaId],
-			});
+			if (effectiveMediaId != null) {
+				invalidateMediaItem(queryClient, mediaType, effectiveMediaId);
+			}
 			if (nextMode === "monitoring") {
 				toast.success("Keeping monitored for upgrades", {
 					media: toastMedia,
@@ -680,7 +699,7 @@ export default function InteractiveSearchModal({
 		onError: (error: any, nextMode) => {
 			toast.error("Couldn't update monitoring", {
 				media: toastMedia,
-				description: error.response?.data?.detail,
+				description: apiErrorMessage(error, error.message),
 				actions: [
 					{
 						label: "Retry",

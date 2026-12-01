@@ -62,6 +62,10 @@ from app.services.mesh.identity import Identity
 from app.services.mesh.records import Record, RecordError
 from app.core.clock import utcNow, utcNowNaive
 
+# The mesh node writes a heartbeat this often, so a heartbeat older than a few of these
+# means it is not running.
+NODE_STALE_SECONDS = 90
+
 INVITE_PREFIX = "kinora-mesh:"
 INVITE_VERSION = 1
 # Members an invite may list as first connection points. Invites list only the inviting
@@ -611,7 +615,7 @@ async def _apply(
     elif record.kind == "release.bundle":
         await facts.applyBundle(conn, meshId, record)
     elif record.kind == "release.seeders":
-        await facts.applySeeders(conn, record)
+        await facts.applySeeders(conn, meshId, record)
     elif record.kind in reports.FEATURES:
         await reports.applyReport(conn, meshId, record)
     elif record.kind == "search.cache":
@@ -727,6 +731,19 @@ async def runWanted(conn: asyncpg.Connection) -> bool:
     return bool(await conn.fetchval(f"SELECT {RUN_WANTED_SQL} FROM mesh_settings s WHERE s.id = 1"))
 
 
+async def runningNodeAddress(conn: asyncpg.Connection) -> Optional[Dict[str, Any]]:
+    """
+    The address the mesh node listens on, from its last heartbeat, or None when the node is not
+    running or not listening.
+    """
+    node = await conn.fetchrow("SELECT node_host, node_port, node_seen_at FROM mesh_settings WHERE id = 1")
+    if not node or not node["node_host"] or not node["node_port"] or not node["node_seen_at"]:
+        return None
+    if (utcNowNaive() - node["node_seen_at"]).total_seconds() >= NODE_STALE_SECONDS:
+        return None
+    return {"host": node["node_host"], "port": node["node_port"]}
+
+
 async def createMesh(conn: asyncpg.Connection, identity: Identity, name: str) -> int:
     name = (name or "").strip()
     if not name or len(name) > 100:
@@ -745,6 +762,11 @@ async def createMesh(conn: asyncpg.Connection, identity: Identity, name: str) ->
             "member.add",
             {"key": identity.publicKey, "name": identity.displayName or "Kinora", "admin": True},
         )
+        address = await runningNodeAddress(conn)
+        if address is not None:
+            # The node publishes addresses on its own interval, so the owner's address is written
+            # here and an invite can be created right after the mesh.
+            await writeRecord(conn, identity, meshId, "address", address)
         await logActivity(conn, meshId, "system", f"Created the mesh {name}")
         await syncRunFlag(conn)
     return meshId

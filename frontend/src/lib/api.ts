@@ -1,21 +1,38 @@
-import axios from "axios";
+import axios, { type InternalAxiosRequestConfig } from "axios";
 
 const API_URL =
 	process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api/v1";
 
+// No default Content-Type. axios sends plain objects as JSON and lets the browser set the
+// multipart boundary for FormData bodies such as backup restores and settings imports.
 export const api = axios.create({
 	baseURL: API_URL,
-	headers: {
-		"Content-Type": "application/json",
-	},
 });
 
-api.interceptors.request.use((config) => {
-	const cookieToken = document.cookie
+const ACCESS_TOKEN_MAX_AGE = 60 * 60 * 24 * 7;
+const REFRESH_TOKEN_MAX_AGE = 60 * 60 * 24 * 30;
+
+function readCookie(name: string): string | null {
+	const row = document.cookie
 		.split("; ")
-		.find((row) => row.startsWith("access_token="));
-	if (cookieToken) {
-		const token = cookieToken.split("=")[1];
+		.find((entry) => entry.startsWith(`${name}=`));
+	return row ? row.slice(name.length + 1) || null : null;
+}
+
+// Keeps a signed-in token pair in the cookies every page and the proxy read.
+export function storeTokens(accessToken: string, refreshToken: string): void {
+	document.cookie = `access_token=${accessToken}; path=/; max-age=${ACCESS_TOKEN_MAX_AGE}; SameSite=Lax`;
+	document.cookie = `refresh_token=${refreshToken}; path=/; max-age=${REFRESH_TOKEN_MAX_AGE}; SameSite=Lax`;
+}
+
+function clearTokens(): void {
+	document.cookie = "access_token=; path=/; max-age=0";
+	document.cookie = "refresh_token=; path=/; max-age=0";
+}
+
+api.interceptors.request.use((config) => {
+	const token = readCookie("access_token");
+	if (token) {
 		config.headers.Authorization = `Bearer ${token}`;
 	}
 	return config;
@@ -35,6 +52,47 @@ function serverDetail(data: unknown): string | null {
 	return null;
 }
 
+// Sign-in requests answer 401 for wrong credentials, which a token refresh cannot fix.
+const SIGN_IN_PATHS = [
+	"/auth/login",
+	"/auth/refresh",
+	"/auth/verify-2fa",
+	"/auth/forward-auth",
+	"/auth/oidc/callback",
+];
+
+function isSignInRequest(config: InternalAxiosRequestConfig): boolean {
+	const url = config.url ?? "";
+	return SIGN_IN_PATHS.some((path) => url.includes(path));
+}
+
+// One refresh is shared by every request that failed while it was running.
+let pendingRefresh: Promise<string | null> | null = null;
+
+export function refreshAccessToken(): Promise<string | null> {
+	if (pendingRefresh) return pendingRefresh;
+	const refreshToken = readCookie("refresh_token");
+	if (!refreshToken) return Promise.resolve(null);
+	pendingRefresh = axios
+		.post(`${API_URL}/auth/refresh`, { refresh_token: refreshToken })
+		.then((response) => {
+			storeTokens(
+				response.data.access_token,
+				response.data.refresh_token,
+			);
+			return response.data.access_token as string;
+		})
+		.catch(() => null)
+		.finally(() => {
+			pendingRefresh = null;
+		});
+	return pendingRefresh;
+}
+
+type RetriableConfig = InternalAxiosRequestConfig & {
+	refreshRetried?: boolean;
+};
+
 api.interceptors.response.use(
 	(response) => response,
 	async (error) => {
@@ -43,11 +101,24 @@ api.interceptors.response.use(
 		const detail = serverDetail(error.response?.data);
 		if (detail) error.message = detail;
 
-		if (error.response?.status === 401) {
-			const isLoginPage = window.location.pathname === "/login";
-			if (!isLoginPage) {
-				document.cookie = "access_token=; path=/; max-age=0";
-				document.cookie = "refresh_token=; path=/; max-age=0";
+		const config = error.config as RetriableConfig | undefined;
+		if (
+			error.response?.status === 401 &&
+			config &&
+			!isSignInRequest(config)
+		) {
+			// An expired access token is replaced once with the refresh token, and the
+			// request runs again with the new one.
+			if (!config.refreshRetried) {
+				config.refreshRetried = true;
+				const accessToken = await refreshAccessToken();
+				if (accessToken) {
+					config.headers.Authorization = `Bearer ${accessToken}`;
+					return api(config);
+				}
+			}
+			if (window.location.pathname !== "/login") {
+				clearTokens();
 				window.location.href = "/login";
 			}
 		}

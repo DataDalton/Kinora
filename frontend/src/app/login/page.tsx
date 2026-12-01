@@ -4,7 +4,13 @@ import { useState, useEffect } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { LogIn, Loader2, Film, Globe } from "lucide-react";
-import { api } from "@/lib/api";
+import { api, storeTokens } from "@/lib/api";
+import { apiErrorMessage } from "@/lib/apiError";
+import {
+	assertionToJson,
+	toRequestOptions,
+	type RequestOptionsJson,
+} from "@/lib/webauthn";
 import { cn } from "@/lib/utils";
 import HolographicGrid from "@/components/HolographicGrid";
 import {
@@ -47,7 +53,10 @@ export default function LoginPage() {
 	const [requires2FA, setRequires2FA] = useState(false);
 	const [totpEnabled, setTotpEnabled] = useState(false);
 	const [webauthnEnabled, setWebauthnEnabled] = useState(false);
-	const [challenge, setChallenge] = useState("");
+	// Token of the pending second step, sent back with the code or the security key answer.
+	const [loginToken, setLoginToken] = useState("");
+	const [webauthnOptions, setWebauthnOptions] =
+		useState<RequestOptionsJson | null>(null);
 	const [totpCode, setTotpCode] = useState("");
 	const [codeLengths, setCodeLengths] = useState<TwoFactorCodeLengths>({
 		totpCodeLength: 0,
@@ -60,8 +69,7 @@ export default function LoginPage() {
 				const response = await api.post("/auth/forward-auth");
 				const { access_token, refresh_token } = response.data;
 
-				document.cookie = `access_token=${access_token}; path=/; max-age=${60 * 60 * 24 * 7}; SameSite=Lax`;
-				document.cookie = `refresh_token=${refresh_token}; path=/; max-age=${60 * 60 * 24 * 30}; SameSite=Lax`;
+				storeTokens(access_token, refresh_token);
 
 				window.dispatchEvent(new Event("auth:login"));
 				router.push("/");
@@ -125,7 +133,8 @@ export default function LoginPage() {
 				setRequires2FA(true);
 				setTotpEnabled(data.totp_enabled);
 				setWebauthnEnabled(data.webauthn_enabled);
-				setChallenge(data.challenge);
+				setLoginToken(data.login_token);
+				setWebauthnOptions(data.webauthn_options ?? null);
 				setCodeLengths({
 					totpCodeLength: data.totp_code_length,
 					backupCodeLength: data.backup_code_length,
@@ -135,15 +144,12 @@ export default function LoginPage() {
 			}
 
 			if (data.access_token && data.refresh_token) {
-				document.cookie = `access_token=${data.access_token}; path=/; max-age=${60 * 60 * 24 * 7}; SameSite=Lax`;
-				document.cookie = `refresh_token=${data.refresh_token}; path=/; max-age=${60 * 60 * 24 * 30}; SameSite=Lax`;
+				storeTokens(data.access_token, data.refresh_token);
 				window.dispatchEvent(new Event("auth:login"));
 				router.push("/");
 			}
 		} catch (err: any) {
-			setError(
-				err.response?.data?.detail || "Login failed. Please try again.",
-			);
+			setError(apiErrorMessage(err, "Login failed. Please try again."));
 			setErrorTrigger((prev) => prev + 1);
 		} finally {
 			setLoading(false);
@@ -157,18 +163,18 @@ export default function LoginPage() {
 		try {
 			const response = await api.post("/auth/verify-2fa", {
 				username,
+				login_token: loginToken,
 				code: totpCode || undefined,
 			});
 
 			const { access_token, refresh_token } = response.data;
 
-			document.cookie = `access_token=${access_token}; path=/; max-age=${60 * 60 * 24 * 7}; SameSite=Lax`;
-			document.cookie = `refresh_token=${refresh_token}; path=/; max-age=${60 * 60 * 24 * 30}; SameSite=Lax`;
+			storeTokens(access_token, refresh_token);
 
 			window.dispatchEvent(new Event("auth:login"));
 			router.push("/");
 		} catch (err: any) {
-			setError(err.response?.data?.detail || "2FA verification failed.");
+			setError(apiErrorMessage(err, "2FA verification failed."));
 			setErrorTrigger((prev) => prev + 1);
 		} finally {
 			setLoading(false);
@@ -180,14 +186,14 @@ export default function LoginPage() {
 		setError("");
 
 		try {
+			if (!webauthnOptions) {
+				throw new Error(
+					"This sign-in has no security key challenge. Please sign in again.",
+				);
+			}
+
 			const credential = await navigator.credentials.get({
-				publicKey: {
-					challenge: Uint8Array.from(atob(challenge), (c) =>
-						c.charCodeAt(0),
-					),
-					rpId: "localhost",
-					userVerification: "preferred",
-				},
+				publicKey: toRequestOptions(webauthnOptions),
 			});
 
 			if (!credential) {
@@ -196,61 +202,24 @@ export default function LoginPage() {
 				);
 			}
 
-			const assertion = credential as PublicKeyCredential;
-			const assertionResponse =
-				assertion.response as AuthenticatorAssertionResponse;
-
 			const response = await api.post("/auth/verify-2fa", {
 				username,
-				credential: {
-					id: assertion.id,
-					rawId: btoa(
-						String.fromCharCode(...new Uint8Array(assertion.rawId)),
-					),
-					response: {
-						clientDataJSON: btoa(
-							String.fromCharCode(
-								...new Uint8Array(
-									assertionResponse.clientDataJSON,
-								),
-							),
-						),
-						authenticatorData: btoa(
-							String.fromCharCode(
-								...new Uint8Array(
-									assertionResponse.authenticatorData,
-								),
-							),
-						),
-						signature: btoa(
-							String.fromCharCode(
-								...new Uint8Array(assertionResponse.signature),
-							),
-						),
-						userHandle: assertionResponse.userHandle
-							? btoa(
-									String.fromCharCode(
-										...new Uint8Array(
-											assertionResponse.userHandle,
-										),
-									),
-								)
-							: null,
-					},
-					type: assertion.type,
-				},
+				login_token: loginToken,
+				credential: assertionToJson(credential as PublicKeyCredential),
 			});
 
 			const { access_token, refresh_token } = response.data;
 
-			document.cookie = `access_token=${access_token}; path=/; max-age=${60 * 60 * 24 * 7}; SameSite=Lax`;
-			document.cookie = `refresh_token=${refresh_token}; path=/; max-age=${60 * 60 * 24 * 30}; SameSite=Lax`;
+			storeTokens(access_token, refresh_token);
 
 			window.dispatchEvent(new Event("auth:login"));
 			router.push("/");
 		} catch (err: any) {
 			setError(
-				err.response?.data?.detail || "WebAuthn authentication failed.",
+				apiErrorMessage(
+					err,
+					err?.message || "WebAuthn authentication failed.",
+				),
 			);
 			setErrorTrigger((prev) => prev + 1);
 		} finally {
@@ -263,15 +232,10 @@ export default function LoginPage() {
 			const response = await api.get(
 				`/auth/oidc/authorize/${providerId}`,
 			);
-			const { authorization_url, state } = response.data;
-
-			window.location.assign(
-				`${authorization_url}&provider_id=${providerId}`,
-			);
+			// The state in the URL names the provider, so the callback needs nothing else.
+			window.location.assign(response.data.authorization_url);
 		} catch (err: any) {
-			setError(
-				err.response?.data?.detail || "Failed to initiate OIDC login",
-			);
+			setError(apiErrorMessage(err, "Failed to initiate OIDC login"));
 			setErrorTrigger((prev) => prev + 1);
 		}
 	};

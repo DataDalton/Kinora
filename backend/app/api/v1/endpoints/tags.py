@@ -5,11 +5,16 @@ import asyncpg
 from app.db import get_db
 from app.db.repositories import TagRepository, MediaTagRepository
 from app.schemas.tags import Tag, TagCreate, TagUpdate, MediaTagCreate, MediaTagResponse, BulkTagUpdate
-from app.api.v1.endpoints.auth import get_current_user
+from app.api.v1.endpoints.auth import get_current_user, require_any_permission, require_media_permission
 from app.api.v1.endpoints.bulk import validateMediaType
+from app.core.permissions import MEDIA_LIBRARY_PREFIXES
 from app.schemas.user import User
 
 router = APIRouter()
+
+# Tags are shared by every library, so creating, renaming and deleting one needs the manage
+# permission of at least one library.
+requireAnyLibraryManage = require_any_permission(*(f"{prefix}.manage" for prefix in MEDIA_LIBRARY_PREFIXES))
 
 
 @router.get("/", response_model=List[Tag])
@@ -45,7 +50,7 @@ async def get_tag(
 @router.post("/", response_model=Tag, status_code=status.HTTP_201_CREATED)
 async def create_tag(
     tag_data: TagCreate,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requireAnyLibraryManage),
     conn: asyncpg.Connection = Depends(get_db),
 ):
     """Create a new tag."""
@@ -67,7 +72,7 @@ async def create_tag(
 async def update_tag(
     tag_id: int,
     tag_data: TagUpdate,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requireAnyLibraryManage),
     conn: asyncpg.Connection = Depends(get_db),
 ):
     """Update a tag."""
@@ -100,7 +105,7 @@ async def update_tag(
 @router.delete("/{tag_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_tag(
     tag_id: int,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(requireAnyLibraryManage),
     conn: asyncpg.Connection = Depends(get_db),
 ):
     """Delete a tag (also removes from all media items via cascade)."""
@@ -121,7 +126,7 @@ async def delete_tag(
 async def get_media_tags(
     media_type: str,
     media_id: int,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_media_permission("view")),
     conn: asyncpg.Connection = Depends(get_db),
 ):
     """Get all tags for a specific media item."""
@@ -137,7 +142,7 @@ async def set_media_tags(
     media_type: str,
     media_id: int,
     tag_data: MediaTagCreate,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_media_permission("manage")),
     conn: asyncpg.Connection = Depends(get_db),
 ):
     """Set tags for a media item (replaces existing tags)."""
@@ -166,7 +171,7 @@ async def add_tag_to_media(
     media_type: str,
     media_id: int,
     tag_id: int,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_media_permission("manage")),
     conn: asyncpg.Connection = Depends(get_db),
 ):
     """Add a single tag to a media item."""
@@ -191,7 +196,7 @@ async def remove_tag_from_media(
     media_type: str,
     media_id: int,
     tag_id: int,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_media_permission("manage")),
     conn: asyncpg.Connection = Depends(get_db),
 ):
     """Remove a single tag from a media item."""
@@ -207,7 +212,7 @@ async def remove_tag_from_media(
 async def clear_media_tags(
     media_type: str,
     media_id: int,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_media_permission("manage")),
     conn: asyncpg.Connection = Depends(get_db),
 ):
     """Remove all tags from a media item."""
@@ -222,7 +227,7 @@ async def clear_media_tags(
 async def bulk_update_tags(
     media_type: str,
     bulk_data: BulkTagUpdate,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_media_permission("manage")),
     conn: asyncpg.Connection = Depends(get_db),
 ):
     """Bulk add/remove tags from multiple media items using batch operations."""
@@ -271,7 +276,7 @@ async def bulk_update_tags(
 async def get_media_by_tag(
     media_type: str,
     tag_id: int,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_media_permission("view")),
     conn: asyncpg.Connection = Depends(get_db),
 ):
     """Get all media IDs that have a specific tag."""

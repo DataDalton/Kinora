@@ -11,7 +11,7 @@ import os
 import re
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from app.services.file_types import (
     AUDIO_EXTENSIONS,
@@ -143,16 +143,35 @@ def hasDisguisedExecutable(name: str) -> bool:
     return len(parts) >= 3 and parts[-2] in DISGUISED_EXECUTABLES
 
 
-async def getTorrentFiles(client, torrent) -> List[TorrentFile]:
+class TorrentFilesNotReady(Exception):
+    """Files the client lists for a torrent are not on disk yet, so the import is retried later."""
+
+    def __init__(self, missing: List[str]):
+        self.missing = list(missing)
+        super().__init__(describeMissing(self.missing) + " not on disk yet")
+
+
+def describeMissing(missing: List[str]) -> str:
+    """The first missing file and how many more follow it."""
+    if not missing:
+        return ""
+    more = f" and {len(missing) - 1} more" if len(missing) > 1 else ""
+    return f"{missing[0]}{more}"
+
+
+async def getTorrentFiles(client, torrent) -> Tuple[List[TorrentFile], List[str]]:
     """
-    The torrent's own files that exist on disk. Paths come from the download client's
-    file list joined to the torrent's save path. Files deselected in the client are left
-    out. An empty list means the client returned nothing, and the import fails rather
-    than falling back to scanning the shared save folder.
+    The torrent's own files that are on disk, and the relative paths of the selected files
+    that are not, such as while the client is still moving them or after one was deleted.
+    Paths come from the download client's file list joined to the torrent's save path.
+    Files deselected in the client are left out. An empty file list means the client
+    returned nothing, and the import fails rather than falling back to scanning the shared
+    save folder.
     """
     savePath = torrent.save_path or ""
     entries: List[Dict[str, Any]] = await client.get_torrent_files(torrent.hash)
     files = []
+    missing = []
     for entry in entries or []:
         relativePath = (entry.get("name") or "").replace("\\", "/")
         if not relativePath or entry.get("priority", 1) == 0:
@@ -163,7 +182,9 @@ async def getTorrentFiles(client, torrent) -> List[TorrentFile]:
             continue
         if os.path.isfile(absolutePath):
             files.append(TorrentFile(relativePath, absolutePath, int(entry.get("size") or 0)))
-    return files
+        else:
+            missing.append(relativePath)
+    return files, missing
 
 
 def sortContents(files: List[TorrentFile], neverImport: set) -> SortedContents:

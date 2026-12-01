@@ -13,6 +13,7 @@ import {
 } from "@/lib/api/notifications";
 import { SEVERITY_DOT_CLASSES } from "@/lib/notificationSeverity";
 import { relativeTime } from "@/lib/format";
+import { usePermissions } from "@/contexts/PermissionContext";
 
 export default function NotificationBell({
 	collapsed,
@@ -20,6 +21,9 @@ export default function NotificationBell({
 	collapsed?: boolean;
 }) {
 	const queryClient = useQueryClient();
+	// Notifications are shared by every user, so only administrators delete them.
+	const { hasPermission } = usePermissions();
+	const canDelete = hasPermission("system.admin");
 	const [open, setOpen] = useState(false);
 	const ref = useRef<HTMLDivElement>(null);
 
@@ -144,13 +148,17 @@ export default function NotificationBell({
 												<Check className="w-3.5 h-3.5" />
 											</button>
 										)}
-										<button
-											onClick={() => handleDelete(n.id)}
-											className="p-1 rounded hover:bg-destructive/10 hover:text-destructive cursor-pointer"
-											title="Delete"
-										>
-											<Trash2 className="w-3.5 h-3.5" />
-										</button>
+										{canDelete && (
+											<button
+												onClick={() =>
+													handleDelete(n.id)
+												}
+												className="p-1 rounded hover:bg-destructive/10 hover:text-destructive cursor-pointer"
+												title="Delete"
+											>
+												<Trash2 className="w-3.5 h-3.5" />
+											</button>
+										)}
 									</div>
 								</div>
 							))

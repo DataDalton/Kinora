@@ -166,19 +166,25 @@ async def test_login_accepts_a_backup_code_as_typed_and_spends_it(anonymousClien
     assert body["backup_code_length"] == BACKUP_CODE_LENGTH
 
     typed = totpUser["backupCode"].lower()[:4] + "-" + totpUser["backupCode"].lower()[4:]
-    verified = await anonymousClient.post("/auth/verify-2fa", json={"username": "totp-user", "code": typed})
+    verified = await anonymousClient.post(
+        "/auth/verify-2fa", json={"username": "totp-user", "login_token": body["login_token"], "code": typed}
+    )
     assert verified.status_code == 200, verified.text
     assert await storedBackupCodes(pool, totpUser["id"]) == []
 
-    await anonymousClient.post("/auth/login", data={"username": "totp-user", "password": PASSWORD})
-    reused = await anonymousClient.post("/auth/verify-2fa", json={"username": "totp-user", "code": typed})
+    again = await anonymousClient.post("/auth/login", data={"username": "totp-user", "password": PASSWORD})
+    reused = await anonymousClient.post(
+        "/auth/verify-2fa", json={"username": "totp-user", "login_token": again.json()["login_token"], "code": typed}
+    )
     assert reused.status_code == 401
 
 
 async def test_login_accepts_the_authenticator_code(anonymousClient, totpUser):
-    await anonymousClient.post("/auth/login", data={"username": "totp-user", "password": PASSWORD})
+    login = await anonymousClient.post("/auth/login", data={"username": "totp-user", "password": PASSWORD})
     code = pyotp.TOTP(totpUser["secret"]).now()
-    verified = await anonymousClient.post("/auth/verify-2fa", json={"username": "totp-user", "code": code})
+    verified = await anonymousClient.post(
+        "/auth/verify-2fa", json={"username": "totp-user", "login_token": login.json()["login_token"], "code": code}
+    )
     assert verified.status_code == 200, verified.text
 
 

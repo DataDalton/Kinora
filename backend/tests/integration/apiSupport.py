@@ -60,7 +60,9 @@ class FakeDownloadClient:
     async def test_connection(self) -> bool:
         return True
 
-    async def add_torrent(self, torrent, save_path=None, category=None, tags=None, paused=False) -> str:
+    async def add_torrent(
+        self, torrent, save_path=None, category=None, tags=None, paused=False, known_hash=None
+    ) -> str:
         self._record("add_torrent", torrent, save_path=save_path, category=category, tags=tags, paused=paused)
         match = _BTIH.search(torrent or "")
         infoHash = match.group(1).lower() if match else f"{len(self.torrents) + 1:040x}"
@@ -159,7 +161,7 @@ def runTask(task, *args, timeout: float = 120, **kwargs):
                 min_size=1,
                 max_size=4,
                 statement_cache_size=0,
-                setup=connection._setupConnection,
+                init=connection._setupConnection,
             )
 
         connection._pool = loop.run_until_complete(smallPool())

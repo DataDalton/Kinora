@@ -28,6 +28,7 @@ import { useModalDismiss } from "@/hooks/useModalDismiss";
 import { relativeTime } from "@/lib/format";
 import { mediaTypeIcon, mediaTypeOf, useMediaTypes } from "@/lib/mediaTypes";
 import { cardGridStyle, pageWidthClass } from "@/lib/pageLayout";
+import { apiErrorMessage } from "@/lib/apiError";
 
 type StatusFilter = "all" | "pending" | "approved" | "denied";
 
@@ -97,7 +98,7 @@ export default function RequestsPage() {
 		onError: (error: any, variables) => {
 			toast.error("Couldn't approve request", {
 				media: requestMedia(variables.request),
-				description: error.response?.data?.detail,
+				description: apiErrorMessage(error, ""),
 				actions: [
 					{
 						label: "Retry",
@@ -130,7 +131,7 @@ export default function RequestsPage() {
 		onError: (error: any, variables) => {
 			toast.error("Couldn't deny request", {
 				media: requestMedia(variables.request),
-				description: error.response?.data?.detail,
+				description: apiErrorMessage(error, ""),
 				actions: [
 					{
 						label: "Retry",
@@ -156,7 +157,7 @@ export default function RequestsPage() {
 		onError: (error: any, request) => {
 			toast.error("Couldn't cancel request", {
 				media: requestMedia(request),
-				description: error.response?.data?.detail,
+				description: apiErrorMessage(error, ""),
 				actions: [
 					{
 						label: "Retry",

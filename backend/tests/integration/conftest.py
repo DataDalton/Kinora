@@ -15,7 +15,16 @@ import psycopg
 import pytest
 from psycopg import sql
 
-from tests.conftest import ADMIN_DSN, SESSION_TAG, TEST_DATABASE, TEST_PASSWORD, TEST_ROLE, testDatabaseUrl
+from tests.conftest import (
+    ADMIN_DSN,
+    SESSION_TAG,
+    TEST_DATABASE,
+    TEST_PASSWORD,
+    TEST_PREFIX,
+    TEST_ROLE,
+    activeSessionTags,
+    testDatabaseUrl,
+)
 
 BACKEND_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -70,9 +79,38 @@ def _dropEverything() -> None:
     adminExecute("DROP ROLE IF EXISTS {}", TEST_ROLE)
 
 
+def sessionTagOf(name: str) -> str:
+    """The session tag in the name of a throwaway database or role, the hex right after the prefix."""
+    return name[len(TEST_PREFIX) :].split("_", 1)[0]
+
+
+def _dropStaleSessions() -> None:
+    """
+    Drop the databases and roles of sessions that no longer run. A session killed before its
+    teardown leaves them behind, and it no longer holds a Dragonfly index lock once that lock expires.
+    """
+    running = activeSessionTags() | {SESSION_TAG}
+    pattern = TEST_PREFIX.replace("_", r"\_") + "%"
+    with psycopg.connect(ADMIN_DSN, autocommit=True) as conn:
+        databases = [
+            row[0] for row in conn.execute("SELECT datname FROM pg_database WHERE datname LIKE %s", (pattern,))
+        ]
+        roles = [row[0] for row in conn.execute("SELECT rolname FROM pg_roles WHERE rolname LIKE %s", (pattern,))]
+    for name in databases:
+        if sessionTagOf(name) not in running:
+            dropDatabase(name)
+    for name in roles:
+        if sessionTagOf(name) not in running:
+            adminExecute("DROP ROLE IF EXISTS {}", name)
+
+
 @pytest.fixture(scope="session", autouse=True)
 def testDatabase():
-    """Create the session role and database, migrate it to head, and drop both when the session ends."""
+    """
+    Drop what killed sessions left behind, then create the session role and database, migrate it to
+    head, and drop both when the session ends.
+    """
+    _dropStaleSessions()
     _dropEverything()
     adminExecute(f"CREATE ROLE {{}} LOGIN PASSWORD '{TEST_PASSWORD}'", TEST_ROLE)
     try:

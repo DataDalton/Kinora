@@ -110,12 +110,29 @@ def test_free_space_counts_the_release_size(monkeypatch):
     assert seeding_rules.hasFreeSpace("/any", {**automation, "disk_pause_enabled": False}, 25 * BYTES_PER_GB)
 
 
-def test_the_seeding_rule_checks_the_configured_downloads_root(monkeypatch):
+def test_the_seeding_rule_measures_each_download_filesystem_once(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    first, second = tmp_path / "movies", tmp_path / "shows"
+    first.mkdir()
+    second.mkdir()
     seen = []
     monkeypatch.setattr(seeding_rules.shutil, "disk_usage", lambda path: seen.append(path) or DiskUsage(100, 100, 0))
+    torrents = [
+        SimpleNamespace(hash="a", progress=0.5, save_path=str(first)),
+        SimpleNamespace(hash="b", progress=0.2, save_path=str(second)),
+        # Finished torrents and save paths the backend cannot see are never paused for space.
+        SimpleNamespace(hash="c", progress=1.0, save_path=str(first)),
+        SimpleNamespace(hash="d", progress=0.1, save_path=str(tmp_path / "not-mounted")),
+    ]
     automation = mergeAutomation({"disk_pause_enabled": True})
-    assert seeding_rules.SeedingRulesEngine()._check_disk_low(automation) is True
-    assert seen == [settings.DOWNLOADS_ROOT]
+    assert seeding_rules.SeedingRulesEngine()._check_disk_low(torrents, automation) == {"a", "b"}
+    # Both folders sit on one filesystem, which is measured once per cycle.
+    assert seen == [str(first)]
+    assert (
+        seeding_rules.SeedingRulesEngine()._check_disk_low(torrents, {**automation, "disk_pause_enabled": False})
+        == set()
+    )
 
 
 def test_min_free_label_names_the_unit():

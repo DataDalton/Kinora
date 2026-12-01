@@ -5,6 +5,7 @@ Movie repository with tag-aware queries and batch operations.
 from typing import List, Optional, Dict, Any
 import asyncpg
 
+from app.db.listing import containsPattern
 from app.db.repositories.base import BaseRepository
 from app.schemas.movie import Movie
 
@@ -21,10 +22,12 @@ class MovieRepository(BaseRepository[Movie]):
         offset: int = 0,
         monitoredOnly: bool = False,
         status: Optional[str] = None,
+        search: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
-        Fetch movies with their tags in a single query using JSON aggregation. The total
-        counts every movie matching the same filters, so pagination spans the filtered set.
+        Fetch movies with their tags in a single query using JSON aggregation. search matches
+        the title without regard to case. The total counts every movie matching the same
+        filters, so pagination spans the filtered set.
         """
         conditions = []
         filterParams: List[Any] = []
@@ -33,6 +36,9 @@ class MovieRepository(BaseRepository[Movie]):
         if status:
             filterParams.append(status)
             conditions.append(f"m.status = ${len(filterParams)}")
+        if search:
+            filterParams.append(containsPattern(search))
+            conditions.append(f"m.title ILIKE ${len(filterParams)}")
         whereClause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
         limitParam = len(filterParams) + 1
 

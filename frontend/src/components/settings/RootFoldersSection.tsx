@@ -16,13 +16,13 @@ import {
 	getSelectionSettings,
 	updateSelectionSettings,
 	browseDirectory,
+	type RootFolderChanges,
 } from "@/lib/api/root-folders";
 import type {
 	RootFolder,
 	MediaType,
 	SelectionMode,
 	CreateRootFolderRequest,
-	UpdateRootFolderRequest,
 	FolderTestResult,
 } from "@/types/root-folder";
 import {
@@ -113,6 +113,13 @@ export function priorityUpdates(
 		}))
 		.filter((entry) => entry.current !== entry.priority)
 		.map(({ id, priority }) => ({ id, priority }));
+}
+
+// The priority typed in the folder form as a whole number of zero or more. An empty or
+// non-numeric entry becomes zero so the request never carries NaN.
+export function parsePriority(value: string): number {
+	const parsed = parseInt(value, 10);
+	return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
 }
 
 export default function RootFoldersSection() {
@@ -264,13 +271,8 @@ export default function RootFoldersSection() {
 	});
 
 	const updateMutation = useMutation({
-		mutationFn: ({
-			id,
-			data,
-		}: {
-			id: number;
-			data: UpdateRootFolderRequest;
-		}) => updateRootFolder(id, data),
+		mutationFn: ({ id, data }: { id: number; data: RootFolderChanges }) =>
+			updateRootFolder(id, data),
 		onSuccess: () => {
 			queryClient.invalidateQueries({ queryKey: ["root-folders"] });
 			setEditingFolder(null);
@@ -404,8 +406,9 @@ export default function RootFoldersSection() {
 					rootPath: formData.rootPath,
 					downloadPath: formData.downloadPath,
 					priority: formData.priority,
-					fillThresholdPercent: formData.fillThresholdPercent,
-					fillThresholdGb: formData.fillThresholdGb,
+					// null clears a threshold that was switched off or emptied.
+					fillThresholdPercent: formData.fillThresholdPercent ?? null,
+					fillThresholdGb: formData.fillThresholdGb ?? null,
 				},
 			});
 		} else {
@@ -929,7 +932,9 @@ export default function RootFoldersSection() {
 									onChange={(e) =>
 										setFormData({
 											...formData,
-											priority: parseInt(e.target.value),
+											priority: parsePriority(
+												e.target.value,
+											),
 										})
 									}
 									className="w-full px-4 py-3 border border-border bg-background text-foreground rounded-lg focus:ring-2 focus:ring-primary [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none [-moz-appearance:textfield]"

@@ -5,6 +5,11 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { useModalDismiss } from "@/hooks/useModalDismiss";
 import {
+	invalidateMediaItem,
+	seasonEpisodesKey,
+	showSeasonsKey,
+} from "@/lib/mediaQueries";
+import {
 	X,
 	FolderOpen,
 	FileVideo,
@@ -66,40 +71,48 @@ export default function ManualImportModal({
 
 	const needsEpisodeSelection = mediaType === "show" || mediaType === "anime";
 
-	const { data: seasons } = useQuery({
-		queryKey: ["seasons", mediaType, mediaId],
+	// The list endpoints wrap their rows as {seasons: [...]} and {episodes: [...]}. The
+	// queries share their keys with the detail pages, which cache the same responses.
+	const { data: seasonsResponse } = useQuery({
+		queryKey: showSeasonsKey(mediaId),
 		queryFn: async () => {
-			if (mediaType === "show") {
-				const response = await api.get(`/shows/${mediaId}/seasons`);
-				return response.data as Season[];
-			}
-			return null;
+			const response = await api.get(`/shows/${mediaId}/seasons`);
+			return response.data as { seasons: Season[] };
 		},
 		enabled: isOpen && mediaType === "show",
 	});
+	const seasons = seasonsResponse?.seasons;
+	const selectedSeason = seasons?.find((s) => s.id === selectedSeasonId);
 
-	const { data: episodes } = useQuery({
-		queryKey: ["episodes", mediaType, mediaId, selectedSeasonId],
+	const { data: seasonEpisodes } = useQuery({
+		queryKey: seasonEpisodesKey(
+			mediaId,
+			selectedSeason?.season_number ?? 0,
+		),
 		queryFn: async () => {
-			if (mediaType === "show" && selectedSeasonId) {
-				const season = seasons?.find((s) => s.id === selectedSeasonId);
-				if (season) {
-					const response = await api.get(
-						`/shows/${mediaId}/seasons/${season.season_number}/episodes`,
-					);
-					return response.data as Episode[];
-				}
-			} else if (mediaType === "anime") {
-				const response = await api.get(`/anime/${mediaId}/episodes`);
-				return response.data as Episode[];
-			}
-			return null;
+			const response = await api.get(
+				`/shows/${mediaId}/seasons/${selectedSeason?.season_number}/episodes`,
+			);
+			return (response.data?.episodes ?? []) as Episode[];
 		},
-		enabled:
-			isOpen &&
-			((mediaType === "show" && selectedSeasonId !== null) ||
-				mediaType === "anime"),
+		enabled: isOpen && mediaType === "show" && selectedSeason != null,
 	});
+
+	const { data: animeEpisodesResponse } = useQuery({
+		queryKey: ["anime-episodes", mediaId],
+		queryFn: async () => {
+			const response = await api.get(`/anime/${mediaId}/episodes`);
+			return response.data as { episodes: Episode[] };
+		},
+		enabled: isOpen && mediaType === "anime",
+	});
+
+	const episodes =
+		mediaType === "anime"
+			? animeEpisodesResponse?.episodes
+			: selectedSeason
+				? seasonEpisodes
+				: undefined;
 
 	const importMutation = useMutation({
 		mutationFn: async () => {
@@ -123,7 +136,7 @@ export default function ManualImportModal({
 			return response.data;
 		},
 		onSuccess: () => {
-			queryClient.invalidateQueries({ queryKey: [mediaType, mediaId] });
+			invalidateMediaItem(queryClient, mediaType, mediaId);
 			queryClient.invalidateQueries({
 				queryKey: ["files", mediaType, mediaId],
 			});

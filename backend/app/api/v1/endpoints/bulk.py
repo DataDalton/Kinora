@@ -24,23 +24,37 @@ from app.schemas.bulk import (
     RenameApplyRequest,
     RenameApplyResult,
 )
-from app.api.v1.endpoints.auth import get_current_user
+from app.api.v1.endpoints.auth import check_media_permission, get_current_user, require_media_permission
 from app.schemas.user import User
+from app.services import episode_files, library_paths
 
 router = APIRouter()
 
 
-def validateMediaType(mediaType: str) -> str:
-    """
-    The table of a media type with its own library folder, which files, renames and tags
-    act on. Any other name is rejected with a 400.
-    """
-    if mediaType not in media_types.FOLDER_TYPE_KEYS:
+def _tableOf(mediaType: str, allowed) -> str:
+    """The table of a media type in the allowed keys. Any other name is rejected with a 400."""
+    if mediaType not in allowed:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Invalid media type. Must be one of: {', '.join(media_types.FOLDER_TYPE_KEYS)}",
+            detail=f"Invalid media type. Must be one of: {', '.join(allowed)}",
         )
     return media_types.BY_KEY[mediaType].table
+
+
+def validateMediaType(mediaType: str) -> str:
+    """
+    The table of a media type with its own library folder, which renames, tags, profiles
+    and metadata refreshes act on. Any other name is rejected with a 400.
+    """
+    return _tableOf(mediaType, media_types.FOLDER_TYPE_KEYS)
+
+
+def validateFileType(mediaType: str) -> str:
+    """
+    The table of a media type whose rows record a file, which file info, rescans, deletes and
+    monitoring act on. This adds tracks to the folder types. Any other name is rejected with a 400.
+    """
+    return _tableOf(mediaType, media_types.FILE_TYPE_KEYS)
 
 
 def previewResponse(entries) -> RenamePreviewResponse:
@@ -192,6 +206,24 @@ async def _refresh_metadata_item(conn, media_type: str, row: dict) -> bool:
         )
         return True
 
+    if media_type == "track":
+        if not row.get("deezer_id"):
+            return False
+        from app.services.metadata.deezer import deezer_service
+
+        data = await deezer_service.get_track(row["deezer_id"])
+        if not data:
+            return False
+        await conn.execute(
+            "UPDATE tracks SET title = $1, duration = $2, isrc = $3, preview = $4, updated_at = NOW() WHERE id = $5",
+            data.get("title") or row.get("title"),
+            data.get("duration"),
+            data.get("isrc"),
+            data.get("preview"),
+            row["id"],
+        )
+        return True
+
     return False
 
 
@@ -199,11 +231,11 @@ async def _refresh_metadata_item(conn, media_type: str, row: dict) -> bool:
 async def bulk_monitor(
     media_type: str,
     request: BulkMonitorRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_media_permission("manage")),
     conn: asyncpg.Connection = Depends(get_db),
 ):
     """Bulk monitor/unmonitor multiple media items (single query)."""
-    tableName = validateMediaType(media_type)
+    tableName = validateFileType(media_type)
 
     # Single batch update query instead of N individual queries
     result = await conn.execute(
@@ -228,23 +260,41 @@ async def bulk_monitor(
 async def bulk_delete(
     media_type: str,
     request: BulkDeleteRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_media_permission("manage")),
     conn: asyncpg.Connection = Depends(get_db),
 ):
-    """Bulk delete multiple media items with optional file deletion."""
-    tableName = validateMediaType(media_type)
+    """
+    Bulk delete multiple media items with optional file deletion. Only files inside a
+    configured root folder are deleted. Any other path is reported and left on disk.
+    """
+    tableName = validateFileType(media_type)
     errors = []
 
     # If deleting files, fetch paths first in a single query
-    if request.delete_files:
+    if request.delete_files and episode_files.isSeries(media_type):
+        # A series keeps its files on its episode rows.
+        roots = await library_paths.configuredRoots(conn)
+        deletedPaths = []
+        for seriesId in request.ids:
+            deleted, fileErrors = await episode_files.deleteEpisodeFiles(conn, media_type, seriesId, roots)
+            deletedPaths += deleted
+            errors += [f"File deletion for {seriesId}: {error}" for error in fileErrors]
+        if deletedPaths:
+            jellyfin.queueLibraryUpdate(deletedPaths, jellyfin.UPDATE_DELETED)
+    elif request.delete_files:
         rows = await conn.fetch(
             f"SELECT id, file_path FROM {tableName} WHERE id = ANY($1)",
             request.ids,
         )
         deletedPaths = []
+        roots = await library_paths.configuredRoots(conn)
         for row in rows:
             filePath = row.get("file_path")
             if filePath and os.path.exists(filePath):
+                if not library_paths.isInsideRoots(filePath, roots):
+                    errors.append(f"File deletion for {row['id']}: the path is outside every root folder")
+                    continue
+                filePath = library_paths.resolvePath(filePath)
                 try:
                     if os.path.isfile(filePath):
                         os.remove(filePath)
@@ -280,7 +330,7 @@ async def bulk_delete(
 async def bulk_rename_preview(
     media_type: str,
     request: BulkRenameRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_media_permission("manage")),
     conn: asyncpg.Connection = Depends(get_db),
 ):
     """Show where the current naming format puts each file of the given items. Changes nothing."""
@@ -294,7 +344,7 @@ async def bulk_rename_preview(
 async def bulk_rename(
     media_type: str,
     request: RenameApplyRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_media_permission("manage")),
     conn: asyncpg.Connection = Depends(get_db),
 ):
     """Move the files of a preview to their previewed targets. Stale and conflicting entries are skipped."""
@@ -311,11 +361,11 @@ async def bulk_rename(
 async def bulk_refresh_metadata(
     media_type: str,
     request: BulkRefreshMetadataRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_media_permission("manage")),
     conn: asyncpg.Connection = Depends(get_db),
 ):
     """Re-pull metadata from the source provider (TMDB/AniList/Deezer) for the given items."""
-    tableName = validateMediaType(media_type)
+    tableName = validateFileType(media_type)
     rows = await conn.fetch(f"SELECT * FROM {tableName} WHERE id = ANY($1)", request.ids)
     foundIds = {row["id"] for row in rows}
     notFound = [i for i in request.ids if i not in foundIds]
@@ -348,16 +398,17 @@ async def bulk_refresh_metadata(
 async def bulk_rescan(
     media_type: str,
     request: BulkRescanRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_media_permission("manage")),
     conn: asyncpg.Connection = Depends(get_db),
 ):
     """Bulk rescan files for multiple media items."""
-    tableName = validateMediaType(media_type)
+    tableName = validateFileType(media_type)
     errors = []
 
-    # Fetch all items in a single query
+    # Fetch all items in a single query. A series checks its episode files instead of a path of its own.
+    series = episode_files.isSeries(media_type)
     rows = await conn.fetch(
-        f"SELECT id, file_path FROM {tableName} WHERE id = ANY($1)",
+        f"SELECT id{'' if series else ', file_path'} FROM {tableName} WHERE id = ANY($1)",
         request.ids,
     )
 
@@ -365,6 +416,14 @@ async def bulk_rescan(
     notFound = len(request.ids) - len(foundIds)
     if notFound > 0:
         errors.append(f"{notFound} items not found")
+
+    if series:
+        for row in rows:
+            await episode_files.rescanEpisodes(conn, media_type, row["id"])
+        rows = []
+        processed = len(foundIds)
+    else:
+        processed = len(rows)
 
     # Process file status and batch update
     for row in rows:
@@ -382,7 +441,7 @@ async def bulk_rescan(
 
     return BulkOperationResult(
         success=notFound == 0,
-        processed=len(rows),
+        processed=processed,
         failed=notFound,
         total=len(request.ids),
         errors=errors[:10],
@@ -393,7 +452,7 @@ async def bulk_rescan(
 async def bulk_update_tags(
     media_type: str,
     request: BulkTagsRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_media_permission("manage")),
     conn: asyncpg.Connection = Depends(get_db),
 ):
     """Bulk add/remove tags from multiple media items (batch operations)."""
@@ -428,7 +487,7 @@ async def bulk_update_tags(
 async def bulk_change_media_profile(
     media_type: str,
     request: BulkMediaProfileRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_media_permission("manage")),
     conn: asyncpg.Connection = Depends(get_db),
 ):
     """Bulk change media profile for multiple items (single query)."""
@@ -482,6 +541,7 @@ async def bulk_rename_all_preview(
     for mediaType in mediaTypes:
         if mediaType not in rename_plan.RENAMEABLE_TYPES:
             continue
+        check_media_permission(current_user, mediaType, "manage")
         tableName = media_types.BY_KEY[mediaType].table
         query = f"SELECT * FROM {tableName} WHERE has_file = true AND file_path IS NOT NULL"
         if request.media_profile_id is not None:
@@ -502,4 +562,5 @@ async def bulk_rename_all(
     """Move the files of a library wide preview to their previewed targets. Entries may span media types."""
     for mediaType in {entry.mediaType for entry in request.entries}:
         validateMediaType(mediaType)
+        check_media_permission(current_user, mediaType, "manage")
     return await applyRenameEntries(conn, request.entries)

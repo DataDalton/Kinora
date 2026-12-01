@@ -2,7 +2,7 @@
 
 import { isValidElement, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 	Plus,
 	Trash2,
@@ -970,6 +970,7 @@ function DownloadSettingsForm({ settings }: { settings: DownloadSettings }) {
 	const [saving, setSaving] = useState(false);
 	const toast = useToast();
 	const router = useRouter();
+	const queryClient = useQueryClient();
 	const [baseline, setBaseline] = useState<SettingsForm | null>(loadedForm);
 	const [pendingNav, setPendingNav] = useState<string | null>(null);
 	const [confirmSaveOpen, setConfirmSaveOpen] = useState(false);
@@ -1067,6 +1068,26 @@ function DownloadSettingsForm({ settings }: { settings: DownloadSettings }) {
 			};
 			if (gluetunKey.trim()) payload.gluetun_api_key = gluetunKey.trim();
 			await updateDownloadSettings(payload);
+			// The form is seeded from the cached settings, so the cache takes the saved
+			// values at once and is then refetched. Opening the page again shows what was
+			// saved, and a second save cannot write the earlier values back.
+			queryClient.setQueryData<DownloadSettings>(
+				["download-settings"],
+				(cached) =>
+					cached && {
+						...cached,
+						seed_ratio_limit: seedRatio,
+						seed_time_limit: seedTime,
+						inactive_seed_time_limit: inactiveTime,
+						seed_action: seedAction,
+						allow_profile_seed_override: allowOverride,
+						automation,
+						gluetun_api_key_set:
+							cached.gluetun_api_key_set ||
+							Boolean(payload.gluetun_api_key),
+					},
+			);
+			queryClient.invalidateQueries({ queryKey: ["download-settings"] });
 			setGluetunKey("");
 			setBaseline(currentForm);
 			toast.success("Settings saved");

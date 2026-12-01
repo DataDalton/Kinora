@@ -4,7 +4,8 @@ relying party id and origin come from that request, whether Kinora is reached at
 a LAN address or a public domain behind Caddy.
 """
 
-from typing import Tuple
+import json
+from typing import Any, Dict, List, Tuple
 from urllib.parse import urlsplit
 
 from fastapi import Request
@@ -21,3 +22,22 @@ def passkeySite(request: Request) -> Tuple[str, str]:
         origin = f"{scheme}://{host}"
     origin = origin.rstrip("/")
     return urlsplit(origin).hostname or "localhost", origin
+
+
+def authenticationOptions(rpId: str, credentialIds: List[str]) -> Tuple[Dict[str, Any], str]:
+    """
+    Options for navigator.credentials.get that allow the given credentials, given as hex ids,
+    as JSON with base64url fields, and the challenge in base64url for the verification step.
+    """
+    from webauthn import generate_authentication_options, options_to_json
+    from webauthn.helpers import bytes_to_base64url
+    from webauthn.helpers.structs import PublicKeyCredentialDescriptor, UserVerificationRequirement
+
+    options = generate_authentication_options(
+        rp_id=rpId,
+        allow_credentials=[
+            PublicKeyCredentialDescriptor(id=bytes.fromhex(credentialId)) for credentialId in credentialIds
+        ],
+        user_verification=UserVerificationRequirement.PREFERRED,
+    )
+    return json.loads(options_to_json(options)), bytes_to_base64url(options.challenge)

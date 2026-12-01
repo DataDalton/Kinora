@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Loader2, UserPlus, Info } from "lucide-react";
 import { api } from "@/lib/api";
+import { apiErrorMessage } from "@/lib/apiError";
 
 const settingKey = "allow_user_registration";
 const statusQueryKey = ["auth", "registration-status"];
@@ -39,8 +40,7 @@ export default function RegistrationSettings() {
 		onError: (err: any) => {
 			setSaved(false);
 			setError(
-				err.response?.data?.detail ||
-					"Failed to save the registration setting",
+				apiErrorMessage(err, "Failed to save the registration setting"),
 			);
 		},
 	});

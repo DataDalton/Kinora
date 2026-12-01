@@ -824,7 +824,11 @@ async def test_mesh_notifications_raise_once(trust, monkeypatch):
 
     monkeypatch.setattr(notifications, "get_pool", fakeGetPool)
     monkeypatch.setattr(notifications, "_queueWebPush", fakeQueue)
-    monkeypatch.setattr(webtransport.webtransport_manager, "get_active_users", lambda: [])
+
+    async def noBroadcast(notification):
+        return None
+
+    monkeypatch.setattr(webtransport.webtransport_manager, "broadcast_notification", noBroadcast)
 
     async def count(where, *args):
         return await conn.fetchval(f"SELECT COUNT(*) FROM notifications WHERE {where}", *args)

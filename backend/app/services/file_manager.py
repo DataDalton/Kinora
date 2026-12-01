@@ -1,5 +1,7 @@
+import errno
 import os
 import shutil
+import uuid
 from pathlib import Path
 from typing import Optional, Dict
 
@@ -10,8 +12,10 @@ class FileManager:
     app.services.naming_tokens.
     """
 
-    def __init__(self, root_path: str = None):
+    def __init__(self, root_path: str = None, use_hardlinks: bool = True):
         self.root_path = Path(root_path) if root_path else None
+        # The profile's use_hardlinks setting. When off, files are copied into the library.
+        self.use_hardlinks = use_hardlinks
 
     def organize_file(
         self,
@@ -20,8 +24,9 @@ class FileManager:
         operation: str = "move",  # move, copy, or hardlink
     ) -> bool:
         """
-        Organize file to destination
-        Supports move, copy, or hardlink operations
+        Move, copy or hardlink a file to the destination. Raises when the operation fails.
+        A hardlink never replaces a different file already at the destination and raises
+        FileExistsError instead.
         """
         source = Path(source_path)
         destination = Path(destination_path)
@@ -29,41 +34,39 @@ class FileManager:
         if not source.exists():
             raise FileNotFoundError(f"Source file not found: {source}")
 
-        # Create destination directory
         destination.parent.mkdir(parents=True, exist_ok=True)
 
-        try:
-            if operation == "move":
-                shutil.move(str(source), str(destination))
-            elif operation == "copy":
-                shutil.copy2(str(source), str(destination))
-            elif operation == "hardlink":
-                if destination.exists():
-                    destination.unlink()
-                os.link(str(source), str(destination))
+        if operation == "move":
+            shutil.move(str(source), str(destination))
+        elif operation == "copy":
+            self._placeFile(source, destination, False)
+        elif operation == "hardlink":
+            if destination.exists():
+                if not os.path.samefile(source, destination):
+                    raise FileExistsError(f"A different file already exists at {destination}")
             else:
-                raise ValueError(f"Invalid operation: {operation}")
+                os.link(str(source), str(destination))
+        else:
+            raise ValueError(f"Invalid operation: {operation}")
 
-            # Tell Jellyfin about the new file, and about the old location after a move.
-            from app.services.jellyfin import queueLibraryUpdate, UPDATE_CREATED, UPDATE_DELETED
+        # Tell Jellyfin about the new file, and about the old location after a move.
+        from app.services.jellyfin import queueLibraryUpdate, UPDATE_CREATED, UPDATE_DELETED
 
-            queueLibraryUpdate([str(destination)], UPDATE_CREATED)
-            if operation == "move":
-                queueLibraryUpdate([str(source)], UPDATE_DELETED)
-            return True
-
-        except Exception as e:
-            print(f"Error organizing file: {e}")
-            return False
+        queueLibraryUpdate([str(destination)], UPDATE_CREATED)
+        if operation == "move":
+            queueLibraryUpdate([str(source)], UPDATE_DELETED)
+        return True
 
     def link_into_library(self, source_path: str, destination_path: str, replace_existing: bool = False) -> str:
         """
-        Hardlink a downloaded file into the library and return the path it landed at.
+        Place a downloaded file into the library and return the path it landed at. The file
+        is hardlinked, or copied when use_hardlinks is off or when the library sits on a
+        different filesystem than the download, where a hardlink is impossible.
 
         An existing destination that is already the same file is left alone. Any other
-        existing file is kept, and the new file is linked beside it under a numbered name,
+        existing file is kept, and the new file is placed beside it under a numbered name,
         unless replace_existing is set (the upgrade delete_old policy), in which case the
-        old file is removed first.
+        new file takes its place once it is complete.
         """
         source = Path(source_path)
         destination = Path(destination_path)
@@ -72,15 +75,54 @@ class FileManager:
         destination.parent.mkdir(parents=True, exist_ok=True)
 
         if destination.exists():
-            if os.path.samefile(source, destination):
+            if self.is_same_file(source, destination):
                 return str(destination)
-            if replace_existing:
-                destination.unlink()
-            else:
+            if not replace_existing:
                 destination = Path(self._numbered_path(str(destination)))
 
-        os.link(str(source), str(destination))
+        self._placeFile(source, destination, self.use_hardlinks)
         return str(destination)
+
+    @staticmethod
+    def _placeFile(source: Path, destination: Path, hardlink: bool) -> None:
+        """
+        Write the source to a temporary name in the destination folder, hardlinked when
+        hardlink is set and the filesystems allow it and copied otherwise, then rename it
+        over the destination. A failed copy, such as on a full disk, leaves no partial file
+        behind, and a file already at the destination stays until the new one replaces it.
+        """
+        temporary = destination.with_name(f".{destination.name}.{uuid.uuid4().hex}.partial")
+        try:
+            linked = False
+            if hardlink:
+                try:
+                    os.link(str(source), str(temporary))
+                    linked = True
+                except OSError as e:
+                    if e.errno != errno.EXDEV:
+                        raise
+                    print(f"Copying {source.name} because the library is on another filesystem than the download")
+            if not linked:
+                shutil.copy2(str(source), str(temporary))
+            os.replace(str(temporary), str(destination))
+        except BaseException:
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError as cleanupError:
+                print(f"Could not remove the partial file {temporary} because of {cleanupError}")
+            raise
+
+    @staticmethod
+    def is_same_file(source: Path, destination: Path) -> bool:
+        """
+        Whether the destination already holds the source file, as a hardlink of it or as a
+        copy made by copy2, which keeps the size and the modification time in nanoseconds.
+        """
+        if os.path.samefile(source, destination):
+            return True
+        sourceStat = source.stat()
+        destinationStat = destination.stat()
+        return sourceStat.st_size == destinationStat.st_size and sourceStat.st_mtime_ns == destinationStat.st_mtime_ns
 
     @staticmethod
     def _numbered_path(path: str) -> str:

@@ -29,6 +29,7 @@ import MonitoringOptionsDropdown from "@/components/MonitoringOptionsDropdown";
 import DownloadHistoryPanel from "@/components/DownloadHistoryPanel";
 import TagsEditor from "@/components/TagsEditor";
 import { MediaStatusBadge } from "@/components/StatusBadge";
+import { usePermissions } from "@/contexts/PermissionContext";
 
 interface Artist {
 	id: number;
@@ -93,6 +94,10 @@ export default function ArtistDetailPage() {
 	const router = useRouter();
 	const queryClient = useQueryClient();
 	const artistId = params?.id as string;
+	// Library changes need music.manage, and searching or downloading releases needs music.download.
+	const { canManage, canDownload } = usePermissions();
+	const canManageMusic = canManage("music");
+	const canDownloadMusic = canDownload("music");
 
 	const [downloadingAlbumId, setDownloadingAlbumId] = useState<number | null>(
 		null,
@@ -141,6 +146,16 @@ export default function ArtistDetailPage() {
 		enabled: !!artistId && albumView === "all",
 	});
 
+	// Marks every cached list holding this artist's albums as stale. That covers the
+	// library albums, the Deezer discography with its in library marks, and the music lists.
+	const invalidateArtistMusic = () => {
+		queryClient.invalidateQueries({ queryKey: ["artist", artistId] });
+		queryClient.invalidateQueries({ queryKey: ["albums"] });
+		queryClient.invalidateQueries({ queryKey: ["discography", artistId] });
+		queryClient.invalidateQueries({ queryKey: ["artists"] });
+		queryClient.invalidateQueries({ queryKey: ["tracks"] });
+	};
+
 	const toggleMonitoredMutation = useMutation({
 		mutationFn: async (monitored: boolean) => {
 			const response = await api.put(`/music/artists/${artistId}`, {
@@ -161,10 +176,7 @@ export default function ArtistDetailPage() {
 			);
 			return response.data;
 		},
-		onSuccess: () => {
-			queryClient.invalidateQueries({ queryKey: ["albums", artistId] });
-			queryClient.invalidateQueries({ queryKey: ["albums"] });
-		},
+		onSuccess: invalidateArtistMusic,
 	});
 
 	const downloadAllWantedMutation = useMutation({
@@ -174,9 +186,7 @@ export default function ArtistDetailPage() {
 			);
 			return response.data;
 		},
-		onSuccess: () => {
-			queryClient.invalidateQueries({ queryKey: ["albums", artistId] });
-		},
+		onSuccess: invalidateArtistMusic,
 	});
 
 	const downloadAlbumMutation = useMutation({
@@ -187,7 +197,7 @@ export default function ArtistDetailPage() {
 			return response.data;
 		},
 		onSuccess: () => {
-			queryClient.invalidateQueries({ queryKey: ["albums", artistId] });
+			invalidateArtistMusic();
 			setDownloadingAlbumId(null);
 		},
 		onError: () => {
@@ -227,12 +237,7 @@ export default function ArtistDetailPage() {
 			);
 			return response.data;
 		},
-		onSuccess: () => {
-			queryClient.invalidateQueries({ queryKey: ["albums", artistId] });
-			queryClient.invalidateQueries({
-				queryKey: ["discography", artistId],
-			});
-		},
+		onSuccess: invalidateArtistMusic,
 	});
 
 	const addAlbumMutation = useMutation({
@@ -254,10 +259,7 @@ export default function ArtistDetailPage() {
 			return response.data;
 		},
 		onSuccess: () => {
-			queryClient.invalidateQueries({ queryKey: ["albums", artistId] });
-			queryClient.invalidateQueries({
-				queryKey: ["discography", artistId],
-			});
+			invalidateArtistMusic();
 			setAddingAlbumId(null);
 		},
 		onError: () => {
@@ -476,26 +478,32 @@ export default function ArtistDetailPage() {
 
 							{/* Action Buttons */}
 							<div className="flex flex-wrap gap-3 mt-6">
-								<button
-									onClick={() =>
-										setShowInteractiveSearch(true)
-									}
-									className="flex items-center gap-2 px-4 py-2 bg-primary text-primary-foreground rounded-lg hover:opacity-90 transition font-medium cursor-pointer"
-								>
-									<Search className="w-5 h-5" />
-									Interactive Search
-								</button>
-								<button
-									onClick={handleAddDiscography}
-									disabled={addDiscographyMutation.isPending}
-									className="flex items-center gap-2 px-4 py-2 bg-card text-foreground rounded-lg hover:bg-accent transition font-medium border-2 border-border cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-								>
-									<Plus className="w-5 h-5" />
-									{addDiscographyMutation.isPending
-										? "Adding..."
-										: "Add Discography"}
-								</button>
-								{wantedAlbumsCount > 0 && (
+								{canDownloadMusic && (
+									<button
+										onClick={() =>
+											setShowInteractiveSearch(true)
+										}
+										className="flex items-center gap-2 px-4 py-2 bg-primary text-primary-foreground rounded-lg hover:opacity-90 transition font-medium cursor-pointer"
+									>
+										<Search className="w-5 h-5" />
+										Interactive Search
+									</button>
+								)}
+								{canManageMusic && (
+									<button
+										onClick={handleAddDiscography}
+										disabled={
+											addDiscographyMutation.isPending
+										}
+										className="flex items-center gap-2 px-4 py-2 bg-card text-foreground rounded-lg hover:bg-accent transition font-medium border-2 border-border cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+									>
+										<Plus className="w-5 h-5" />
+										{addDiscographyMutation.isPending
+											? "Adding..."
+											: "Add Discography"}
+									</button>
+								)}
+								{canDownloadMusic && wantedAlbumsCount > 0 && (
 									<button
 										onClick={handleDownloadAllWanted}
 										disabled={
@@ -509,25 +517,31 @@ export default function ArtistDetailPage() {
 											: `Download Wanted (${wantedAlbumsCount})`}
 									</button>
 								)}
-								<button
-									onClick={() =>
-										refreshMetadataMutation.mutate()
-									}
-									disabled={refreshMetadataMutation.isPending}
-									className="flex items-center gap-2 px-4 py-2 bg-card text-foreground rounded-lg hover:bg-accent transition font-medium border-2 border-border cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-								>
-									<RefreshCw
-										className={`w-5 h-5 ${refreshMetadataMutation.isPending ? "animate-spin" : ""}`}
-									/>
-									Refresh
-								</button>
-								<button
-									onClick={() => setShowDeleteModal(true)}
-									className="flex items-center gap-2 px-4 py-2 bg-destructive text-destructive-foreground rounded-lg hover:opacity-90 transition font-medium cursor-pointer"
-								>
-									<Trash2 className="w-5 h-5" />
-									Delete
-								</button>
+								{canManageMusic && (
+									<button
+										onClick={() =>
+											refreshMetadataMutation.mutate()
+										}
+										disabled={
+											refreshMetadataMutation.isPending
+										}
+										className="flex items-center gap-2 px-4 py-2 bg-card text-foreground rounded-lg hover:bg-accent transition font-medium border-2 border-border cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+									>
+										<RefreshCw
+											className={`w-5 h-5 ${refreshMetadataMutation.isPending ? "animate-spin" : ""}`}
+										/>
+										Refresh
+									</button>
+								)}
+								{canManageMusic && (
+									<button
+										onClick={() => setShowDeleteModal(true)}
+										className="flex items-center gap-2 px-4 py-2 bg-destructive text-destructive-foreground rounded-lg hover:opacity-90 transition font-medium cursor-pointer"
+									>
+										<Trash2 className="w-5 h-5" />
+										Delete
+									</button>
+								)}
 							</div>
 
 							{/* Batch Album Monitoring */}
@@ -535,30 +549,38 @@ export default function ArtistDetailPage() {
 								<span className="text-sm text-muted-foreground">
 									Album Monitoring:
 								</span>
-								<button
-									onClick={() =>
-										monitorAllAlbumsMutation.mutate(true)
-									}
-									disabled={
-										monitorAllAlbumsMutation.isPending
-									}
-									className="flex items-center gap-1 px-3 py-1.5 bg-muted hover:bg-muted/80 rounded-lg transition text-sm cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-								>
-									<Eye className="w-4 h-4" />
-									Monitor All
-								</button>
-								<button
-									onClick={() =>
-										monitorAllAlbumsMutation.mutate(false)
-									}
-									disabled={
-										monitorAllAlbumsMutation.isPending
-									}
-									className="flex items-center gap-1 px-3 py-1.5 bg-muted hover:bg-muted/80 rounded-lg transition text-sm cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-								>
-									<EyeOff className="w-4 h-4" />
-									Unmonitor All
-								</button>
+								{canManageMusic && (
+									<button
+										onClick={() =>
+											monitorAllAlbumsMutation.mutate(
+												true,
+											)
+										}
+										disabled={
+											monitorAllAlbumsMutation.isPending
+										}
+										className="flex items-center gap-1 px-3 py-1.5 bg-muted hover:bg-muted/80 rounded-lg transition text-sm cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+									>
+										<Eye className="w-4 h-4" />
+										Monitor All
+									</button>
+								)}
+								{canManageMusic && (
+									<button
+										onClick={() =>
+											monitorAllAlbumsMutation.mutate(
+												false,
+											)
+										}
+										disabled={
+											monitorAllAlbumsMutation.isPending
+										}
+										className="flex items-center gap-1 px-3 py-1.5 bg-muted hover:bg-muted/80 rounded-lg transition text-sm cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+									>
+										<EyeOff className="w-4 h-4" />
+										Unmonitor All
+									</button>
+								)}
 								<span className="text-sm text-muted-foreground ml-2">
 									{monitoredAlbumsCount}/{albums?.length || 0}{" "}
 									monitored
@@ -657,7 +679,7 @@ export default function ArtistDetailPage() {
 				{/* Download History */}
 				<div className="mb-8">
 					<DownloadHistoryPanel
-						mediaType="album"
+						mediaType="artist"
 						mediaId={artist.id}
 					/>
 				</div>
@@ -738,7 +760,7 @@ export default function ArtistDetailPage() {
 									? `No ${recordTypeFilter}s found for this artist.`
 									: "No albums found in library for this artist."}
 							</p>
-							{recordTypeFilter === "all" && (
+							{canManageMusic && recordTypeFilter === "all" && (
 								<button
 									onClick={handleAddDiscography}
 									disabled={addDiscographyMutation.isPending}
@@ -772,7 +794,8 @@ export default function ArtistDetailPage() {
 													<Eye className="w-4 h-4" />
 												</div>
 											)}
-											{!album.has_file &&
+											{canDownloadMusic &&
+												!album.has_file &&
 												album.status === "wanted" && (
 													<div className="absolute inset-0 bg-black/0 group-hover:bg-black/60 transition flex items-center justify-center opacity-0 group-hover:opacity-100">
 														<button
@@ -888,7 +911,8 @@ export default function ArtistDetailPage() {
 													<Eye className="w-4 h-4" />
 												</div>
 											)}
-											{!album.has_file &&
+											{canDownloadMusic &&
+												!album.has_file &&
 												album.status === "wanted" && (
 													<div className="absolute inset-0 bg-black/0 group-hover:bg-black/60 transition flex items-center justify-center opacity-0 group-hover:opacity-100">
 														<button
@@ -926,24 +950,26 @@ export default function ArtistDetailPage() {
 											width={500}
 											height={500}
 										/>
-										<div className="absolute inset-0 bg-black/0 group-hover:bg-black/60 transition flex items-center justify-center opacity-0 group-hover:opacity-100">
-											<button
-												onClick={() =>
-													handleAddAlbum(album)
-												}
-												disabled={
-													addingAlbumId ===
+										{canManageMusic && (
+											<div className="absolute inset-0 bg-black/0 group-hover:bg-black/60 transition flex items-center justify-center opacity-0 group-hover:opacity-100">
+												<button
+													onClick={() =>
+														handleAddAlbum(album)
+													}
+													disabled={
+														addingAlbumId ===
+														album.deezer_id
+													}
+													className="flex items-center gap-2 px-4 py-2 bg-primary text-primary-foreground rounded-lg hover:opacity-90 transition font-medium cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+												>
+													<Plus className="w-4 h-4" />
+													{addingAlbumId ===
 													album.deezer_id
-												}
-												className="flex items-center gap-2 px-4 py-2 bg-primary text-primary-foreground rounded-lg hover:opacity-90 transition font-medium cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-											>
-												<Plus className="w-4 h-4" />
-												{addingAlbumId ===
-												album.deezer_id
-													? "Adding..."
-													: "Add to Library"}
-											</button>
-										</div>
+														? "Adding..."
+														: "Add to Library"}
+												</button>
+											</div>
+										)}
 									</div>
 								)}
 								<div className="p-3">

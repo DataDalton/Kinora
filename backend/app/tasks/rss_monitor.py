@@ -9,9 +9,9 @@ from app.services.automation.search_engine import search_engine, _resolve_downlo
 from app.services.media_profile import MediaProfile, media_profile_service
 from app.services import music_quality
 from app.services.release_matching import normalize, titleMatches
-from app.services.media_status import ACTIVE_DOWNLOAD_SQL
+from app.services.media_status import ACTIVE_DOWNLOAD_SQL, DOWNLOAD_RESTART_SQL
 from app.services.download_clients.qbittorrent import get_qbittorrent_client
-from app.services.torrent_validator import validate_and_resume_torrent
+from app.services.torrent_validator import validate_and_resume_torrent, validationFailed
 from app.core.webtransport import webtransport_manager
 from app.services.notifications import create_notification, SEVERITY_INFO
 from app.core.clock import utcNowIso
@@ -129,7 +129,7 @@ async def _add_release_for_media(
 
     # Record in download history before validation so the row exists for it.
     await conn.execute(
-        """
+        f"""
         INSERT INTO download_history (
             media_id, media_type, torrent_hash, torrent_title,
             indexer, quality, size, magnet_link, torrent_url, info_hash,
@@ -137,6 +137,13 @@ async def _add_release_for_media(
         )
         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
         ON CONFLICT (torrent_hash) DO UPDATE SET
+            {DOWNLOAD_RESTART_SQL},
+            media_id = EXCLUDED.media_id,
+            media_type = EXCLUDED.media_type,
+            torrent_title = EXCLUDED.torrent_title,
+            indexer = EXCLUDED.indexer,
+            download_mode = EXCLUDED.download_mode,
+            was_upgrade = EXCLUDED.was_upgrade,
             magnet_link = COALESCE(EXCLUDED.magnet_link, download_history.magnet_link),
             torrent_url = COALESCE(EXCLUDED.torrent_url, download_history.torrent_url),
             info_hash = COALESCE(EXCLUDED.info_hash, download_history.info_hash),
@@ -161,12 +168,15 @@ async def _add_release_for_media(
     )
     await download_episodes.recordCoveredEpisodes(conn, torrent_hash, media_type, media_id, release.title)
 
-    await validate_and_resume_torrent(
+    report = await validate_and_resume_torrent(
         torrent_hash=torrent_hash,
         client=client,
         profile=profile,
         media_type=media_type,
     )
+    # A failed validation already released the item, so the caller must not mark it downloading.
+    if validationFailed(report):
+        return None
 
     return torrent_hash
 
@@ -288,10 +298,15 @@ async def async_monitor_rss_feeds():
 
         async with pool.acquire() as conn:
             # All monitored media that have an assigned profile, per type.
-            monitoredMovies = await conn.fetch("""
+            # A movie with an active download is left out, so a second release never starts beside it.
+            monitoredMovies = await conn.fetch(f"""
                 SELECT m.* FROM movies m
                 INNER JOIN media_profiles mp ON m.media_profile_id = mp.id
                 WHERE m.monitored = TRUE AND m.has_file = FALSE
+                  AND NOT EXISTS (
+                      SELECT 1 FROM download_history dh
+                      WHERE dh.media_type = 'movie' AND dh.media_id = m.id AND dh.status IN {ACTIVE_DOWNLOAD_SQL}
+                  )
                 """)
 
             # Owned movies whose profile replaces files with their REPACK or PROPER.
@@ -334,7 +349,8 @@ async def async_monitor_rss_feeds():
                 profiles = {r["id"]: MediaProfile.from_row(dict(r)) for r in profileRows}
 
             # Items already matched this cycle, so one run never downloads the same
-            # item twice from two feed entries.
+            # item twice from two feed entries. Shows and anime are tracked per episode as
+            # (series id, season, episode), since one cycle may download several episodes.
             downloadedIds = {"movie": set(), "show": set(), "anime": set(), "album": set()}
 
             for release in releases:
@@ -369,7 +385,7 @@ async def async_monitor_rss_feeds():
                 for showRow in monitoredShows:
                     showDict = dict(showRow)
                     profile = profiles.get(showDict["media_profile_id"])
-                    if await check_and_download_show(conn, release, showDict, profile):
+                    if await check_and_download_show(conn, release, showDict, profile, downloadedIds["show"]):
                         downloaded_count += 1
                         matched = True
                         break
@@ -379,7 +395,7 @@ async def async_monitor_rss_feeds():
                 for animeRow in monitoredAnime:
                     animeDict = dict(animeRow)
                     profile = profiles.get(animeDict["media_profile_id"])
-                    if await check_and_download_anime(conn, release, animeDict, profile):
+                    if await check_and_download_anime(conn, release, animeDict, profile, downloadedIds["anime"]):
                         downloaded_count += 1
                         matched = True
                         break
@@ -397,9 +413,7 @@ async def async_monitor_rss_feeds():
                         break
 
         # Notify active users of RSS update
-        active_users = webtransport_manager.get_active_users()
-        for user_id in active_users:
-            await webtransport_manager.send_rss_update(user_id, downloaded_count)
+        await webtransport_manager.send_rss_update(None, downloaded_count)
 
         return {
             "status": "success",
@@ -496,15 +510,31 @@ async def _episodeDownloadMode(conn, release, mediaType: str, seriesId: int, pro
     """
     How an episode release is downloaded: auto for an episode without a file, upgrade for a
     REPACK or PROPER of the file it has when the profile replaces files with them, or None
-    when the episode already has a file the release does not fix.
+    when the episode already has a file the release does not fix or an active download
+    already covers it.
     """
     row = await repacks.episodeFile(conn, mediaType, seriesId, season, episode)
+    if row is not None and await _episodeDownloadActive(conn, mediaType, seriesId, row["id"]):
+        return None
     if row is None or not row["has_file"]:
         return "auto"
     if not repacks.replacesWithRepacks(profile):
         return None
     current = await repacks.currentReleaseTitle(conn, mediaType, seriesId, row["id"])
     return "upgrade" if repacks.isRepackOf(current, release.title) else None
+
+
+async def _episodeDownloadActive(conn, mediaType: str, seriesId: int, episodeId: int) -> bool:
+    """Whether an active download of the series covers the episode, read from download_history.episode_ids."""
+    return bool(
+        await conn.fetchval(
+            "SELECT EXISTS (SELECT 1 FROM download_history WHERE media_type = $1 AND media_id = $2 "
+            f"AND status IN {ACTIVE_DOWNLOAD_SQL} AND $3 = ANY(episode_ids))",
+            mediaType,
+            seriesId,
+            episodeId,
+        )
+    )
 
 
 async def check_and_download_movie(conn, release, movie, profile):
@@ -554,10 +584,12 @@ async def check_and_download_movie(conn, release, movie, profile):
     return False
 
 
-async def check_and_download_show(conn, release, show, profile):
+async def check_and_download_show(conn, release, show, profile, cycleEpisodes=None):
     """
     Check if a release matches a wanted show episode and download it.
-    profile is the resolved MediaProfile for the show's media_profile_id.
+    profile is the resolved MediaProfile for the show's media_profile_id. cycleEpisodes holds
+    the (show id, season, episode) keys downloaded earlier in this RSS cycle, which are
+    skipped, and gets the key of a new download.
     """
     if not profile:
         return False
@@ -570,6 +602,9 @@ async def check_and_download_show(conn, release, show, profile):
 
     matchedSeason, matchedEpisode = _parse_season_episode(release.title)
     if not matchedSeason or not matchedEpisode:
+        return False
+    episodeKey = (show["id"], matchedSeason, matchedEpisode)
+    if cycleEpisodes is not None and episodeKey in cycleEpisodes:
         return False
 
     downloadMode = await _episodeDownloadMode(
@@ -601,6 +636,8 @@ async def check_and_download_show(conn, release, show, profile):
             "UPDATE shows SET status = 'downloading', updated_at = NOW() WHERE id = $1",
             show["id"],
         )
+        if cycleEpisodes is not None:
+            cycleEpisodes.add(episodeKey)
 
         await create_notification(
             type=notifications.NEW_DOWNLOAD,
@@ -617,10 +654,12 @@ async def check_and_download_show(conn, release, show, profile):
         return False
 
 
-async def check_and_download_anime(conn, release, anime, profile):
+async def check_and_download_anime(conn, release, anime, profile, cycleEpisodes=None):
     """
     Check if a release matches a monitored anime episode and download it.
-    profile is the resolved MediaProfile for the anime's media_profile_id.
+    profile is the resolved MediaProfile for the anime's media_profile_id. cycleEpisodes holds
+    the (anime id, season, episode) keys downloaded earlier in this RSS cycle, which are
+    skipped, and gets the key of a new download.
     """
     if not profile:
         return False
@@ -633,6 +672,9 @@ async def check_and_download_anime(conn, release, anime, profile):
 
     matchedSeason, matchedEpisode = _parse_season_episode(release.title)
     if not matchedEpisode:
+        return False
+    episodeKey = (anime["id"], matchedSeason, matchedEpisode)
+    if cycleEpisodes is not None and episodeKey in cycleEpisodes:
         return False
 
     downloadMode = await _episodeDownloadMode(
@@ -665,6 +707,8 @@ async def check_and_download_anime(conn, release, anime, profile):
             "UPDATE anime SET status = 'downloading', updated_at = NOW() WHERE id = $1",
             anime["id"],
         )
+        if cycleEpisodes is not None:
+            cycleEpisodes.add(episodeKey)
 
         await create_notification(
             type=notifications.NEW_DOWNLOAD,

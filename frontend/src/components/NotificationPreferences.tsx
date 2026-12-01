@@ -8,6 +8,7 @@ import {
 	PREFERENCES_QUERY_KEY,
 } from "@/lib/api/preferences";
 import { useToast } from "@/components/toast/ToastProvider";
+import { apiErrorMessage } from "@/lib/apiError";
 
 export default function NotificationPreferences() {
 	const queryClient = useQueryClient();
@@ -27,7 +28,7 @@ export default function NotificationPreferences() {
 		},
 		onError: (err: any) => {
 			toast.error("Couldn't save notification settings", {
-				description: err.response?.data?.detail,
+				description: apiErrorMessage(err, ""),
 			});
 		},
 	});

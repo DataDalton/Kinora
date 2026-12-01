@@ -8,11 +8,10 @@ import { api } from "@/lib/api";
 import PageHeader from "@/components/PageHeader";
 import DeleteConfirmModal from "@/components/DeleteConfirmModal";
 import InteractiveSearchModal from "@/components/InteractiveSearchModal";
-import ManualImportModal from "@/components/ManualImportModal";
 import MonitoringOptionsDropdown from "@/components/MonitoringOptionsDropdown";
 import DownloadHistoryPanel from "@/components/DownloadHistoryPanel";
 import FileQualityInfo from "@/components/FileQualityInfo";
-import TagsEditor from "@/components/TagsEditor";
+import { usePermissions } from "@/contexts/PermissionContext";
 import {
 	Play,
 	Pause,
@@ -25,7 +24,6 @@ import {
 	RefreshCw,
 	Search,
 	ExternalLink,
-	Upload,
 	User,
 	Album,
 	Volume2,
@@ -76,6 +74,10 @@ interface FileInfo {
 }
 
 export default function TrackDetailPage() {
+	// Library changes need music.manage, and searching or downloading releases needs music.download.
+	const { canManage, canDownload } = usePermissions();
+	const canManageMusic = canManage("music");
+	const canDownloadMusic = canDownload("music");
 	const params = useParams();
 	const router = useRouter();
 	const trackId = parseInt(params.id as string);
@@ -84,7 +86,6 @@ export default function TrackDetailPage() {
 	const [isPlaying, setIsPlaying] = useState(false);
 	const [showDeleteModal, setShowDeleteModal] = useState(false);
 	const [showInteractiveSearch, setShowInteractiveSearch] = useState(false);
-	const [showManualImport, setShowManualImport] = useState(false);
 	const [volume, setVolume] = useState(0.7);
 	const [currentTime, setCurrentTime] = useState(0);
 	const [duration, setDuration] = useState(0);
@@ -137,6 +138,7 @@ export default function TrackDetailPage() {
 		},
 		onSuccess: () => {
 			queryClient.invalidateQueries({ queryKey: ["tracks"] });
+			queryClient.invalidateQueries({ queryKey: ["albums"] });
 			if (track?.album_id) {
 				router.push(`/music/album/${track.album_id}`);
 			} else {
@@ -521,67 +523,67 @@ export default function TrackDetailPage() {
 									</div>
 								)}
 
-								<div className="space-y-2 pt-4 border-t border-border">
-									<button
-										onClick={() =>
-											setShowInteractiveSearch(true)
-										}
-										className="w-full flex items-center justify-center gap-2 px-4 py-3 bg-primary text-primary-foreground rounded-lg hover:opacity-90 transition font-medium cursor-pointer"
-									>
-										<Search className="w-5 h-5" />
-										Interactive Search
-									</button>
+								{(canManageMusic || canDownloadMusic) && (
+									<div className="space-y-2 pt-4 border-t border-border">
+										{canDownloadMusic && (
+											<button
+												onClick={() =>
+													setShowInteractiveSearch(
+														true,
+													)
+												}
+												className="w-full flex items-center justify-center gap-2 px-4 py-3 bg-primary text-primary-foreground rounded-lg hover:opacity-90 transition font-medium cursor-pointer"
+											>
+												<Search className="w-5 h-5" />
+												Interactive Search
+											</button>
+										)}
 
-									<button
-										onClick={() =>
-											searchDownloadMutation.mutate()
-										}
-										disabled={
-											searchDownloadMutation.isPending
-										}
-										className="w-full flex items-center justify-center gap-2 px-4 py-3 bg-green-600 text-white rounded-lg hover:bg-green-700 disabled:opacity-50 disabled:cursor-not-allowed transition font-medium cursor-pointer"
-									>
-										<Download className="w-5 h-5" />
-										{searchDownloadMutation.isPending
-											? "Searching..."
-											: "Auto Search & Download"}
-									</button>
+										{canDownloadMusic && (
+											<button
+												onClick={() =>
+													searchDownloadMutation.mutate()
+												}
+												disabled={
+													searchDownloadMutation.isPending
+												}
+												className="w-full flex items-center justify-center gap-2 px-4 py-3 bg-green-600 text-white rounded-lg hover:bg-green-700 disabled:opacity-50 disabled:cursor-not-allowed transition font-medium cursor-pointer"
+											>
+												<Download className="w-5 h-5" />
+												{searchDownloadMutation.isPending
+													? "Searching..."
+													: "Auto Search & Download"}
+											</button>
+										)}
 
-									<button
-										onClick={() =>
-											setShowManualImport(true)
-										}
-										className="w-full flex items-center justify-center gap-2 px-4 py-3 bg-card text-foreground border-2 border-border rounded-lg hover:bg-accent transition font-medium cursor-pointer"
-									>
-										<Upload className="w-5 h-5" />
-										Manual Import
-									</button>
-
-									<div className="flex gap-2">
-										<button
-											onClick={() =>
-												refreshMetadataMutation.mutate()
-											}
-											disabled={
-												refreshMetadataMutation.isPending
-											}
-											className="flex-1 flex items-center justify-center gap-2 px-4 py-3 bg-card text-foreground border-2 border-border rounded-lg hover:bg-accent transition font-medium disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
-										>
-											<RefreshCw
-												className={`w-5 h-5 ${refreshMetadataMutation.isPending ? "animate-spin" : ""}`}
-											/>
-											Refresh
-										</button>
-										<button
-											onClick={() =>
-												setShowDeleteModal(true)
-											}
-											className="flex items-center justify-center gap-2 px-4 py-3 bg-destructive text-destructive-foreground rounded-lg hover:opacity-90 transition font-medium cursor-pointer"
-										>
-											<Trash2 className="w-5 h-5" />
-										</button>
+										{canManageMusic && (
+											<div className="flex gap-2">
+												<button
+													onClick={() =>
+														refreshMetadataMutation.mutate()
+													}
+													disabled={
+														refreshMetadataMutation.isPending
+													}
+													className="flex-1 flex items-center justify-center gap-2 px-4 py-3 bg-card text-foreground border-2 border-border rounded-lg hover:bg-accent transition font-medium disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
+												>
+													<RefreshCw
+														className={`w-5 h-5 ${refreshMetadataMutation.isPending ? "animate-spin" : ""}`}
+													/>
+													Refresh
+												</button>
+												<button
+													onClick={() =>
+														setShowDeleteModal(true)
+													}
+													className="flex items-center justify-center gap-2 px-4 py-3 bg-destructive text-destructive-foreground rounded-lg hover:opacity-90 transition font-medium cursor-pointer"
+												>
+													<Trash2 className="w-5 h-5" />
+												</button>
+											</div>
+										)}
 									</div>
-								</div>
+								)}
 
 								{/* External Links */}
 								{track.deezer_id && (
@@ -624,9 +626,6 @@ export default function TrackDetailPage() {
 								qualityCutoff={files?.quality_cutoff}
 							/>
 						)}
-
-						{/* Tags */}
-						<TagsEditor mediaType="track" mediaId={track.id} />
 
 						{/* Download History */}
 						<DownloadHistoryPanel
@@ -740,22 +739,6 @@ export default function TrackDetailPage() {
 				mediaTitle={track.title}
 				mediaPoster={track.album_cover_xl}
 				searchQuery={`${track.artist_name} ${track.title}`}
-			/>
-
-			<ManualImportModal
-				isOpen={showManualImport}
-				onClose={() => setShowManualImport(false)}
-				mediaType="track"
-				mediaId={track.id}
-				mediaTitle={track.title}
-				onImportComplete={() => {
-					queryClient.invalidateQueries({
-						queryKey: ["track", trackId],
-					});
-					queryClient.invalidateQueries({
-						queryKey: ["files", "track", trackId],
-					});
-				}}
 			/>
 		</div>
 	);

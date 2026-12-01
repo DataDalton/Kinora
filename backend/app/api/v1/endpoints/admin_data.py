@@ -25,6 +25,7 @@ from starlette.background import BackgroundTask
 from pydantic import BaseModel
 
 from app.db import get_db
+from app.db.listing import MAX_OFFSET, containsPattern
 from app.core.config import settings
 from app.api.v1.endpoints.auth import require_admin
 from app.schemas.user import UserWithPermissions
@@ -215,7 +216,7 @@ async def list_tables(
 async def table_rows(
     table: str,
     limit: int = Query(50, ge=1, le=500),
-    offset: int = Query(0, ge=0),
+    offset: int = Query(0, ge=0, le=MAX_OFFSET),
     order_by: Optional[str] = None,
     order_dir: str = Query("asc", pattern="^(?i)(asc|desc)$"),
     search: Optional[str] = Query(None, max_length=200),
@@ -258,7 +259,7 @@ async def table_rows(
     params: List[Any] = []
 
     if search and search.strip():
-        params.append(f"%{search.strip()}%")
+        params.append(containsPattern(search.strip()))
         placeholder = f"${len(params)}"
         any_column = " OR ".join(f'CAST("{c}" AS TEXT) ILIKE {placeholder}' for c in columns)
         where_parts.append(f"({any_column})")
@@ -278,7 +279,7 @@ async def table_rows(
                 raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Unknown filter column: {column}")
             if value is None or str(value).strip() == "":
                 continue
-            params.append(f"%{str(value).strip()}%")
+            params.append(containsPattern(str(value).strip()))
             where_parts.append(f'CAST("{column}" AS TEXT) ILIKE ${len(params)}')
 
     where_clause = f" WHERE {' AND '.join(where_parts)}" if where_parts else ""

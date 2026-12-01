@@ -10,7 +10,9 @@ This task runs every 5 minutes to catch edge cases:
 - Any other scenario where immediate validation didn't complete
 
 It uses the same validation, file skipping and failure handling as the immediate path,
-so a failure here is also blocklisted by hash and recorded in download history.
+so a failure here is also blocklisted by hash and recorded in download history. Both paths
+claim a torrent before validating it, so a torrent the immediate check is still waiting on
+is skipped here and never handled twice.
 """
 
 import time
@@ -29,6 +31,9 @@ from app.services.torrent_validator import (
     run_profile_validation,
     skip_never_import_files,
     handle_validation_failure,
+    claimValidation,
+    releaseValidation,
+    VALIDATION_CLAIM_MARGIN,
     STEP_PASSED,
     STEP_FAILED,
     STEP_PENDING,
@@ -70,45 +75,21 @@ async def async_check_validating_torrents():
         pool = await get_pool()
 
         for torrent in validating_torrents:
-            # Check if metadata is ready
-            if not torrent_validator.is_metadata_ready(torrent):
+            claim = await claimValidation(torrent.hash, VALIDATION_CLAIM_MARGIN)
+            if claim is None:
+                # The immediate check after the add, or another monitor pass, is validating it.
                 pending_count += 1
-                await write_validation_state(torrent.hash, STEP_PENDING)
                 continue
-
-            # Get file list from torrent
-            files = await client.get_torrent_files(torrent.hash)
-
-            if not files:
-                pending_count += 1
-                await write_validation_state(torrent.hash, STEP_PENDING)
-                continue
-
-            async with pool.acquire() as conn:
-                media_type, profileRow = await _get_profile_for_torrent(conn, torrent)
-            profile = MediaProfile.from_row(profileRow) if profileRow else default_validation_profile()
-
-            report = run_profile_validation(torrent_validator, files, media_type, profile)
-
-            if report.result == ValidationResult.PASSED:
-                await skip_never_import_files(client, torrent.hash, files, profile)
-                await _mark_validated(client, torrent)
+            try:
+                outcome = await _validateOne(client, pool, torrent)
+            finally:
+                await releaseValidation(torrent.hash, claim)
+            if outcome == STEP_PASSED:
                 validated_count += 1
-                print(f"Validation passed: {torrent.name} - {report.message}")
-                await write_validation_state(torrent.hash, STEP_PASSED, report)
-                try:
-                    from app.services.seeding import apply_seeding_limits
-
-                    await apply_seeding_limits(client, torrent.hash, profile if profileRow else None)
-                except Exception as e:
-                    print(f"Could not apply seeding limits: {e}")
-            else:
-                await handle_validation_failure(
-                    client, torrent.hash, profile.validation_failure_action, report, media_type
-                )
+            elif outcome == STEP_FAILED:
                 failed_count += 1
-                print(f"Validation failed: {torrent.name} - {report.message}")
-                await write_validation_state(torrent.hash, STEP_FAILED, report)
+            elif outcome == STEP_PENDING:
+                pending_count += 1
 
         return {
             "status": "success",
@@ -126,6 +107,49 @@ async def async_check_validating_torrents():
 
     finally:
         await recordTaskRun(taskName, status, startTime)
+
+
+async def _validateOne(client, pool, torrent) -> str:
+    """
+    Validate one torrent once its metadata is ready. Returns the validation step it reached,
+    or None when the torrent was validated or removed since the monitor listed it.
+    """
+    # Read again under the claim, since the immediate check may have finished in between.
+    torrent = await client.get_torrent(torrent.hash)
+    if torrent is None or "validating" not in (torrent.tags or []):
+        return None
+    if not torrent_validator.is_metadata_ready(torrent):
+        await write_validation_state(torrent.hash, STEP_PENDING)
+        return STEP_PENDING
+
+    files = await client.get_torrent_files(torrent.hash)
+    if not files:
+        await write_validation_state(torrent.hash, STEP_PENDING)
+        return STEP_PENDING
+
+    async with pool.acquire() as conn:
+        media_type, profileRow = await _get_profile_for_torrent(conn, torrent)
+    profile = MediaProfile.from_row(profileRow) if profileRow else default_validation_profile()
+
+    report = run_profile_validation(torrent_validator, files, media_type, profile)
+
+    if report.result == ValidationResult.PASSED:
+        await skip_never_import_files(client, torrent.hash, files, profile)
+        await _mark_validated(client, torrent)
+        print(f"Validation passed: {torrent.name} - {report.message}")
+        await write_validation_state(torrent.hash, STEP_PASSED, report)
+        try:
+            from app.services.seeding import apply_seeding_limits
+
+            await apply_seeding_limits(client, torrent.hash, profile if profileRow else None)
+        except Exception as e:
+            print(f"Could not apply seeding limits: {e}")
+        return STEP_PASSED
+
+    await handle_validation_failure(client, torrent.hash, profile.validation_failure_action, report, media_type)
+    print(f"Validation failed: {torrent.name} - {report.message}")
+    await write_validation_state(torrent.hash, STEP_FAILED, report)
+    return STEP_FAILED
 
 
 async def _mark_validated(client, torrent):

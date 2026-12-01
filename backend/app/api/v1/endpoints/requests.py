@@ -3,7 +3,7 @@ from typing import List, Optional
 import asyncpg
 
 from app.db import get_db
-from app.db.repositories import MovieRepository, ShowRepository, AnimeRepository, AlbumRepository
+from app.db.repositories import MovieRepository, ShowRepository, AnimeRepository
 from app.api.v1.endpoints.auth import get_current_user
 from app.schemas.user import User
 from app.schemas.request import (
@@ -21,7 +21,7 @@ from app.core.permissions import (
 )
 from app.services.metadata.tmdb import tmdb_service
 from app.services.metadata.anilist import anilist_service
-from app.services.metadata.deezer import deezer_service
+from app.services import library_paths, music_library
 
 router = APIRouter()
 
@@ -136,6 +136,8 @@ async def create_request(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"You do not have permission to request {request_data.mediaType} media",
         )
+
+    await library_paths.requireRootFolderFor(conn, request_data.rootFolderId, request_data.mediaType)
 
     # Check for duplicate pending request
     existing = await conn.fetchrow(
@@ -277,16 +279,18 @@ async def approve_request(
     mediaType = request["media_type"]
     externalId = request["external_id"]
     mediaProfileId = request["media_profile_id"]
+    # A root folder deleted since the request was made is cleared by its foreign key.
+    rootFolderId = request["root_folder_id"]
 
     try:
         if mediaType == "movie":
-            createdMediaId = await createMovie(conn, externalId, mediaProfileId)
+            createdMediaId = await createMovie(conn, externalId, mediaProfileId, rootFolderId)
         elif mediaType == "show":
-            createdMediaId = await createShow(conn, externalId, mediaProfileId)
+            createdMediaId = await createShow(conn, externalId, mediaProfileId, rootFolderId)
         elif mediaType == "anime":
-            createdMediaId = await createAnime(conn, externalId, mediaProfileId)
+            createdMediaId = await createAnime(conn, externalId, mediaProfileId, rootFolderId)
         elif mediaType in ("album", "music"):
-            createdMediaId = await createAlbum(conn, externalId, mediaProfileId)
+            createdMediaId = await createAlbum(conn, externalId, mediaProfileId, rootFolderId)
         else:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Unknown media type: {mediaType}")
     except HTTPException:
@@ -315,6 +319,9 @@ async def approve_request(
         request_id,
     )
 
+    if request["auto_search"]:
+        queueSearch(mediaType, createdMediaId)
+
     # Fetch with usernames
     result = await conn.fetchrow(
         """
@@ -330,6 +337,13 @@ async def approve_request(
     )
 
     return formatRequestResponse(dict(result))
+
+
+def queueSearch(mediaType: str, mediaId: int) -> None:
+    """Queue the per-item indexer search that downloads the best release the item's profile allows."""
+    from app.tasks.manual_search import search_media_item
+
+    search_media_item.delay(mediaType, mediaId)
 
 
 @router.post("/{request_id}/deny", response_model=MediaRequestResponse)
@@ -448,7 +462,9 @@ async def cancel_request(
 # Media creation helper functions
 
 
-async def createMovie(conn: asyncpg.Connection, tmdbId: int, mediaProfileId: int = None) -> int:
+async def createMovie(
+    conn: asyncpg.Connection, tmdbId: int, mediaProfileId: int = None, rootFolderId: int = None
+) -> int:
     """Create a movie from TMDB ID"""
     repo = MovieRepository(conn)
 
@@ -466,6 +482,7 @@ async def createMovie(conn: asyncpg.Connection, tmdbId: int, mediaProfileId: int
         "status": "wanted",
         "monitored": True,
         "media_profile_id": mediaProfileId,
+        "root_folder_id": rootFolderId,
         "has_file": False,
     }
 
@@ -473,7 +490,9 @@ async def createMovie(conn: asyncpg.Connection, tmdbId: int, mediaProfileId: int
     return movie.id
 
 
-async def createShow(conn: asyncpg.Connection, tmdbId: int, mediaProfileId: int = None) -> int:
+async def createShow(
+    conn: asyncpg.Connection, tmdbId: int, mediaProfileId: int = None, rootFolderId: int = None
+) -> int:
     """Create a show from TMDB ID"""
     repo = ShowRepository(conn)
 
@@ -491,6 +510,7 @@ async def createShow(conn: asyncpg.Connection, tmdbId: int, mediaProfileId: int 
         "status": "wanted",
         "monitored": True,
         "media_profile_id": mediaProfileId,
+        "root_folder_id": rootFolderId,
         "season_monitoring": "all",
     }
 
@@ -498,7 +518,9 @@ async def createShow(conn: asyncpg.Connection, tmdbId: int, mediaProfileId: int 
     return show["id"]
 
 
-async def createAnime(conn: asyncpg.Connection, anilistId: int, mediaProfileId: int = None) -> int:
+async def createAnime(
+    conn: asyncpg.Connection, anilistId: int, mediaProfileId: int = None, rootFolderId: int = None
+) -> int:
     """Create an anime from AniList ID"""
     repo = AnimeRepository(conn)
 
@@ -516,6 +538,7 @@ async def createAnime(conn: asyncpg.Connection, anilistId: int, mediaProfileId: 
         "status": "wanted",
         "monitored": True,
         "media_profile_id": mediaProfileId,
+        "root_folder_id": rootFolderId,
         "absolute_numbering": True,
         "has_file": False,
         "episode_monitoring": "all",
@@ -525,39 +548,11 @@ async def createAnime(conn: asyncpg.Connection, anilistId: int, mediaProfileId: 
     return anime["id"]
 
 
-async def createAlbum(conn: asyncpg.Connection, deezerId: int, mediaProfileId: int = None) -> int:
-    """Create an album from Deezer ID"""
-    repo = AlbumRepository(conn)
-
-    # Check if already exists
-    existing = await repo.getByDeezerId(deezerId)
-    if existing:
-        return existing["id"]
-
-    # Fetch metadata from Deezer
-    albumData = await deezer_service.get_album(deezerId)
-    parsedData = deezer_service.parse_album_data(albumData)
-
-    # Get artist info
-    artistData = albumData.get("artist", {})
-
-    createData = {
-        "title": parsedData.get("title"),
-        "cover": parsedData.get("cover"),
-        "cover_medium": parsedData.get("cover_medium"),
-        "cover_big": parsedData.get("cover_big"),
-        "cover_xl": parsedData.get("cover_xl"),
-        "release_date": parsedData.get("release_date"),
-        "deezer_id": deezerId,
-        "artist_name": artistData.get("name"),
-        "status": "wanted",
-        "monitored": True,
-        "media_profile_id": mediaProfileId,
-        "has_file": False,
-        "nb_tracks": parsedData.get("nb_tracks"),
-        "record_type": parsedData.get("record_type"),
-        "explicit_lyrics": parsedData.get("explicit_lyrics", False),
-    }
-
-    album = await repo.create(createData)
+async def createAlbum(
+    conn: asyncpg.Connection, deezerId: int, mediaProfileId: int = None, rootFolderId: int = None
+) -> int:
+    """Create an album from Deezer ID, with its artist when the artist is not in the library yet"""
+    album = await music_library.ensureAlbum(conn, deezerId, mediaProfileId=mediaProfileId, rootFolderId=rootFolderId)
+    if album is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Album not found on Deezer")
     return album["id"]

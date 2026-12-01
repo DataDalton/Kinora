@@ -8,12 +8,14 @@ import json
 
 from app.services.jellyfin import queueLibraryUpdate, UPDATE_DELETED
 from app.db import get_db
+from app.db.listing import MAX_PAGE, containsPattern
 from app.services import file_types
 from app.db.repositories import ShowRepository, SeasonRepository, EpisodeRepository
 from app.api.v1.endpoints.auth import get_current_user, require_permission
 from app.schemas.user import UserWithPermissions
 from app.services.metadata.tmdb import tmdb_service
 from app.services.folder_selector import resolve_media_folder
+from app.services import library_paths
 from app.core.permissions import userHasPermission
 
 router = APIRouter()
@@ -23,6 +25,7 @@ class ShowCreate(BaseModel):
     tmdb_id: int
     monitored: bool = True
     media_profile_id: Optional[int] = None
+    root_folder_id: Optional[int] = None
     season_monitoring: str = "all"
 
 
@@ -42,9 +45,10 @@ class EpisodeMonitoringUpdate(BaseModel):
 
 @router.get("/")
 async def get_shows(
-    page: int = 1,
-    limit: int = 20,
+    page: int = Query(1, ge=1, le=MAX_PAGE),
+    limit: int = Query(20, ge=1, le=200),
     status: Optional[str] = None,
+    search: Optional[str] = Query(None, description="Case-insensitive title match"),
     monitored: Optional[bool] = None,
     conn: asyncpg.Connection = Depends(get_db),
     current_user: UserWithPermissions = Depends(require_permission("shows.view")),
@@ -65,6 +69,11 @@ async def get_shows(
     if monitored is not None:
         conditions.append(f"s.monitored = ${paramCount}")
         params.append(monitored)
+        paramCount += 1
+
+    if search:
+        conditions.append(f"s.title ILIKE ${paramCount}")
+        params.append(containsPattern(search))
         paramCount += 1
 
     whereClause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
@@ -130,6 +139,7 @@ async def add_show(
     If user only has shows.request permission, creates a request for approval.
     """
     repo = ShowRepository(conn)
+    rootFolderId = await library_paths.requireRootFolderFor(conn, show_data.root_folder_id, "show")
 
     # Check if user can add directly (has download permission) or needs to create request
     canDownload = await userHasPermission(conn, current_user.id, "shows.download")
@@ -151,6 +161,7 @@ async def add_show(
             "status": "wanted",
             "monitored": show_data.monitored,
             "media_profile_id": show_data.media_profile_id,
+            "root_folder_id": rootFolderId,
             "season_monitoring": show_data.season_monitoring,
         }
 

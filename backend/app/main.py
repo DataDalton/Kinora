@@ -67,6 +67,11 @@ async def lifespan(app: FastAPI):
     from app.services.jellyfin_setup import startLinking
 
     jellyfinTask = startLinking()
+    # Forwards realtime messages published by Celery workers and other API processes to the
+    # WebSockets this process holds.
+    from app.core.webtransport import webtransport_manager
+
+    realtimeTask = asyncio.create_task(webtransport_manager.listen())
     # Reclaim FlareSolverr browsers held by sessions whose owning process has exited.
     try:
         from app.services.cloudflare.flaresolverr import flaresolverr
@@ -78,6 +83,7 @@ async def lifespan(app: FastAPI):
     # Shutdown: stop the pending binding retry, then close the pool and HTTP client
     bindingTask.cancel()
     hardeningTask.cancel()
+    realtimeTask.cancel()
     if jellyfinTask:
         jellyfinTask.cancel()
     await close_pool()

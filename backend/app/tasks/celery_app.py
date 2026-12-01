@@ -37,6 +37,9 @@ async def releasePassLock(cache: Any, key: str, token: str) -> bool:
     return bool(await cache.eval(_RELEASE_LOCK_SCRIPT, 1, key, token))
 
 
+LIBRARY_IMPORT_TIME_LIMIT = 12 * 60 * 60
+LIBRARY_IMPORT_SOFT_TIME_LIMIT = LIBRARY_IMPORT_TIME_LIMIT - 30 * 60
+
 # Persistent event loop for Celery tasks - avoids creating/destroying loops
 _celeryLoop: asyncio.AbstractEventLoop | None = None
 
@@ -77,6 +80,7 @@ celery_app = Celery(
         "app.tasks.mesh_peers",
         "app.tasks.mesh_partitions",
         "app.tasks.proactive_indexing",
+        "app.tasks.library_import",
     ],
 )
 
@@ -120,6 +124,15 @@ celery_app.conf.update(
         "app.tasks.mesh_partitions.keep_mesh_partitions": {
             "time_limit": MESH_TASK_TIME_LIMIT,
             "soft_time_limit": MESH_TASK_SOFT_TIME_LIMIT,
+        },
+        # A library import walks and copies whole music folders, which runs far longer than a monitor.
+        "app.tasks.library_import.run_music_scan": {
+            "time_limit": LIBRARY_IMPORT_TIME_LIMIT,
+            "soft_time_limit": LIBRARY_IMPORT_SOFT_TIME_LIMIT,
+        },
+        "app.tasks.library_import.run_music_import": {
+            "time_limit": LIBRARY_IMPORT_TIME_LIMIT,
+            "soft_time_limit": LIBRARY_IMPORT_SOFT_TIME_LIMIT,
         },
     },
 )

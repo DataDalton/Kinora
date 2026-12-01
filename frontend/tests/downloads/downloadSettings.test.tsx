@@ -1,4 +1,5 @@
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import api from "@/lib/api";
 import DownloadSettingsPage from "@/app/downloads/settings/page";
@@ -142,5 +143,61 @@ describe("download settings page", () => {
 				enabled: true,
 			}),
 		);
+	});
+
+	test("a save puts the saved values in the cache the form is filled from", async () => {
+		// The server answers later reads with what was last saved.
+		let saved: Partial<DownloadSettings> = {};
+		put.mockImplementation(async (url: string, body: unknown) => {
+			if (url === "/downloads/settings") {
+				saved = body as Partial<DownloadSettings>;
+			}
+			return { data: { success: true } };
+		});
+		get.mockImplementation(async (url: string) => {
+			if (url === "/downloads/settings")
+				return { data: { ...SETTINGS, ...saved } };
+			if (url === "/downloads/indexer-rules") return { data: [] };
+			throw new Error(`unexpected request ${url}`);
+		});
+		const { queryClient, unmount } = renderWithClient(
+			<DownloadSettingsPage />,
+		);
+		const [setRatio] = await screen.findAllByText("Set a limit");
+		fireEvent.click(setRatio);
+		fireEvent.click(screen.getByText("Save"));
+		await waitFor(() =>
+			expect(put).toHaveBeenCalledWith(
+				"/downloads/settings",
+				expect.objectContaining({ seed_ratio_limit: 2 }),
+			),
+		);
+		await waitFor(() =>
+			expect(
+				queryClient.getQueryData<DownloadSettings>([
+					"download-settings",
+				])?.seed_ratio_limit,
+			).toBe(2),
+		);
+
+		// Opening the page again fills the form from the cache with the saved ratio, even
+		// while the refetch of the settings has not answered.
+		unmount();
+		get.mockImplementation((url: string) => {
+			if (url === "/downloads/settings") return new Promise(() => {});
+			if (url === "/downloads/indexer-rules")
+				return Promise.resolve({ data: [] });
+			return Promise.reject(new Error(`unexpected request ${url}`));
+		});
+		render(
+			<QueryClientProvider client={queryClient}>
+				<DownloadSettingsPage />
+			</QueryClientProvider>,
+		);
+		// Only the two time limits are still unset, and the ratio shows its saved value.
+		await waitFor(() =>
+			expect(screen.getAllByText("Set a limit")).toHaveLength(2),
+		);
+		expect(screen.getAllByDisplayValue("2").length).toBeGreaterThan(0);
 	});
 });

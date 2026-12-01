@@ -4,6 +4,7 @@ from datetime import datetime
 from app.core.cache import cacheGet, cacheSet, CACHE_TTL_LONG
 from app.core.http_client import http_get
 from app.services import metadata_cache
+from app.services.indexers.custom import pacing
 
 # Detail records (artist/album/track) are effectively immutable, so their
 # persistent rows stay valid for a week. Searches and charts keep the normal TTL.
@@ -11,6 +12,27 @@ DETAIL_PERSIST_TTL = 7 * 86400
 
 # Endpoint prefixes whose payloads change over time and keep the short TTL.
 _VOLATILE_PREFIXES = ("search/", "chart", "genre", "radio")
+
+# Deezer limits how many requests one address sends in a short window. Every request takes a
+# slot in one schedule shared through the cache by the API and every worker, spaced so the
+# window's quota is never exceeded.
+PACE_KEY = "metadata:deezer:pace"
+QUOTA_REQUESTS = 50
+QUOTA_WINDOW_SECONDS = 5.0
+REQUEST_SPACING_SECONDS = QUOTA_WINDOW_SECONDS / QUOTA_REQUESTS
+# Deezer answers an exceeded quota with HTTP 200 and an error of this code. The request is
+# retried after a pause that doubles on each attempt, and the pause holds every other request too.
+QUOTA_ERROR_CODE = 4
+QUOTA_RETRIES = 3
+QUOTA_BACKOFF_SECONDS = QUOTA_WINDOW_SECONDS
+# Tracks asked for per page of an album's track list, enough for a whole album in one page.
+ALBUM_TRACK_PAGE_SIZE = 1000
+
+
+def isQuotaError(data: Any) -> bool:
+    """Whether a Deezer answer reports an exceeded request quota."""
+    error = data.get("error") if isinstance(data, dict) else None
+    return isinstance(error, dict) and error.get("code") == QUOTA_ERROR_CODE
 
 
 class DeezerService:
@@ -40,15 +62,20 @@ class DeezerService:
             await cacheSet(cache_key, persisted, expire=CACHE_TTL_LONG)
             return persisted
 
-        try:
-            response = await http_get(f"{self.BASE_URL}/{endpoint}", params=params)
-            response.raise_for_status()
-            data = response.json()
-        except Exception:
-            stale = await metadata_cache.getStale(cache_key)
-            if stale is not None:
-                return stale
-            raise
+        for attempt in range(QUOTA_RETRIES + 1):
+            await pacing.waitForKeySlot(PACE_KEY, "Deezer", REQUEST_SPACING_SECONDS)
+            try:
+                response = await http_get(f"{self.BASE_URL}/{endpoint}", params=params)
+                response.raise_for_status()
+                data = response.json()
+            except Exception:
+                stale = await metadata_cache.getStale(cache_key)
+                if stale is not None:
+                    return stale
+                raise
+            if not isQuotaError(data) or attempt == QUOTA_RETRIES:
+                break
+            await pacing.pushBackKey(PACE_KEY, QUOTA_BACKOFF_SECONDS * 2**attempt)
 
         if "error" in data:
             raise ValueError(f"Deezer API error: {data['error'].get('message', 'Unknown error')}")
@@ -100,9 +127,25 @@ class DeezerService:
 
     async def get_album(self, album_id: int) -> Dict[str, Any]:
         """
-        Get detailed album information including tracks
+        Get detailed album information including tracks. The tracks listed here carry no disc
+        number, position or ISRC, which get_album_tracks provides.
         """
         return await self._request(f"album/{album_id}")
+
+    async def get_album_tracks(self, album_id: int) -> List[Dict[str, Any]]:
+        """
+        Every track of an album from album/{id}/tracks, each with its disk_number,
+        track_position and isrc. Further pages are followed while Deezer names a next page.
+        """
+        tracks: List[Dict[str, Any]] = []
+        while True:
+            data = await self._request(
+                f"album/{album_id}/tracks", {"limit": ALBUM_TRACK_PAGE_SIZE, "index": len(tracks)}
+            )
+            page = data.get("data", [])
+            tracks.extend(page)
+            if not page or not data.get("next"):
+                return tracks
 
     async def search_track(self, query: str, limit: int = 25) -> List[Dict[str, Any]]:
         """

@@ -59,12 +59,46 @@ def testDatabaseUrl(database: str = TEST_DATABASE) -> str:
     return f"postgresql://{TEST_ROLE}:{TEST_PASSWORD}@{POSTGRES_HOST}:{POSTGRES_PORT}/{database}"
 
 
-def _takeRedisIndex() -> int:
-    """Claim the first empty Dragonfly index in the test range with a lock key, so parallel sessions never share one."""
+def _testIndexClient(index: int):
     import redis
 
+    return redis.Redis.from_url(urlunsplit(_redisBase._replace(path=f"/{index}")))
+
+
+def activeSessionTags() -> set[str]:
+    """Tags of the sessions that hold the lock of a Dragonfly index in the test range, which are the running ones."""
+    tags = set()
     for index in REDIS_TEST_INDEXES:
-        client = redis.Redis.from_url(urlunsplit(_redisBase._replace(path=f"/{index}")))
+        client = _testIndexClient(index)
+        try:
+            owner = client.get(REDIS_LOCK_KEY)
+        finally:
+            client.close()
+        if owner:
+            tags.add(owner.decode())
+    return tags
+
+
+def _clearStaleIndexes() -> None:
+    """
+    Empty each index in the test range that holds keys but no lock. Those keys belong to a session
+    that was killed before it released its index, whose lock has since expired, and an index with
+    keys in it is never claimed again.
+    """
+    for index in REDIS_TEST_INDEXES:
+        client = _testIndexClient(index)
+        try:
+            if client.dbsize() > 0 and client.get(REDIS_LOCK_KEY) is None:
+                client.flushdb()
+        finally:
+            client.close()
+
+
+def _takeRedisIndex() -> int:
+    """Claim the first empty Dragonfly index in the test range with a lock key, so parallel sessions never share one."""
+    _clearStaleIndexes()
+    for index in REDIS_TEST_INDEXES:
+        client = _testIndexClient(index)
         try:
             if client.set(REDIS_LOCK_KEY, SESSION_TAG, nx=True, ex=6 * 3600) and client.dbsize() == 1:
                 return index

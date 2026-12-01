@@ -121,8 +121,7 @@ async def create_notification(
     try:
         from app.core.webtransport import webtransport_manager
 
-        for user_id in webtransport_manager.get_active_users():
-            await webtransport_manager.send_notification(user_id, notification)
+        await webtransport_manager.broadcast_notification(notification)
     except Exception as e:
         logger.debug(f"Failed to push notification: {e}")
 

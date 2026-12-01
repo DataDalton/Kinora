@@ -49,7 +49,8 @@ interface DownloadHistoryEntry {
 }
 
 interface DownloadHistoryPanelProps {
-	mediaType: "movie" | "show" | "anime" | "album" | "track";
+	// A track lists its album's downloads and an artist the downloads of all its albums.
+	mediaType: "movie" | "show" | "anime" | "album" | "track" | "artist";
 	mediaId: number;
 	defaultExpanded?: boolean;
 }

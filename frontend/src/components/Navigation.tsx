@@ -107,10 +107,14 @@ export default function Navigation() {
 	}, []);
 
 	useEffect(() => {
+		// Aborted when the query changes, so a slow response for an older query never
+		// replaces the results for the current one.
+		const controller = new AbortController();
 		const searchLibrary = async () => {
 			if (searchQuery.trim().length < 2) {
 				setSearchResults([]);
 				setShowDropdown(false);
+				setIsSearching(false);
 				return;
 			}
 
@@ -118,7 +122,9 @@ export default function Navigation() {
 			try {
 				const response = await api.get("/library-search", {
 					params: { query: searchQuery, limit: 5 },
+					signal: controller.signal,
 				});
+				if (controller.signal.aborted) return;
 
 				// Transform results to match existing format
 				const results = response.data.map((item: any) => ({
@@ -130,15 +136,19 @@ export default function Navigation() {
 				setSearchResults(results);
 				setShowDropdown(true);
 			} catch (error) {
+				if (controller.signal.aborted) return;
 				console.error("Search error:", error);
 				setSearchResults([]);
 			} finally {
-				setIsSearching(false);
+				if (!controller.signal.aborted) setIsSearching(false);
 			}
 		};
 
 		const debounce = setTimeout(searchLibrary, 300);
-		return () => clearTimeout(debounce);
+		return () => {
+			clearTimeout(debounce);
+			controller.abort();
+		};
 	}, [searchQuery]);
 
 	const handleLogout = () => {

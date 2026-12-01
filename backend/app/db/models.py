@@ -660,6 +660,7 @@ downloadHistory = Table(
     Column("error_message", Text),
     Column("started_at", DateTime, server_default=func.now()),
     Column("completed_at", DateTime),
+    Column("import_retry_started_at", DateTime),
     Column("episode_id", Integer),
     # Ids of every episode a show or anime download covers, read from the release name
     Column("episode_ids", ARRAY(Integer)),
@@ -866,6 +867,32 @@ transcodingJobs = Table(
     Index("idx_transcoding_jobs_user", "user_id"),
     Index("idx_transcoding_jobs_media", "media_id", "media_type"),
     Index("idx_transcoding_jobs_created", "created_at"),
+)
+
+# Music library scans and imports that run as background jobs, with their progress and result
+libraryImportJobs = Table(
+    "library_import_jobs",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("kind", String(30), nullable=False),
+    Column("status", String(20), nullable=False, server_default="queued"),
+    Column("directory_path", String(1000), nullable=False),
+    Column("request", JSONB),
+    Column("result", JSONB),
+    Column("error", Text),
+    Column("files_total", Integer, nullable=False, server_default="0"),
+    Column("files_scanned", Integer, nullable=False, server_default="0"),
+    Column("albums_total", Integer, nullable=False, server_default="0"),
+    Column("albums_matched", Integer, nullable=False, server_default="0"),
+    Column("files_imported", Integer, nullable=False, server_default="0"),
+    Column("files_processed", Integer, nullable=False, server_default="0"),
+    Column("cancel_requested", Boolean, nullable=False, server_default="false"),
+    Column("celery_task_id", String(255)),
+    Column("user_id", Integer, ForeignKey("users.id", ondelete="SET NULL")),
+    Column("created_at", DateTime, server_default=func.now(), nullable=False),
+    Column("updated_at", DateTime, server_default=func.now(), nullable=False),
+    Column("finished_at", DateTime),
+    Index("idx_library_import_jobs_status", "status"),
 )
 
 # Transcoding progress table

@@ -13,7 +13,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field, create_model
 
 from app.services.indexers.names import BUILTIN_INDEXERS
-from app.api.v1.endpoints.auth import get_current_user, require_permission
+from app.api.v1.endpoints.auth import check_media_permission, get_current_user, require_permission
+from app.core.permissions import mediaPermission
 from app.db import get_db
 from app.services.mesh import (
     backup,
@@ -44,10 +45,10 @@ from app.core.clock import utcNowNaive
 router = APIRouter()
 
 PERMISSION = "system.settings"
+# Download holds belong to the download pipeline, so they follow the downloads permission.
+HOLDS_PERMISSION = "system.downloads"
 
-# The mesh node writes a heartbeat this often, so a heartbeat older than a few of these
-# means it is not running.
-NODE_STALE_SECONDS = 90
+NODE_STALE_SECONDS = membership.NODE_STALE_SECONDS
 # Shown once the heartbeat stops. The node cannot write it itself, because a node whose VPN
 # container was recreated has lost its network along with the database.
 NODE_GONE_ERROR = (
@@ -526,7 +527,14 @@ async def revoke_invite(
     current_user=Depends(require_permission(PERMISSION)),
     conn: asyncpg.Connection = Depends(get_db),
 ):
-    await conn.execute("UPDATE mesh_invites SET revoked_at = NOW() WHERE id = $1 AND mesh_id = $2", inviteId, meshId)
+    await _meshOr404(conn, meshId)
+    result = await conn.execute(
+        "UPDATE mesh_invites SET revoked_at = NOW() WHERE id = $1 AND mesh_id = $2 AND revoked_at IS NULL",
+        inviteId,
+        meshId,
+    )
+    if result == "UPDATE 0":
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invite not found or already revoked")
     return {"success": True}
 
 
@@ -771,11 +779,17 @@ async def better_release_hints(
 ):
     """
     Releases members have that score higher under this instance's profile than the file it
-    has, for one item or for the whole library. Shown only, nothing is downloaded.
+    has, for one item or for the whole library. Shown only, nothing is downloaded. One item
+    needs the view permission of its library, and the whole library list keeps only items of
+    libraries the user can view.
     """
     if (media_type is None) != (media_id is None):
         raise _refuse(ValueError("Give both the media type and the media id, or neither"))
-    return await hints.computeHints(conn, media_type, media_id)
+    if media_type is not None:
+        check_media_permission(current_user, media_type, "view")
+    found = await hints.computeHints(conn, media_type, media_id)
+    held = set(getattr(current_user, "permissions", None) or [])
+    return [hint for hint in found if mediaPermission(hint.get("media_type"), "view") in held]
 
 
 # This instance's key
@@ -1135,7 +1149,7 @@ async def mesh_activity(
 
 @router.get("/holds")
 async def download_holds(
-    current_user=Depends(get_current_user),
+    current_user=Depends(require_permission(HOLDS_PERMISSION)),
     conn: asyncpg.Connection = Depends(get_db),
 ):
     """Automatic downloads held for a fresh malware report now, and those settled lately, for the activity page."""
@@ -1171,7 +1185,8 @@ class IndexerSharingUpdate(BaseModel):
     share: bool
 
 
-@router.put("/indexers/{indexer}")
+# The path converter keeps custom indexer names that contain a slash in one parameter.
+@router.put("/indexers/{indexer:path}")
 async def update_indexer_sharing(
     indexer: str,
     body: IndexerSharingUpdate,

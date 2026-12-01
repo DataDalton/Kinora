@@ -12,7 +12,15 @@ from app.schemas.permission import (
     PermissionGroupUpdate,
     PermissionGroupSimple,
 )
-from app.core.permissions import PERMISSIONS, impliedPermissions, unknownPermissions, userHasPermission
+from app.core.permissions import (
+    ADMIN_PERMISSION,
+    PERMISSIONS,
+    countAdminUsers,
+    groupsGrantAdmin,
+    impliedPermissions,
+    unknownPermissions,
+    userHasPermission,
+)
 from app.core.auth_cache import bumpAuthVersion
 
 router = APIRouter()
@@ -31,6 +39,15 @@ def rejectUnknownPermissions(names: List[str]) -> None:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid permission names: {', '.join(invalidNames)}"
         )
+
+
+def requireAdminCaller(current_user: User, detail: str) -> None:
+    """Raise 403 with detail unless the caller holds ADMIN_PERMISSION."""
+    if ADMIN_PERMISSION not in (getattr(current_user, "permissions", None) or []):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
+
+
+ADMIN_GROUP_DETAIL = "Only administrators can change a group that grants administrator access"
 
 
 async def require_user_manage_permission(
@@ -129,6 +146,8 @@ async def create_permission_group(
         )
 
     rejectUnknownPermissions(group_data.permissionNames)
+    if ADMIN_PERMISSION in (group_data.permissionNames or []):
+        requireAdminCaller(current_user, ADMIN_GROUP_DETAIL)
 
     # Create the group
     groupRow = await conn.fetchrow(
@@ -246,6 +265,21 @@ async def update_permission_group(
     if group_data.permissionNames is not None:
         rejectUnknownPermissions(group_data.permissionNames)
 
+    grantsAdminNow = await groupsGrantAdmin(conn, [group_id])
+    if grantsAdminNow or ADMIN_PERMISSION in (group_data.permissionNames or []):
+        requireAdminCaller(current_user, ADMIN_GROUP_DETAIL)
+
+    removesAdmin = (
+        grantsAdminNow
+        and group_data.permissionNames is not None
+        and ADMIN_PERMISSION not in group_data.permissionNames
+    )
+    if removesAdmin and await countAdminUsers(conn, excludeGroupId=group_id) == 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Cannot remove administrator access from the only group that grants it to an active user",
+        )
+
     # Build update query for non-system groups
     updateFields = []
     updateValues = []
@@ -289,17 +323,15 @@ async def update_permission_group(
             group_id,
         )
 
-    # Update permissions if provided
+    # Update permissions if provided, replacing the old set in one transaction
     if group_data.permissionNames is not None:
-        # Delete existing permissions
-        await conn.execute("DELETE FROM permission_group_permissions WHERE group_id = $1", group_id)
-
-        # Add new permissions
-        if group_data.permissionNames:
-            await conn.executemany(
-                "INSERT INTO permission_group_permissions (group_id, permission_name) VALUES ($1, $2)",
-                [(group_id, perm) for perm in group_data.permissionNames],
-            )
+        async with conn.transaction():
+            await conn.execute("DELETE FROM permission_group_permissions WHERE group_id = $1", group_id)
+            if group_data.permissionNames:
+                await conn.executemany(
+                    "INSERT INTO permission_group_permissions (group_id, permission_name) VALUES ($1, $2)",
+                    [(group_id, perm) for perm in dict.fromkeys(group_data.permissionNames)],
+                )
 
     await bumpAuthVersion()
 
@@ -347,6 +379,14 @@ async def delete_permission_group(
 
     if existingGroup["is_system"]:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cannot delete system groups")
+
+    if await groupsGrantAdmin(conn, [group_id]):
+        requireAdminCaller(current_user, ADMIN_GROUP_DETAIL)
+        if await countAdminUsers(conn, excludeGroupId=group_id) == 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Cannot delete the only group that grants administrator access to an active user",
+            )
 
     # Remove all user associations first
     await conn.execute("DELETE FROM user_groups WHERE group_id = $1", group_id)

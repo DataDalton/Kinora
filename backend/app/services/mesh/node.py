@@ -69,6 +69,7 @@ Run it with python -m app.services.mesh.node.
 import argparse
 import asyncio
 import datetime
+import errno
 import hmac
 import json
 import logging
@@ -95,6 +96,7 @@ from app.services.mesh import (
     globalnet,
     insight,
     keys,
+    localports,
     membership,
     notify,
     peers,
@@ -975,8 +977,10 @@ class MeshNode:
                 )
             except OSError as e:
                 self.server = None
-                self.stateError = f"Could not listen on mesh port {port}. {e.strerror or e}"
                 self.active = False
+                self.stateError = f"Could not listen on mesh port {port}. {e.strerror or e}"
+                if e.errno == errno.EADDRINUSE:
+                    self.stateError = await self._releasePort(port) or self.stateError
                 logger.warning(self.stateError)
                 return
             self.port = port
@@ -1004,6 +1008,26 @@ class MeshNode:
             self.connectNow.set()
             self.spawn(self._guarded("address", self.addressTick))
         self.stateError = None
+
+    async def _releasePort(self, port: int) -> Optional[str]:
+        """
+        Free a mesh port held by outgoing connections, see localports. Connections of this
+        process are shut down so the next lifecycle pass can listen. Returns the state error to
+        show, or None when no connection holds the port.
+        """
+        holders = await asyncio.to_thread(localports.releaseOwnConnections, port)
+        if holders.own:
+            logger.info(
+                f"Closed {holders.own} outgoing connections of the mesh node that held mesh port {port}. "
+                "They reconnect from other ports"
+            )
+            return f"Mesh port {port} was held by an outgoing connection of this instance, which was closed. Listening on the next try"
+        if holders.other:
+            return (
+                f"Mesh port {port} is held by an outgoing connection of another program sharing the network, "
+                "usually qBittorrent behind the VPN. Listening once that connection ends"
+            )
+        return None
 
     def _renewTls(self) -> None:
         """

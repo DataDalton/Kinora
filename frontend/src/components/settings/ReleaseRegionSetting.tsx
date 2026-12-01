@@ -5,6 +5,7 @@ import { Globe, Loader2 } from "lucide-react";
 import { api } from "@/lib/api";
 import { useToast } from "@/components/toast/ToastProvider";
 import SelectDropdown from "@/components/SelectDropdown";
+import { apiErrorMessage } from "@/lib/apiError";
 
 interface ReleaseRegionCountry {
 	code: string;
@@ -43,7 +44,7 @@ export default function ReleaseRegionSetting() {
 		},
 		onError: (error: any) => {
 			toast.error("Couldn't save the release dates country", {
-				description: error.response?.data?.detail,
+				description: apiErrorMessage(error, ""),
 			});
 		},
 	});

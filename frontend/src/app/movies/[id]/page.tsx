@@ -6,6 +6,7 @@ import { useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
+import { invalidateMediaItem } from "@/lib/mediaQueries";
 import PageHeader from "@/components/PageHeader";
 import DeleteConfirmModal from "@/components/DeleteConfirmModal";
 import InteractiveSearchModal from "@/components/InteractiveSearchModal";
@@ -156,7 +157,7 @@ export default function MovieDetailPage() {
 			return response.data;
 		},
 		onSuccess: () => {
-			queryClient.invalidateQueries({ queryKey: ["movie", movieId] });
+			invalidateMediaItem(queryClient, "movie", movieId);
 		},
 	});
 
@@ -168,7 +169,7 @@ export default function MovieDetailPage() {
 			return response.data;
 		},
 		onSuccess: () => {
-			queryClient.invalidateQueries({ queryKey: ["movie", movieId] });
+			invalidateMediaItem(queryClient, "movie", movieId);
 			queryClient.invalidateQueries({
 				queryKey: ["movie-credits", movieId],
 			});
@@ -181,7 +182,7 @@ export default function MovieDetailPage() {
 			return response.data;
 		},
 		onSuccess: () => {
-			queryClient.invalidateQueries({ queryKey: ["movie", movieId] });
+			invalidateMediaItem(queryClient, "movie", movieId);
 			queryClient.invalidateQueries({
 				queryKey: ["files", "movie", movieId],
 			});
@@ -197,6 +198,7 @@ export default function MovieDetailPage() {
 		},
 		onSuccess: () => {
 			queryClient.invalidateQueries({ queryKey: ["movies"] });
+			queryClient.invalidateQueries({ queryKey: ["recent-all"] });
 			router.push("/movies");
 		},
 	});
@@ -232,7 +234,7 @@ export default function MovieDetailPage() {
 	};
 
 	const handleMonitoringUpdate = () => {
-		queryClient.invalidateQueries({ queryKey: ["movie", movieId] });
+		invalidateMediaItem(queryClient, "movie", movieId);
 	};
 
 	if (movieLoading) {
@@ -748,9 +750,7 @@ export default function MovieDetailPage() {
 				mediaId={movie.id}
 				mediaTitle={movie.title}
 				onImportComplete={() => {
-					queryClient.invalidateQueries({
-						queryKey: ["movie", movieId],
-					});
+					invalidateMediaItem(queryClient, "movie", movieId);
 					queryClient.invalidateQueries({
 						queryKey: ["files", "movie", movieId],
 					});

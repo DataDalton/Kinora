@@ -24,6 +24,29 @@ async def test_owner_is_the_admin_member(txConn):
 
 async def test_invite_needs_a_published_address(txConn):
     owner = makeIdentity("Owner")
+    await txConn.execute("UPDATE mesh_settings SET node_host = NULL, node_port = NULL WHERE id = 1")
+    meshId = await membership.createMesh(txConn, owner, "Test mesh")
+    assert await isRefused(membership.createInvite(txConn, owner, meshId, 1, 1))
+
+
+async def test_a_mesh_created_while_the_node_runs_can_invite_at_once(txConn, allowPrivateAddresses):
+    owner = makeIdentity("Owner")
+    await txConn.execute(
+        "UPDATE mesh_settings SET node_host = '5.6.7.8', node_port = 41000, "
+        "node_seen_at = (NOW() AT TIME ZONE 'UTC') WHERE id = 1"
+    )
+    meshId = await membership.createMesh(txConn, owner, "Test mesh")
+    invite = membership.decodeInvite(await membership.createInvite(txConn, owner, meshId, 1, 1))
+    assert (invite["peers"][0]["host"], invite["peers"][0]["port"]) == ("5.6.7.8", 41000)
+
+
+async def test_a_stale_node_heartbeat_publishes_no_address(txConn):
+    owner = makeIdentity("Owner")
+    await txConn.execute(
+        "UPDATE mesh_settings SET node_host = '5.6.7.8', node_port = 41000, "
+        "node_seen_at = (NOW() AT TIME ZONE 'UTC') - make_interval(secs => $1) WHERE id = 1",
+        membership.NODE_STALE_SECONDS + 1,
+    )
     meshId = await membership.createMesh(txConn, owner, "Test mesh")
     assert await isRefused(membership.createInvite(txConn, owner, meshId, 1, 1))
 

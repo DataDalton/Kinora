@@ -3,6 +3,7 @@
 import { useState, useRef, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
+import { usePermissions } from "@/contexts/PermissionContext";
 import { Tag, X, Plus, ChevronDown, Check, Palette } from "lucide-react";
 
 interface TagItem {
@@ -45,6 +46,10 @@ export default function TagsEditor({
 	const inputRef = useRef<HTMLInputElement>(null);
 
 	const queryClient = useQueryClient();
+	// Adding, removing and creating tags need manage permission for the media type.
+	// Without it the tags are listed read-only.
+	const { canManage } = usePermissions();
+	const canEditTags = canManage(mediaType);
 
 	const { data: mediaTags, refetch: refetchMediaTags } = useQuery({
 		queryKey: ["tags", "media", mediaType, mediaId],
@@ -194,14 +199,16 @@ export default function TagsEditor({
 							}}
 						>
 							{tag.name}
-							<button
-								onClick={() => handleRemoveTag(tag.id)}
-								disabled={removeTagMutation.isPending}
-								className="p-0.5 rounded-full hover:bg-black/20 transition cursor-pointer"
-								title="Remove tag"
-							>
-								<X className="w-3 h-3" />
-							</button>
+							{canEditTags && (
+								<button
+									onClick={() => handleRemoveTag(tag.id)}
+									disabled={removeTagMutation.isPending}
+									className="p-0.5 rounded-full hover:bg-black/20 transition cursor-pointer"
+									title="Remove tag"
+								>
+									<X className="w-3 h-3" />
+								</button>
+							)}
 						</span>
 					))
 				) : (
@@ -211,179 +218,181 @@ export default function TagsEditor({
 				)}
 			</div>
 
-			<div className="relative" ref={dropdownRef}>
-				<button
-					onClick={() => setIsDropdownOpen(!isDropdownOpen)}
-					className="flex items-center gap-2 px-3 py-1.5 bg-muted hover:bg-muted/80 rounded-lg transition text-sm cursor-pointer"
-				>
-					<Plus className="w-4 h-4" />
-					Add Tag
-					<ChevronDown
-						className={`w-4 h-4 transition-transform ${isDropdownOpen ? "rotate-180" : ""}`}
-					/>
-				</button>
+			{canEditTags && (
+				<div className="relative" ref={dropdownRef}>
+					<button
+						onClick={() => setIsDropdownOpen(!isDropdownOpen)}
+						className="flex items-center gap-2 px-3 py-1.5 bg-muted hover:bg-muted/80 rounded-lg transition text-sm cursor-pointer"
+					>
+						<Plus className="w-4 h-4" />
+						Add Tag
+						<ChevronDown
+							className={`w-4 h-4 transition-transform ${isDropdownOpen ? "rotate-180" : ""}`}
+						/>
+					</button>
 
-				{isDropdownOpen && (
-					<div className="absolute z-10 mt-2 w-64 bg-background rounded-lg border border-border shadow-xl">
-						{!isCreating ? (
-							<>
-								<div className="p-2">
-									<input
-										type="text"
-										value={searchQuery}
-										onChange={(e) =>
-											setSearchQuery(e.target.value)
-										}
-										placeholder="Search tags..."
-										className="w-full px-3 py-2 bg-muted border border-border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary"
-									/>
-								</div>
-
-								<div className="max-h-48 overflow-y-auto">
-									{filteredTags.length > 0 ? (
-										filteredTags.map((tag) => (
-											<button
-												key={tag.id}
-												onClick={() =>
-													handleAddTag(tag.id)
-												}
-												disabled={
-													addTagMutation.isPending
-												}
-												className="w-full flex items-center gap-2 px-3 py-2 hover:bg-muted transition text-left text-sm cursor-pointer"
-											>
-												<span
-													className="w-3 h-3 rounded-full flex-shrink-0"
-													style={{
-														backgroundColor:
-															tag.color ||
-															"#6b7280",
-													}}
-												/>
-												<span className="truncate">
-													{tag.name}
-												</span>
-											</button>
-										))
-									) : (
-										<div className="px-3 py-2 text-sm text-muted-foreground">
-											{searchQuery
-												? "No matching tags"
-												: "No available tags"}
-										</div>
-									)}
-								</div>
-
-								<div className="border-t border-border p-2">
-									<button
-										onClick={() => {
-											setIsCreating(true);
-											setNewTagName(searchQuery);
-										}}
-										className="w-full flex items-center gap-2 px-3 py-2 hover:bg-muted rounded-lg transition text-sm text-primary cursor-pointer"
-									>
-										<Plus className="w-4 h-4" />
-										Create new tag
-										{searchQuery && ` "${searchQuery}"`}
-									</button>
-								</div>
-							</>
-						) : (
-							<div className="p-3 space-y-3">
-								<div>
-									<label className="block text-xs font-medium text-muted-foreground mb-1">
-										Tag Name
-									</label>
-									<input
-										ref={inputRef}
-										type="text"
-										value={newTagName}
-										onChange={(e) =>
-											setNewTagName(e.target.value)
-										}
-										placeholder="Enter tag name..."
-										className="w-full px-3 py-2 bg-muted border border-border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary"
-										onKeyDown={(e) => {
-											if (
-												e.key === "Enter" &&
-												newTagName.trim()
-											) {
-												handleCreateTag();
-											} else if (e.key === "Escape") {
-												setIsCreating(false);
-												setNewTagName("");
+					{isDropdownOpen && (
+						<div className="absolute z-10 mt-2 w-64 bg-background rounded-lg border border-border shadow-xl">
+							{!isCreating ? (
+								<>
+									<div className="p-2">
+										<input
+											type="text"
+											value={searchQuery}
+											onChange={(e) =>
+												setSearchQuery(e.target.value)
 											}
-										}}
-									/>
-								</div>
+											placeholder="Search tags..."
+											className="w-full px-3 py-2 bg-muted border border-border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+										/>
+									</div>
 
-								<div>
-									<label className="block text-xs font-medium text-muted-foreground mb-1">
-										<Palette className="w-3 h-3 inline mr-1" />
-										Color
-									</label>
-									<div className="flex flex-wrap gap-1.5">
-										{defaultColors.map((color) => (
-											<button
-												key={color}
-												onClick={() =>
-													setNewTagColor(color)
-												}
-												className={`w-6 h-6 rounded-full transition-transform cursor-pointer ${
-													newTagColor === color
-														? "scale-110 ring-2 ring-offset-2 ring-offset-background ring-primary"
-														: ""
-												}`}
-												style={{
-													backgroundColor: color,
-												}}
-											>
-												{newTagColor === color && (
-													<Check
-														className="w-4 h-4 mx-auto"
+									<div className="max-h-48 overflow-y-auto">
+										{filteredTags.length > 0 ? (
+											filteredTags.map((tag) => (
+												<button
+													key={tag.id}
+													onClick={() =>
+														handleAddTag(tag.id)
+													}
+													disabled={
+														addTagMutation.isPending
+													}
+													className="w-full flex items-center gap-2 px-3 py-2 hover:bg-muted transition text-left text-sm cursor-pointer"
+												>
+													<span
+														className="w-3 h-3 rounded-full flex-shrink-0"
 														style={{
-															color: getContrastColor(
-																color,
-															),
+															backgroundColor:
+																tag.color ||
+																"#6b7280",
 														}}
 													/>
-												)}
-											</button>
-										))}
+													<span className="truncate">
+														{tag.name}
+													</span>
+												</button>
+											))
+										) : (
+											<div className="px-3 py-2 text-sm text-muted-foreground">
+												{searchQuery
+													? "No matching tags"
+													: "No available tags"}
+											</div>
+										)}
+									</div>
+
+									<div className="border-t border-border p-2">
+										<button
+											onClick={() => {
+												setIsCreating(true);
+												setNewTagName(searchQuery);
+											}}
+											className="w-full flex items-center gap-2 px-3 py-2 hover:bg-muted rounded-lg transition text-sm text-primary cursor-pointer"
+										>
+											<Plus className="w-4 h-4" />
+											Create new tag
+											{searchQuery && ` "${searchQuery}"`}
+										</button>
+									</div>
+								</>
+							) : (
+								<div className="p-3 space-y-3">
+									<div>
+										<label className="block text-xs font-medium text-muted-foreground mb-1">
+											Tag Name
+										</label>
+										<input
+											ref={inputRef}
+											type="text"
+											value={newTagName}
+											onChange={(e) =>
+												setNewTagName(e.target.value)
+											}
+											placeholder="Enter tag name..."
+											className="w-full px-3 py-2 bg-muted border border-border rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-primary"
+											onKeyDown={(e) => {
+												if (
+													e.key === "Enter" &&
+													newTagName.trim()
+												) {
+													handleCreateTag();
+												} else if (e.key === "Escape") {
+													setIsCreating(false);
+													setNewTagName("");
+												}
+											}}
+										/>
+									</div>
+
+									<div>
+										<label className="block text-xs font-medium text-muted-foreground mb-1">
+											<Palette className="w-3 h-3 inline mr-1" />
+											Color
+										</label>
+										<div className="flex flex-wrap gap-1.5">
+											{defaultColors.map((color) => (
+												<button
+													key={color}
+													onClick={() =>
+														setNewTagColor(color)
+													}
+													className={`w-6 h-6 rounded-full transition-transform cursor-pointer ${
+														newTagColor === color
+															? "scale-110 ring-2 ring-offset-2 ring-offset-background ring-primary"
+															: ""
+													}`}
+													style={{
+														backgroundColor: color,
+													}}
+												>
+													{newTagColor === color && (
+														<Check
+															className="w-4 h-4 mx-auto"
+															style={{
+																color: getContrastColor(
+																	color,
+																),
+															}}
+														/>
+													)}
+												</button>
+											))}
+										</div>
+									</div>
+
+									<div className="flex items-center justify-end gap-2 pt-2 border-t border-border">
+										<button
+											onClick={() => {
+												setIsCreating(false);
+												setNewTagName("");
+											}}
+											className="px-3 py-1.5 text-sm hover:bg-muted rounded-lg transition cursor-pointer"
+										>
+											Cancel
+										</button>
+										<button
+											onClick={handleCreateTag}
+											disabled={
+												!newTagName.trim() ||
+												createTagMutation.isPending
+											}
+											className="flex items-center gap-1.5 px-3 py-1.5 bg-primary text-primary-foreground text-sm rounded-lg hover:bg-primary/90 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+										>
+											{createTagMutation.isPending ? (
+												<div className="w-4 h-4 border-2 border-primary-foreground border-t-transparent rounded-full animate-spin" />
+											) : (
+												<Plus className="w-4 h-4" />
+											)}
+											Create
+										</button>
 									</div>
 								</div>
-
-								<div className="flex items-center justify-end gap-2 pt-2 border-t border-border">
-									<button
-										onClick={() => {
-											setIsCreating(false);
-											setNewTagName("");
-										}}
-										className="px-3 py-1.5 text-sm hover:bg-muted rounded-lg transition cursor-pointer"
-									>
-										Cancel
-									</button>
-									<button
-										onClick={handleCreateTag}
-										disabled={
-											!newTagName.trim() ||
-											createTagMutation.isPending
-										}
-										className="flex items-center gap-1.5 px-3 py-1.5 bg-primary text-primary-foreground text-sm rounded-lg hover:bg-primary/90 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-									>
-										{createTagMutation.isPending ? (
-											<div className="w-4 h-4 border-2 border-primary-foreground border-t-transparent rounded-full animate-spin" />
-										) : (
-											<Plus className="w-4 h-4" />
-										)}
-										Create
-									</button>
-								</div>
-							</div>
-						)}
-					</div>
-				)}
-			</div>
+							)}
+						</div>
+					)}
+				</div>
+			)}
 		</div>
 	);
 }

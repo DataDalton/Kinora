@@ -1,8 +1,10 @@
 """
-Library import endpoints for scanning and importing existing media files.
+Library import endpoints for scanning and importing existing media files. They read and move
+files at any server path, so every route needs system.admin.
 """
 
 from fastapi import APIRouter, Depends, HTTPException, status, BackgroundTasks
+from fastapi.concurrency import run_in_threadpool
 from typing import List, Optional
 from pydantic import BaseModel, Field
 import asyncpg
@@ -11,12 +13,12 @@ import shutil
 from datetime import datetime
 
 from app.db import get_db
-from app.api.v1.endpoints.auth import get_current_user
+from app.api.v1.endpoints.auth import require_permission
 from app.schemas.user import User
 from app.services.library_scanner import LibraryScanner
 from app.services.media_matcher import MediaMatcher
 from app.services.file_manager import FileManager
-from app.services import naming_tokens
+from app.services import library_import_jobs, library_paths, media_status, media_types, music_import, naming_tokens
 from pathlib import Path
 from app.schemas.movie import Movie
 from app.schemas.show import Show
@@ -67,7 +69,7 @@ class ImportResponse(BaseModel):
 @router.post("/scan", response_model=ScanResponse)
 async def scan_directory(
     scan_request: ScanRequest,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_permission("system.admin")),
 ):
     """
     Scan a directory for media files and match them to metadata.
@@ -118,7 +120,7 @@ async def scan_directory(
 async def import_files(
     import_request: ImportRequest,
     background_tasks: BackgroundTasks,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_permission("system.admin")),
     conn: asyncpg.Connection = Depends(get_db),
 ):
     """
@@ -149,37 +151,39 @@ async def import_files(
 
         for matched_file in import_request.scanned_files:
             try:
-                # Import based on media type
-                if import_request.media_type == "movie":
-                    result = await _import_movie(
-                        conn=conn,
-                        matched_file=matched_file,
-                        root_folder_path=import_request.root_folder_path,
-                        copy_mode=import_request.copy_mode,
-                        monitored=import_request.monitored,
-                        media_profile_id=import_request.media_profile_id,
-                        file_manager=file_manager,
-                    )
-                elif import_request.media_type == "show":
-                    result = await _import_show(
-                        conn=conn,
-                        matched_file=matched_file,
-                        root_folder_path=import_request.root_folder_path,
-                        copy_mode=import_request.copy_mode,
-                        monitored=import_request.monitored,
-                        media_profile_id=import_request.media_profile_id,
-                        file_manager=file_manager,
-                    )
-                elif import_request.media_type == "anime":
-                    result = await _import_anime(
-                        conn=conn,
-                        matched_file=matched_file,
-                        root_folder_path=import_request.root_folder_path,
-                        copy_mode=import_request.copy_mode,
-                        monitored=import_request.monitored,
-                        media_profile_id=import_request.media_profile_id,
-                        file_manager=file_manager,
-                    )
+                async with conn.transaction():
+                    # Import based on media type. organize_file raises when a move or copy
+                    # fails, which rolls back this file's rows and records it as failed.
+                    if import_request.media_type == "movie":
+                        result = await _import_movie(
+                            conn=conn,
+                            matched_file=matched_file,
+                            root_folder_path=import_request.root_folder_path,
+                            copy_mode=import_request.copy_mode,
+                            monitored=import_request.monitored,
+                            media_profile_id=import_request.media_profile_id,
+                            file_manager=file_manager,
+                        )
+                    elif import_request.media_type == "show":
+                        result = await _import_show(
+                            conn=conn,
+                            matched_file=matched_file,
+                            root_folder_path=import_request.root_folder_path,
+                            copy_mode=import_request.copy_mode,
+                            monitored=import_request.monitored,
+                            media_profile_id=import_request.media_profile_id,
+                            file_manager=file_manager,
+                        )
+                    elif import_request.media_type == "anime":
+                        result = await _import_anime(
+                            conn=conn,
+                            matched_file=matched_file,
+                            root_folder_path=import_request.root_folder_path,
+                            copy_mode=import_request.copy_mode,
+                            monitored=import_request.monitored,
+                            media_profile_id=import_request.media_profile_id,
+                            file_manager=file_manager,
+                        )
 
                 imported_items.append(result)
 
@@ -233,7 +237,7 @@ async def _resolve_movie_dest(conn, matched_file, tmdb_id, media_profile_id, sou
         "tmdb_id": tmdb_id,
         "imdb_id": matched_file.get("imdb_id"),
     }
-    ctx = naming_tokens.build_movie_context(row, source_path, Path(source_path).name)
+    ctx = await naming_tokens.buildContext(naming_tokens.build_movie_context, row, source_path, Path(source_path).name)
     folder_name = naming_tokens.render(folder, ctx, illegal_replacement=illegal, colon_replacement=colon)
     filename = naming_tokens.render(
         naming,
@@ -346,6 +350,45 @@ async def _import_movie(
     return {"id": movie_id, "title": matched_file.get("title"), "file_path": destination_path}
 
 
+async def _recordEpisodeFile(conn, mediaType: str, seriesId: int, scannedFile: dict, path: str, rootFolderId):
+    """
+    Record an imported episode file on its episode row, the way the download import does.
+    A series added by the import has no episode rows yet, so a missing row is created. The
+    series row takes only its status and root folder, and anime also its has_file flag.
+    """
+    episodeTable = media_types.episodeRow(mediaType)
+    table, parentColumn = episodeTable
+    season = scannedFile.get("season") or 1
+    episode = scannedFile.get("episode")
+    size = scannedFile.get("file_size")
+    quality = scannedFile.get("quality")
+    unmatched = await media_status.recordEpisodeFiles(
+        conn, episodeTable, seriesId, [(season, episode, path, size, quality)]
+    )
+    if unmatched:
+        await conn.execute(
+            f"""
+            INSERT INTO {table} ({parentColumn}, season_number, episode_number, monitored,
+                                 has_file, file_path, file_size, quality_detected)
+            VALUES ($1, $2, $3, TRUE, TRUE, $4, $5, $6)
+            """,
+            seriesId,
+            season,
+            episode,
+            path,
+            size,
+            quality,
+        )
+    seriesTable = media_types.BY_KEY[mediaType].table
+    seriesHasFile = ", has_file = TRUE" if mediaType == "anime" else ""
+    await conn.execute(
+        f"UPDATE {seriesTable} SET status = 'completed'{seriesHasFile}, "
+        "root_folder_id = COALESCE(root_folder_id, $1), updated_at = NOW() WHERE id = $2",
+        rootFolderId,
+        seriesId,
+    )
+
+
 async def _resolve_root_folder_id(conn, root_folder_path: str) -> Optional[int]:
     """Resolve the root_folders.id for a destination root path."""
     return await conn.fetchval("SELECT id FROM root_folders WHERE root_path = $1", root_folder_path)
@@ -373,7 +416,9 @@ async def _resolve_show_dest(conn, show_row, scanned_file, media_profile_id, sou
             conn, show_row["id"], season_number, scanned_file.get("episode")
         ),
     }
-    ctx = naming_tokens.build_show_context(show_row, episode_info, source_path, Path(source_path).name)
+    ctx = await naming_tokens.buildContext(
+        naming_tokens.build_show_context, show_row, episode_info, source_path, Path(source_path).name
+    )
     folder_name = naming_tokens.render(folder, ctx, illegal_replacement=illegal, colon_replacement=colon)
     filename = naming_tokens.render(
         naming, ctx, illegal_replacement=illegal, colon_replacement=colon, extension=Path(source_path).suffix
@@ -399,6 +444,8 @@ async def _import_show(
     source_path = scanned_file.get("file_path")
     if not source_path:
         raise ValueError("Scanned file has no path")
+    if scanned_file.get("episode") is None:
+        raise ValueError("The file name holds no episode number")
 
     tmdb_id = matched_file.get("tmdb_id") or matched_file.get("id")
     root_folder_id = await _resolve_root_folder_id(conn, root_folder_path)
@@ -413,9 +460,9 @@ async def _import_show(
                 title, original_title, overview, poster_path, backdrop_path,
                 first_air_date, release_date, genres, rating, vote_count, popularity,
                 tmdb_id, imdb_id, tvdb_id, monitored, media_profile_id, root_folder_id,
-                number_of_seasons, number_of_episodes, has_file, status
+                number_of_seasons, number_of_episodes, status
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
             RETURNING id
             """,
             matched_file.get("title"),
@@ -437,7 +484,6 @@ async def _import_show(
             root_folder_id,
             matched_file.get("number_of_seasons"),
             matched_file.get("number_of_episodes"),
-            True,
             "completed",
         )
         show_id = row["id"]
@@ -460,19 +506,7 @@ async def _import_show(
         operation="move" if copy_mode == "move" else "copy",
     )
 
-    await conn.execute(
-        """
-        UPDATE shows
-        SET file_path = $1, file_size = $2, quality_detected = $3, has_file = TRUE,
-            status = 'completed', root_folder_id = COALESCE(root_folder_id, $4), updated_at = NOW()
-        WHERE id = $5
-        """,
-        destination_path,
-        scanned_file.get("file_size"),
-        scanned_file.get("quality"),
-        root_folder_id,
-        show_id,
-    )
+    await _recordEpisodeFile(conn, "show", show_id, scanned_file, destination_path, root_folder_id)
 
     return {"id": show_id, "title": matched_file.get("title"), "file_path": destination_path}
 
@@ -496,7 +530,9 @@ async def _resolve_anime_dest(conn, anime_row, scanned_file, media_profile_id, s
         "absolute_episode": scanned_file.get("episode"),
         "episode_title": scanned_file.get("episode_title") or "",
     }
-    ctx = naming_tokens.build_anime_context(anime_row, episode_info, source_path, Path(source_path).name)
+    ctx = await naming_tokens.buildContext(
+        naming_tokens.build_anime_context, anime_row, episode_info, source_path, Path(source_path).name
+    )
     folder_name = naming_tokens.render(folder, ctx, illegal_replacement=illegal, colon_replacement=colon)
     filename = naming_tokens.render(
         naming, ctx, illegal_replacement=illegal, colon_replacement=colon, extension=Path(source_path).suffix
@@ -521,6 +557,8 @@ async def _import_anime(
     source_path = scanned_file.get("file_path")
     if not source_path:
         raise ValueError("Scanned file has no path")
+    if scanned_file.get("episode") is None:
+        raise ValueError("The file name holds no episode number")
 
     anilist_id = matched_file.get("anilist_id") or matched_file.get("id")
     root_folder_id = await _resolve_root_folder_id(conn, root_folder_path)
@@ -584,19 +622,7 @@ async def _import_anime(
         operation="move" if copy_mode == "move" else "copy",
     )
 
-    await conn.execute(
-        """
-        UPDATE anime
-        SET file_path = $1, file_size = $2, quality_detected = $3, has_file = TRUE,
-            status = 'completed', root_folder_id = COALESCE(root_folder_id, $4), updated_at = NOW()
-        WHERE id = $5
-        """,
-        destination_path,
-        scanned_file.get("file_size"),
-        scanned_file.get("quality"),
-        root_folder_id,
-        anime_id,
-    )
+    await _recordEpisodeFile(conn, "anime", anime_id, scanned_file, destination_path, root_folder_id)
 
     return {"id": anime_id, "title": matched_file.get("title"), "file_path": destination_path}
 
@@ -604,15 +630,19 @@ async def _import_anime(
 @router.get("/estimate")
 async def estimate_scan(
     directory_path: str,
-    current_user: User = Depends(get_current_user),
+    media_type: Optional[str] = None,
+    current_user: User = Depends(require_permission("system.admin")),
 ):
     """
-    Estimate scan time for a directory.
+    Estimate scan time for a directory. A music estimate counts audio files, every other
+    media type counts video files.
     """
     if not os.path.exists(directory_path):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Directory not found: {directory_path}")
 
     try:
+        if media_type == "music":
+            return await run_in_threadpool(music_import.estimateScan, directory_path)
         scanner = LibraryScanner()
         estimate = scanner.estimate_scan_time(directory_path)
         return estimate
@@ -621,3 +651,257 @@ async def estimate_scan(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Error estimating scan time: {str(e)}"
         )
+
+
+class ScannedTrack(BaseModel):
+    """One audio file found by a music scan, with the details read from its tags and names."""
+
+    file_path: str
+    file_name: Optional[str] = None
+    file_size: Optional[int] = None
+    artist: Optional[str] = None
+    album_artist: Optional[str] = None
+    album: Optional[str] = None
+    disc: Optional[int] = None
+    track: Optional[int] = None
+    title: Optional[str] = None
+    year: Optional[int] = None
+
+
+class MusicScanRequest(BaseModel):
+    """Request to scan a directory for audio files."""
+
+    directory_path: str = Field(..., description="Path to directory to scan")
+    recursive: bool = Field(True, description="Scan subdirectories recursively")
+
+
+class MusicMatchRequest(BaseModel):
+    """Request to match a scanned album's files to a chosen Deezer album."""
+
+    deezer_album_id: int
+    files: List[ScannedTrack]
+
+
+class MusicImportAlbum(BaseModel):
+    """One album to import, by its Deezer id and the files scanned for it."""
+
+    deezer_album_id: int
+    files: List[ScannedTrack]
+
+
+class MusicImportRequest(BaseModel):
+    """Request to import scanned albums into the music library."""
+
+    directory_path: str = Field(..., description="The scanned directory every file must be inside")
+    albums: List[MusicImportAlbum]
+    root_folder_path: str = Field(..., description="Music root folder the files are organized into")
+    copy_mode: str = Field("move", description="File operation: move or copy")
+    media_profile_id: Optional[int] = Field(None, description="Media profile ID for naming conventions")
+    monitored: bool = Field(False, description="Monitor imported albums, so missing tracks are searched")
+    artist_monitored: bool = Field(False, description="Monitor new artists, so their new releases are added")
+
+
+class ImportJobStarted(BaseModel):
+    """A scan or import queued as a background job."""
+
+    job_id: int
+
+
+def _isDirectory(path: str) -> bool:
+    return os.path.isdir(path)
+
+
+async def _requireDirectory(path: str) -> None:
+    """Refuse a path that is not an existing directory."""
+    if not await run_in_threadpool(_isDirectory, path):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Directory not found: {path}")
+
+
+async def _requireMusicRootFolder(conn: asyncpg.Connection, rootFolderPath: str) -> asyncpg.Record:
+    """The music root folder at the given path. Any other path is refused."""
+    if not await run_in_threadpool(os.path.exists, rootFolderPath):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Root folder not found: {rootFolderPath}")
+    rows = await conn.fetch("SELECT id, root_path FROM root_folders WHERE media_type = 'music'")
+
+    def findRoot():
+        resolved = library_paths.resolvePath(rootFolderPath)
+        return next(
+            (row for row in rows if row["root_path"] and library_paths.resolvePath(row["root_path"]) == resolved),
+            None,
+        )
+
+    rootFolder = await run_in_threadpool(findRoot)
+    if not rootFolder:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="The destination must be one of the music root folders"
+        )
+    return rootFolder
+
+
+def _sourceProblem(paths: List[str], directory: str, downloadFolders: List[str], moving: bool) -> Optional[str]:
+    """
+    Why the import's files cannot be used, or None. Every file must sit inside the scanned
+    directory, and a move may not take files from a download folder, where they may still be seeding.
+    """
+    scanned = [library_paths.resolvePath(directory)]
+    for path in paths:
+        if not library_paths.isInsideRoots(path, scanned):
+            return f"{path} is outside the scanned directory {directory}"
+        if moving and library_paths.isInsideRoots(path, downloadFolders):
+            return f"{path} is in a download folder, where it may still be seeding. Import it with copy instead"
+    return None
+
+
+def _queueJob(task, jobId: int) -> str:
+    """Send a job's task to the workers and return its Celery task id."""
+    return task.delay(jobId).id
+
+
+@router.post("/music/scan", response_model=ImportJobStarted, status_code=status.HTTP_202_ACCEPTED)
+async def scanMusicDirectory(
+    scan_request: MusicScanRequest,
+    current_user: User = Depends(require_permission("system.admin")),
+    conn: asyncpg.Connection = Depends(get_db),
+):
+    """
+    Start a background scan of a directory for audio files the library does not track yet.
+    The job groups the files into albums and matches each album to Deezer.
+    """
+    from app.tasks.library_import import run_music_scan
+
+    await _requireDirectory(scan_request.directory_path)
+    jobId = await library_import_jobs.createJob(
+        conn,
+        library_import_jobs.KIND_SCAN,
+        scan_request.directory_path,
+        {"recursive": scan_request.recursive},
+        current_user.id,
+    )
+    await library_import_jobs.setTaskId(conn, jobId, _queueJob(run_music_scan, jobId))
+    return ImportJobStarted(job_id=jobId)
+
+
+@router.post("/music/match")
+async def matchMusicAlbum(
+    match_request: MusicMatchRequest,
+    current_user: User = Depends(require_permission("system.admin")),
+    conn: asyncpg.Connection = Depends(get_db),
+):
+    """Match a scanned album's files to the Deezer album the admin chose."""
+    files = [scanned.model_dump() for scanned in match_request.files]
+    if not files:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="The album has no files")
+    album = music_import.albumFromFiles(files)
+    try:
+        matched = await music_import.matchToDeezerAlbum(album, match_request.deezer_album_id)
+        return (await music_import.markLibraryAlbums(conn, [matched]))[0]
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=f"The Deezer lookup failed because of {e}"
+        )
+
+
+@router.get("/music/search")
+async def searchMusicAlbums(
+    query: str,
+    current_user: User = Depends(require_permission("system.admin")),
+):
+    """Deezer albums for a typed search, for changing a scanned album's match."""
+    if not query.strip():
+        return []
+    try:
+        return await music_import.searchAlbums(query.strip())
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=f"The Deezer search failed because of {e}"
+        )
+
+
+@router.post("/music/import", response_model=ImportJobStarted, status_code=status.HTTP_202_ACCEPTED)
+async def importMusic(
+    import_request: MusicImportRequest,
+    current_user: User = Depends(require_permission("system.admin")),
+    conn: asyncpg.Connection = Depends(get_db),
+):
+    """
+    Start a background import of scanned albums into the music library. Every file must sit
+    inside the scanned directory. Each album runs in its own transaction, so an album that
+    fails leaves the others imported. An import is refused while another one covers the same files.
+    """
+    from app.tasks.library_import import run_music_import
+
+    if import_request.copy_mode not in ["move", "copy"]:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid copy_mode. Must be 'move' or 'copy'"
+        )
+    await _requireDirectory(import_request.directory_path)
+    rootFolder = await _requireMusicRootFolder(conn, import_request.root_folder_path)
+    paths = [scanned.file_path for album in import_request.albums for scanned in album.files]
+    problem = await run_in_threadpool(
+        _sourceProblem,
+        paths,
+        import_request.directory_path,
+        await library_paths.downloadRoots(conn),
+        import_request.copy_mode == "move",
+    )
+    if problem:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=problem)
+
+    request = {
+        "albums": [
+            {"deezer_album_id": album.deezer_album_id, "files": [scanned.model_dump() for scanned in album.files]}
+            for album in import_request.albums
+        ],
+        "root_folder_id": rootFolder["id"],
+        "copy_mode": import_request.copy_mode,
+        "media_profile_id": import_request.media_profile_id,
+        "monitored": import_request.monitored,
+        "artist_monitored": import_request.artist_monitored,
+    }
+    try:
+        jobId = await library_import_jobs.createJob(
+            conn, library_import_jobs.KIND_IMPORT, import_request.directory_path, request, current_user.id
+        )
+    except library_import_jobs.JobConflict as e:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
+    await library_import_jobs.setTaskId(conn, jobId, _queueJob(run_music_import, jobId))
+    return ImportJobStarted(job_id=jobId)
+
+
+@router.get("/jobs/{job_id}")
+async def getImportJob(
+    job_id: int,
+    current_user: User = Depends(require_permission("system.admin")),
+    conn: asyncpg.Connection = Depends(get_db),
+):
+    """A library import job with its status, progress and result."""
+    job = await library_import_jobs.getJob(conn, job_id)
+    if not job:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Import job not found")
+    return library_import_jobs.jobView(job)
+
+
+@router.post("/jobs/{job_id}/cancel")
+async def cancelImportJob(
+    job_id: int,
+    current_user: User = Depends(require_permission("system.admin")),
+    conn: asyncpg.Connection = Depends(get_db),
+):
+    """
+    Stop a library import job. A queued job ends at once. A running job stops at its next
+    check, after the album or batch of files it is working on.
+    """
+    if not await library_import_jobs.getJob(conn, job_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Import job not found")
+    taskId = await library_import_jobs.requestCancel(conn, job_id)
+    if taskId:
+        from app.tasks.celery_app import celery_app
+
+        try:
+            celery_app.control.revoke(taskId)
+        except Exception as e:
+            # The job row is already cancelled, so a task that still starts returns at once.
+            print(f"Could not revoke the task of import job {job_id} because of {e}")
+    return library_import_jobs.jobView(await library_import_jobs.getJob(conn, job_id))

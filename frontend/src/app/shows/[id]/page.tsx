@@ -6,6 +6,7 @@ import { useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
+import { invalidateMediaItem, showSeasonsKey } from "@/lib/mediaQueries";
 import PageHeader from "@/components/PageHeader";
 import DeleteConfirmModal from "@/components/DeleteConfirmModal";
 import InteractiveSearchModal from "@/components/InteractiveSearchModal";
@@ -131,7 +132,7 @@ export default function ShowDetailPage() {
 	});
 
 	const { data: seasonsData } = useQuery({
-		queryKey: ["show-seasons", showId],
+		queryKey: showSeasonsKey(showId),
 		queryFn: async () => {
 			const response = await api.get(`/shows/${showId}/seasons`);
 			return response.data as {
@@ -150,7 +151,7 @@ export default function ShowDetailPage() {
 			return response.data;
 		},
 		onSuccess: () => {
-			queryClient.invalidateQueries({ queryKey: ["show", showId] });
+			invalidateMediaItem(queryClient, "show", showId);
 		},
 	});
 
@@ -162,12 +163,9 @@ export default function ShowDetailPage() {
 			return response.data;
 		},
 		onSuccess: () => {
-			queryClient.invalidateQueries({ queryKey: ["show", showId] });
+			invalidateMediaItem(queryClient, "show", showId);
 			queryClient.invalidateQueries({
 				queryKey: ["show-credits", showId],
-			});
-			queryClient.invalidateQueries({
-				queryKey: ["show-seasons", showId],
 			});
 		},
 	});
@@ -178,10 +176,7 @@ export default function ShowDetailPage() {
 			return response.data;
 		},
 		onSuccess: () => {
-			queryClient.invalidateQueries({ queryKey: ["show", showId] });
-			queryClient.invalidateQueries({
-				queryKey: ["show-seasons", showId],
-			});
+			invalidateMediaItem(queryClient, "show", showId);
 		},
 	});
 
@@ -194,6 +189,7 @@ export default function ShowDetailPage() {
 		},
 		onSuccess: () => {
 			queryClient.invalidateQueries({ queryKey: ["shows"] });
+			queryClient.invalidateQueries({ queryKey: ["recent-all"] });
 			router.push("/shows");
 		},
 	});
@@ -265,7 +261,7 @@ export default function ShowDetailPage() {
 	};
 
 	const handleMonitoringUpdate = () => {
-		queryClient.invalidateQueries({ queryKey: ["show", showId] });
+		invalidateMediaItem(queryClient, "show", showId);
 	};
 
 	if (showLoading) {
@@ -750,12 +746,7 @@ export default function ShowDetailPage() {
 				mediaId={show.id}
 				mediaTitle={show.title}
 				onImportComplete={() => {
-					queryClient.invalidateQueries({
-						queryKey: ["show", showId],
-					});
-					queryClient.invalidateQueries({
-						queryKey: ["show-seasons", showId],
-					});
+					invalidateMediaItem(queryClient, "show", showId);
 				}}
 			/>
 		</div>

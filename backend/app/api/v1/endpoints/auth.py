@@ -1,8 +1,7 @@
-from datetime import datetime, timedelta
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status, Request
 
-from app.core.passkeys import passkeySite
+from app.core.passkeys import authenticationOptions, passkeySite
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 import asyncpg
 from curl_cffi.requests.errors import RequestsError
@@ -17,8 +16,26 @@ from app.core.security import (
     verify_token,
 )
 from app.core.config import settings
-from app.core.forward_auth import detect_forward_auth
-from app.core.oidc import OIDCProvider, create_oidc_provider_from_settings
+from app.core.forward_auth import detect_forward_auth, loadForwardAuthConfig
+from app.core.login_limits import (
+    addressKey,
+    clearFailures,
+    clientAddress,
+    recordFailure,
+    requireNotLocked,
+    requireSharedAddressTurn,
+    secondFactorKey,
+    usernameKey,
+)
+from app.core.oidc import (
+    buildProvider,
+    listProviderIds,
+    loadProviderConfig,
+    providerConfigKey,
+    saveAuthorizationState,
+    saveProviderConfig,
+    takeAuthorizationState,
+)
 from app.core.permissions import (
     FIRST_USER_GROUP,
     SELF_REGISTERED_GROUP,
@@ -35,12 +52,14 @@ from app.schemas.user import (
     UserLogin,
     Token,
     LoginResponse,
+    RefreshRequest,
     TwoFactorChallengeRequest,
     OIDCProviderConfig,
+    OIDCProviderUpdate,
+    OIDCProviderAdmin,
     OIDCProviderPublic,
-    OIDCAuthRequest,
     OIDCCallbackRequest,
-    LinkAuthProviderRequest,
+    OIDCCallbackResult,
     UserAuthProvider,
     UserWithPermissions,
     PermissionGroup,
@@ -50,12 +69,22 @@ from app.schemas.user import (
     CurrentUser,
     AccountRules,
 )
-from app.core.two_factor import verifyTotpOrBackupCode, TOTP_CODE_LENGTH, BACKUP_CODE_LENGTH
+from app.core.two_factor import (
+    BACKUP_CODE_LENGTH,
+    TOTP_CODE_LENGTH,
+    LoginSessionError,
+    createLoginSession,
+    deleteLoginSession,
+    openLoginSession,
+    recordFailedAttempt,
+    verifyTotpOrBackupCode,
+)
 from app.core.auth_cache import getCachedAuthUser, setCachedAuthUser
-import secrets
 
 router = APIRouter()
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
+# Reads a bearer token when one is sent, for routes that also serve signed-out visitors.
+optional_oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login", auto_error=False)
 
 
 REGISTRATION_SETTING_KEY = "allow_user_registration"
@@ -263,15 +292,41 @@ async def register(user_data: UserCreate, conn: asyncpg.Connection = Depends(get
     return User(**dict(user_row))
 
 
+def issueTokens(userId: int, username: str) -> Token:
+    """A new access and refresh token pair for a user."""
+    claims = {"sub": username, "user_id": userId}
+    return Token(access_token=create_access_token(data=claims), refresh_token=create_refresh_token(data=claims))
+
+
+async def webauthnCredentialIds(conn: asyncpg.Connection, userId: int) -> List[str]:
+    """The hex credential ids of a user's registered security keys."""
+    rows = await conn.fetch("SELECT credential_id FROM user_webauthn_credentials WHERE user_id = $1", userId)
+    return [row["credential_id"] for row in rows]
+
+
 @router.post("/login", response_model=LoginResponse)
-async def login(form_data: OAuth2PasswordRequestForm = Depends(), conn: asyncpg.Connection = Depends(get_db)):
+async def login(
+    request: Request,
+    form_data: OAuth2PasswordRequestForm = Depends(),
+    conn: asyncpg.Connection = Depends(get_db),
+):
     """
-    Login with username and password
-    Returns tokens directly if no 2FA, or 2FA challenge if 2FA is enabled
+    Login with username and password. Returns tokens directly when the account has no second
+    factor. Otherwise opens a short sign-in session and returns its token, with security key
+    options when a key is registered. Failed attempts count against the username from the client
+    address and against the address alone, and a locked counter gets a 429. A shared address is
+    throttled instead of locked, as login_limits describes.
     """
+    address = clientAddress(request)
+    passwordCounters = [usernameKey(form_data.username, address), addressKey(address)]
+    await requireNotLocked(passwordCounters)
+    await requireSharedAddressTurn(address)
+
     user_row = await conn.fetchrow("SELECT * FROM users WHERE username = $1", form_data.username)
 
-    if not user_row:
+    if not user_row or not verify_password(form_data.password, user_row["hashed_password"]):
+        await recordFailure(passwordCounters)
+        await requireNotLocked(passwordCounters)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect username or password",
@@ -279,13 +334,6 @@ async def login(form_data: OAuth2PasswordRequestForm = Depends(), conn: asyncpg.
         )
 
     user = dict(user_row)
-
-    if not verify_password(form_data.password, user["hashed_password"]):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Incorrect username or password",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
 
     if not user["is_active"]:
         raise HTTPException(
@@ -297,46 +345,81 @@ async def login(form_data: OAuth2PasswordRequestForm = Depends(), conn: asyncpg.
         "SELECT enabled FROM user_totp WHERE user_id = $1",
         user["id"],
     )
+    credentialIds = await webauthnCredentialIds(conn, user["id"])
 
-    webauthn_count = await conn.fetchval(
-        "SELECT COUNT(*) FROM user_webauthn_credentials WHERE user_id = $1",
-        user["id"],
-    )
-
-    if totp_enabled or webauthn_count > 0:
-        challenge = secrets.token_urlsafe(32)
-        await conn.execute(
-            """
-            INSERT INTO app_settings (key, value, value_type, category, is_encrypted)
-            VALUES ($1, $2, 'string', '2fa_challenge', FALSE)
-            ON CONFLICT (key) DO UPDATE SET value = $2, updated_at = NOW()
-            """,
-            f"2fa_challenge_{user['username']}",
-            challenge,
-        )
+    if totp_enabled or credentialIds:
+        await requireNotLocked([secondFactorKey(user["id"], address)])
+        webauthnOptions = None
+        webauthnChallenge = None
+        if credentialIds:
+            rpId, _origin = passkeySite(request)
+            webauthnOptions, webauthnChallenge = authenticationOptions(rpId, credentialIds)
+        loginToken = await createLoginSession(conn, user["id"], webauthnChallenge)
 
         return LoginResponse(
             requires_2fa=True,
             totp_enabled=bool(totp_enabled),
-            webauthn_enabled=webauthn_count > 0,
-            challenge=challenge,
+            webauthn_enabled=bool(credentialIds),
+            login_token=loginToken,
+            webauthn_options=webauthnOptions,
             totp_code_length=TOTP_CODE_LENGTH,
             backup_code_length=BACKUP_CODE_LENGTH,
         )
-
-    access_token = create_access_token(data={"sub": user["username"], "user_id": user["id"]})
-    refresh_token = create_refresh_token(data={"sub": user["username"], "user_id": user["id"]})
 
     await conn.execute(
         "UPDATE users SET last_login_at = NOW() WHERE id = $1",
         user["id"],
     )
+    await clearFailures([usernameKey(form_data.username, address)])
 
+    tokens = issueTokens(user["id"], user["username"])
     return LoginResponse(
         requires_2fa=False,
-        access_token=access_token,
-        refresh_token=refresh_token,
+        access_token=tokens.access_token,
+        refresh_token=tokens.refresh_token,
     )
+
+
+async def verifySecurityKey(
+    conn: asyncpg.Connection, request: Request, userId: int, credentialJson: dict, challenge: Optional[str]
+) -> bool:
+    """
+    True when a security key assertion answers the challenge of the pending sign-in with one of
+    the user's registered keys. The key's signature counter is updated on success.
+    """
+    if not challenge:
+        return False
+
+    from webauthn import verify_authentication_response
+    from webauthn.helpers import base64url_to_bytes, parse_authentication_credential_json
+
+    try:
+        credential = parse_authentication_credential_json(credentialJson)
+        rpId, origin = passkeySite(request)
+        stored = await conn.fetchrow(
+            "SELECT id, public_key, sign_count FROM user_webauthn_credentials WHERE user_id = $1 AND credential_id = $2",
+            userId,
+            credential.raw_id.hex(),
+        )
+        if not stored:
+            return False
+        verification = verify_authentication_response(
+            credential=credential,
+            expected_challenge=base64url_to_bytes(challenge),
+            expected_rp_id=rpId,
+            expected_origin=origin,
+            credential_public_key=bytes.fromhex(stored["public_key"]),
+            credential_current_sign_count=stored["sign_count"],
+        )
+    except Exception:
+        return False
+
+    await conn.execute(
+        "UPDATE user_webauthn_credentials SET sign_count = $1, last_used_at = NOW() WHERE id = $2",
+        verification.new_sign_count,
+        stored["id"],
+    )
+    return True
 
 
 @router.post("/verify-2fa", response_model=Token)
@@ -344,105 +427,112 @@ async def verify_two_factor(
     challenge_data: TwoFactorChallengeRequest, request: Request, conn: asyncpg.Connection = Depends(get_db)
 ):
     """
-    Verify 2FA code (TOTP or WebAuthn) and return authentication tokens
+    Finish a sign-in with an authenticator code, a backup code or a security key. The login
+    token from /auth/login must be sent back. The session expires after LOGIN_SESSION_TTL and
+    closes after LOGIN_SESSION_MAX_ATTEMPTS wrong answers. Wrong answers also count against the
+    account and the username from the client address across sign-ins, and against the address
+    alone, until a sign-in succeeds. A locked counter gets a 429.
     """
+    address = clientAddress(request)
+    signInCounters = [usernameKey(challenge_data.username, address), addressKey(address)]
+    await requireNotLocked(signInCounters)
+    await requireSharedAddressTurn(address)
+
     user_row = await conn.fetchrow("SELECT * FROM users WHERE username = $1", challenge_data.username)
-
-    if not user_row:
+    if not user_row or not user_row["is_active"]:
         raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid 2FA challenge",
+            status_code=status.HTTP_401_UNAUTHORIZED, detail="No pending sign-in. Please sign in again."
         )
-
     user = dict(user_row)
+    secondFactorCounter = secondFactorKey(user["id"], address)
+    await requireNotLocked([secondFactorCounter])
 
-    stored_challenge = await conn.fetchval(
-        "SELECT value FROM app_settings WHERE key = $1",
-        f"2fa_challenge_{challenge_data.username}",
-    )
-
-    if not stored_challenge:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="No pending 2FA challenge. Please login again.",
-        )
-
-    verified = False
-
-    if challenge_data.code:
-        verified = await verifyTotpOrBackupCode(conn, user["id"], challenge_data.code, consumeBackupCode=True)
-
-    elif challenge_data.credential:
-        from webauthn import verify_authentication_response
-        from webauthn.helpers import parse_authentication_credential_json
-
+    # The session row stays locked from the token check to the attempt count, so parallel
+    # guesses cannot share one attempt.
+    async with conn.transaction():
         try:
-            credential = parse_authentication_credential_json(challenge_data.credential)
-            rpId, origin = passkeySite(request)
+            session = await openLoginSession(conn, user["id"], challenge_data.login_token)
+        except LoginSessionError as e:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(e))
 
-            cred_data = await conn.fetchrow(
-                """
-                SELECT id, public_key, sign_count
-                FROM user_webauthn_credentials
-                WHERE user_id = $1 AND credential_id = $2
-                """,
-                user["id"],
-                credential.raw_id.hex(),
+        verified = False
+        if challenge_data.code:
+            verified = await verifyTotpOrBackupCode(conn, user["id"], challenge_data.code, consumeBackupCode=True)
+        elif challenge_data.credential:
+            verified = await verifySecurityKey(
+                conn, request, user["id"], challenge_data.credential, session.get("webauthnChallenge")
             )
 
-            if cred_data:
-                verification = verify_authentication_response(
-                    credential=credential,
-                    expected_challenge=bytes.fromhex(stored_challenge),
-                    expected_rp_id=rpId,
-                    expected_origin=origin,
-                    credential_public_key=bytes.fromhex(cred_data["public_key"]),
-                    credential_current_sign_count=cred_data["sign_count"],
-                )
-
-                await conn.execute(
-                    """
-                    UPDATE user_webauthn_credentials
-                    SET sign_count = $1, last_used_at = NOW()
-                    WHERE id = $2
-                    """,
-                    verification.new_sign_count,
-                    cred_data["id"],
-                )
-
-                verified = True
-        except Exception:
-            pass
+        if verified:
+            await deleteLoginSession(conn, user["id"])
+            await conn.execute("UPDATE users SET last_login_at = NOW() WHERE id = $1", user["id"])
+        else:
+            remaining = await recordFailedAttempt(conn, user["id"], session)
 
     if not verified:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid 2FA code or credential",
+        await recordFailure([secondFactorCounter, *signInCounters])
+        await requireNotLocked([secondFactorCounter, *signInCounters])
+        detail = (
+            "Invalid 2FA code or credential" if remaining > 0 else "Too many failed attempts. Please sign in again."
         )
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=detail)
 
-    await conn.execute(
-        "DELETE FROM app_settings WHERE key = $1",
-        f"2fa_challenge_{challenge_data.username}",
+    await clearFailures([secondFactorCounter, signInCounters[0]])
+    return issueTokens(user["id"], user["username"])
+
+
+@router.post("/refresh", response_model=Token)
+async def refresh_tokens(body: RefreshRequest, conn: asyncpg.Connection = Depends(get_db)):
+    """
+    Exchange a refresh token for a new token pair. Refused when the token is not a valid refresh
+    token or its account no longer exists or is disabled.
+    """
+    refused = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Could not validate credentials",
+        headers={"WWW-Authenticate": "Bearer"},
     )
+    payload = verify_token(body.refresh_token, "refresh")
+    if payload is None or not payload.get("sub"):
+        raise refused
 
-    access_token = create_access_token(data={"sub": user["username"], "user_id": user["id"]})
-    refresh_token = create_refresh_token(data={"sub": user["username"], "user_id": user["id"]})
+    user_row = await conn.fetchrow("SELECT id, username, is_active FROM users WHERE username = $1", payload["sub"])
+    if user_row is None or not user_row["is_active"] or user_row["id"] != payload.get("user_id"):
+        raise refused
 
-    await conn.execute(
-        "UPDATE users SET last_login_at = NOW() WHERE id = $1",
-        user["id"],
+    return issueTokens(user_row["id"], user_row["username"])
+
+
+async def providerEmail(conn: asyncpg.Connection, userId: int) -> Optional[str]:
+    """The email address in the metadata of the user's most recently used sign-in provider."""
+    rows = await conn.fetch(
+        "SELECT provider_metadata FROM user_auth_providers WHERE user_id = $1 ORDER BY last_used_at DESC NULLS LAST",
+        userId,
     )
-
-    return Token(access_token=access_token, refresh_token=refresh_token)
+    for row in rows:
+        metadata = row["provider_metadata"]
+        if isinstance(metadata, str):
+            try:
+                metadata = json.loads(metadata)
+            except json.JSONDecodeError:
+                metadata = None
+        email = metadata.get("email") if isinstance(metadata, dict) else None
+        if isinstance(email, str) and email.strip():
+            return email.strip()
+    return None
 
 
 @router.get("/me", response_model=CurrentUser)
-async def get_current_user_info(current_user: UserWithPermissions = Depends(get_current_user)):
+async def get_current_user_info(
+    current_user: UserWithPermissions = Depends(get_current_user),
+    conn: asyncpg.Connection = Depends(get_db),
+):
     """
     Get current user information including groups, permissions, the request capabilities
-    derived from them and the media type to permission prefix map
+    derived from them, the media type to permission prefix map and the email a linked sign-in
+    provider reported
     """
-    return CurrentUser.fromUser(current_user)
+    return CurrentUser.fromUser(current_user, email=await providerEmail(conn, current_user.id))
 
 
 @router.get("/me/preferences", response_model=UserPreferences)
@@ -539,7 +629,7 @@ async def get_or_create_user_from_provider(
         provider_name,
         provider_subject,
         username,
-        json.dumps(metadata) if metadata else None,
+        metadata or None,
     )
 
     return User(**dict(user_row)), True
@@ -551,21 +641,17 @@ async def get_or_create_user_from_provider(
 @router.post("/forward-auth", response_model=Token)
 async def forward_auth_login(request: Request, conn: asyncpg.Connection = Depends(get_db)):
     """
-    Handle forward authentication from Authelia/Authentik
-    Auto-detects and logs in users based on headers
+    Sign in from Authelia or Authentik headers. Refused unless forward auth is enabled and the
+    request comes straight from a trusted proxy.
     """
-    trusted_proxies_setting = await conn.fetchval(
-        "SELECT value FROM app_settings WHERE key = $1", "forward_auth_trusted_proxies"
-    )
+    enabled, trustedRanges = await loadForwardAuthConfig(conn)
+    if not enabled:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Forward authentication is not enabled",
+        )
 
-    trusted_ranges = None
-    if trusted_proxies_setting:
-        try:
-            trusted_ranges = json.loads(trusted_proxies_setting)
-        except json.JSONDecodeError:
-            trusted_ranges = None
-
-    forward_auth_data = detect_forward_auth(request, trusted_ranges)
+    forward_auth_data = detect_forward_auth(request, trustedRanges)
 
     if not forward_auth_data:
         raise HTTPException(
@@ -582,10 +668,10 @@ async def forward_auth_login(request: Request, conn: asyncpg.Connection = Depend
         forward_auth_data.get("metadata"),
     )
 
-    access_token = create_access_token(data={"sub": user.username, "user_id": user.id})
-    refresh_token = create_refresh_token(data={"sub": user.username, "user_id": user.id})
+    if not user.isActive:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Inactive user")
 
-    return Token(access_token=access_token, refresh_token=refresh_token)
+    return issueTokens(user.id, user.username)
 
 
 # OIDC Provider Management (Admin only)
@@ -610,44 +696,54 @@ async def list_oidc_providers(conn: asyncpg.Connection = Depends(get_db)):
     """
     List all enabled OIDC providers (public endpoint for login page)
     """
-    providers_data = await conn.fetch("""
-        SELECT key, value FROM app_settings
-        WHERE category = 'oidc_provider' AND key LIKE 'oidc_provider_%'
-        """)
-
     providers = []
-    provider_ids = set()
-
-    for row in providers_data:
-        key_parts = row["key"].split("_")
-        if len(key_parts) >= 3:
-            provider_id = key_parts[2]
-            provider_ids.add(provider_id)
-
-    for provider_id in provider_ids:
-        try:
-            config_json = await conn.fetchval(
-                "SELECT value FROM app_settings WHERE key = $1", f"oidc_provider_{provider_id}_config"
+    for providerId in await listProviderIds(conn):
+        config = await loadProviderConfig(conn, providerId)
+        if config and config.get("enabled", True):
+            providers.append(
+                OIDCProviderPublic(
+                    id=providerId,
+                    name=config.get("name") or f"Provider {providerId}",
+                    enabled=True,
+                    button_text=config.get("button_text"),
+                )
             )
-
-            if config_json:
-                config = json.loads(config_json)
-                if config.get("enabled", True):
-                    providers.append(
-                        OIDCProviderPublic(
-                            id=int(provider_id),
-                            name=config.get("name", f"Provider {provider_id}"),
-                            enabled=True,
-                            button_text=config.get("button_text"),
-                        )
-                    )
-        except json.JSONDecodeError, ValueError:
-            continue
-
     return providers
 
 
-@router.post("/oidc/providers", response_model=OIDCProviderConfig)
+def adminView(providerId: int, config: Optional[dict]) -> OIDCProviderAdmin:
+    """
+    A provider as the admin list shows it, without its client secret. A config that cannot be
+    decrypted is listed disabled with empty fields, so it can be filled in again or deleted.
+    """
+    config = config or {}
+    return OIDCProviderAdmin(
+        id=providerId,
+        name=config.get("name") or f"Provider {providerId}",
+        provider_url=config.get("provider_url") or "",
+        client_id=config.get("client_id") or "",
+        has_client_secret=bool(config.get("client_secret")),
+        redirect_uri=config.get("redirect_uri") or "",
+        scopes=config.get("scopes") or "openid profile",
+        enabled=bool(config) and bool(config.get("enabled", True)),
+        button_text=config.get("button_text"),
+    )
+
+
+@router.get("/oidc/providers/admin", response_model=List[OIDCProviderAdmin])
+async def list_oidc_providers_admin(
+    conn: asyncpg.Connection = Depends(get_db),
+    current_user: User = Depends(require_admin),
+):
+    """
+    List every OIDC provider with its configuration and no client secret (admin only)
+    """
+    return [
+        adminView(providerId, await loadProviderConfig(conn, providerId)) for providerId in await listProviderIds(conn)
+    ]
+
+
+@router.post("/oidc/providers", response_model=OIDCProviderAdmin)
 async def create_oidc_provider(
     config: OIDCProviderConfig,
     conn: asyncpg.Connection = Depends(get_db),
@@ -656,56 +752,39 @@ async def create_oidc_provider(
     """
     Create a new OIDC provider (admin only)
     """
-    next_id = await conn.fetchval("""
-        SELECT COALESCE(MAX(CAST(SUBSTRING(key FROM 'oidc_provider_([0-9]+)_config') AS INTEGER)), 0) + 1
-        FROM app_settings WHERE key LIKE 'oidc_provider_%_config'
-        """)
-
-    config_dict = config.model_dump()
-    config_dict["id"] = next_id
-
-    await conn.execute(
-        """
-        INSERT INTO app_settings (key, value, value_type, is_encrypted, category)
-        VALUES ($1, $2, 'json', true, 'oidc_provider')
-        """,
-        f"oidc_provider_{next_id}_config",
-        json.dumps(config_dict),
-    )
-
-    return OIDCProviderConfig(**config_dict)
+    existingIds = await listProviderIds(conn)
+    next_id = (max(existingIds) if existingIds else 0) + 1
+    config_dict = config.model_dump(exclude={"id"})
+    await saveProviderConfig(conn, next_id, config_dict)
+    return adminView(next_id, config_dict)
 
 
-@router.put("/oidc/providers/{provider_id}", response_model=OIDCProviderConfig)
+@router.put("/oidc/providers/{provider_id}", response_model=OIDCProviderAdmin)
 async def update_oidc_provider(
     provider_id: int,
-    config: OIDCProviderConfig,
+    config: OIDCProviderUpdate,
     conn: asyncpg.Connection = Depends(get_db),
     current_user: User = Depends(require_admin),
 ):
     """
-    Update an OIDC provider (admin only)
+    Update an OIDC provider (admin only). An empty client secret keeps the stored one.
     """
-    config_dict = config.model_dump()
-    config_dict["id"] = provider_id
-
-    result = await conn.execute(
-        """
-        UPDATE app_settings
-        SET value = $1, updated_at = NOW()
-        WHERE key = $2 AND category = 'oidc_provider'
-        """,
-        json.dumps(config_dict),
-        f"oidc_provider_{provider_id}_config",
-    )
-
-    if result == "UPDATE 0":
+    exists = await conn.fetchval("SELECT 1 FROM app_settings WHERE key = $1", providerConfigKey(provider_id))
+    if not exists:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="OIDC provider not found",
         )
 
-    return OIDCProviderConfig(**config_dict)
+    config_dict = config.model_dump(exclude={"id"})
+    if not config_dict["client_secret"]:
+        stored = await loadProviderConfig(conn, provider_id)
+        config_dict["client_secret"] = (stored or {}).get("client_secret") or ""
+    if not config_dict["client_secret"]:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Enter the client secret")
+
+    await saveProviderConfig(conn, provider_id, config_dict)
+    return adminView(provider_id, config_dict)
 
 
 @router.delete("/oidc/providers/{provider_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -722,7 +801,7 @@ async def delete_oidc_provider(
         DELETE FROM app_settings
         WHERE key = $1 AND category = 'oidc_provider'
         """,
-        f"oidc_provider_{provider_id}_config",
+        providerConfigKey(provider_id),
     )
 
     if result == "DELETE 0":
@@ -735,6 +814,36 @@ async def delete_oidc_provider(
 # OIDC Authentication Flow
 
 
+async def enabledProviderConfig(conn: asyncpg.Connection, providerId: int) -> dict:
+    """A provider's config, raising 404 when it is missing and 400 when it is disabled."""
+    config = await loadProviderConfig(conn, providerId)
+    if not config:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="OIDC provider not found",
+        )
+    if not config.get("enabled", True):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="OIDC provider is disabled",
+        )
+    return config
+
+
+async def startAuthorization(conn: asyncpg.Connection, providerId: int, linkUserId: Optional[int]) -> dict:
+    """The provider's authorization URL with a new state remembered for the callback."""
+    config = await enabledProviderConfig(conn, providerId)
+    try:
+        auth_url, state = await buildProvider(config).generate_authorization_url()
+    except (RequestsError, ValueError) as e:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=f"Could not reach the OIDC provider: {str(e)}",
+        )
+    await saveAuthorizationState(conn, state, providerId, linkUserId)
+    return {"authorization_url": auth_url, "state": state}
+
+
 @router.get("/oidc/authorize/{provider_id}")
 async def oidc_authorize(
     provider_id: int,
@@ -743,133 +852,133 @@ async def oidc_authorize(
     """
     Get OIDC authorization URL for provider
     """
-    config_json = await conn.fetchval(
-        "SELECT value FROM app_settings WHERE key = $1", f"oidc_provider_{provider_id}_config"
-    )
-
-    if not config_json:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="OIDC provider not found",
-        )
-
-    config = json.loads(config_json)
-
-    if not config.get("enabled", True):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="OIDC provider is disabled",
-        )
-
-    provider = OIDCProvider(
-        provider_url=config["provider_url"],
-        client_id=config["client_id"],
-        client_secret=config["client_secret"],
-        redirect_uri=config["redirect_uri"],
-        scopes=config.get("scopes", "openid profile"),
-    )
-
-    auth_url, state = provider.generate_authorization_url()
-
-    await conn.execute(
-        """
-        INSERT INTO app_settings (key, value, value_type, category, is_encrypted)
-        VALUES ($1, $2, 'string', 'oidc_state', FALSE)
-        ON CONFLICT (key) DO UPDATE SET value = $2, updated_at = NOW()
-        """,
-        f"oidc_state_{state}",
-        str(provider_id),
-    )
-
-    return {"authorization_url": auth_url, "state": state}
+    return await startAuthorization(conn, provider_id, None)
 
 
-@router.post("/oidc/callback", response_model=Token)
+async def optionalCurrentUser(
+    token: Optional[str] = Depends(optional_oauth2_scheme),
+    conn: asyncpg.Connection = Depends(get_db),
+) -> Optional[UserWithPermissions]:
+    """The signed-in user when a valid bearer token is sent, otherwise None."""
+    if not token:
+        return None
+    try:
+        return await get_current_user(token, conn)
+    except HTTPException:
+        return None
+
+
+@router.post("/oidc/callback", response_model=OIDCCallbackResult)
 async def oidc_callback(
     callback_data: OIDCCallbackRequest,
     conn: asyncpg.Connection = Depends(get_db),
+    current_user: Optional[UserWithPermissions] = Depends(optionalCurrentUser),
 ):
     """
-    Handle OIDC callback with authorization code
+    Handle OIDC callback with authorization code. The state names the provider. A state
+    started by POST /auth/me/link-provider links the verified identity to the account that
+    started it, and the callback must be made signed in as that account.
     """
-    stored_provider_id = await conn.fetchval(
-        "SELECT value FROM app_settings WHERE key = $1", f"oidc_state_{callback_data.state}"
-    )
-
-    if not stored_provider_id or int(stored_provider_id) != callback_data.provider_id:
+    pending = await takeAuthorizationState(conn, callback_data.state)
+    if not pending:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid state parameter",
+            detail="Invalid or expired state parameter",
         )
 
-    await conn.execute("DELETE FROM app_settings WHERE key = $1", f"oidc_state_{callback_data.state}")
-
-    config_json = await conn.fetchval(
-        "SELECT value FROM app_settings WHERE key = $1", f"oidc_provider_{callback_data.provider_id}_config"
-    )
-
-    if not config_json:
+    linkUserId = pending["linkUserId"]
+    if linkUserId is not None and (current_user is None or current_user.id != linkUserId):
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="OIDC provider not found",
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Sign in to the account that started linking to finish it",
         )
 
-    config = json.loads(config_json)
-
-    provider = OIDCProvider(
-        provider_url=config["provider_url"],
-        client_id=config["client_id"],
-        client_secret=config["client_secret"],
-        redirect_uri=config["redirect_uri"],
-        scopes=config.get("scopes", "openid profile"),
-    )
+    config = await enabledProviderConfig(conn, pending["providerId"])
+    provider = buildProvider(config)
 
     try:
         tokens = await provider.exchange_code_for_tokens(callback_data.code)
-        id_token = tokens.get("id_token")
-
-        if not id_token:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="No ID token received from provider",
-            )
-
-        claims = await provider.verify_id_token(id_token)
-
-        if not claims:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid ID token",
-            )
-
-        subject = claims.get("sub")
-        username = claims.get("preferred_username") or claims.get("email") or subject
-
-        if not subject or not username:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Missing required claims in ID token",
-            )
-
-        user, is_new = await get_or_create_user_from_provider(
-            conn,
-            "oidc",
-            config["name"],
-            subject,
-            username,
-            claims,
-        )
-
-        access_token = create_access_token(data={"sub": user.username, "user_id": user.id})
-        refresh_token = create_refresh_token(data={"sub": user.username, "user_id": user.id})
-
-        return Token(access_token=access_token, refresh_token=refresh_token)
-
-    except RequestsError as e:
+    except (RequestsError, ValueError) as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Failed to exchange code for tokens: {str(e)}",
         )
+
+    id_token = tokens.get("id_token")
+    if not id_token:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No ID token received from provider",
+        )
+
+    claims = await provider.verify_id_token(id_token)
+    if not claims:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid ID token",
+        )
+
+    subject = claims.get("sub")
+    username = claims.get("preferred_username") or claims.get("email") or subject
+    if not subject or not username:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Missing required claims in ID token",
+        )
+
+    if linkUserId is not None:
+        await linkProviderIdentity(conn, linkUserId, config["name"], subject, username, claims)
+        return OIDCCallbackResult(linked=True)
+
+    user, is_new = await get_or_create_user_from_provider(
+        conn,
+        "oidc",
+        config["name"],
+        subject,
+        username,
+        claims,
+    )
+    if not user.isActive:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Inactive user")
+
+    signedIn = issueTokens(user.id, user.username)
+    return OIDCCallbackResult(access_token=signedIn.access_token, refresh_token=signedIn.refresh_token)
+
+
+async def linkProviderIdentity(
+    conn: asyncpg.Connection, userId: int, providerName: str, subject: str, username: str, claims: dict
+) -> None:
+    """Link an identity the provider verified to an account, refusing one linked already."""
+    existing = await conn.fetchval(
+        """
+        SELECT user_id FROM user_auth_providers
+        WHERE provider_type = 'oidc' AND provider_name = $1 AND provider_subject = $2
+        """,
+        providerName,
+        subject,
+    )
+    if existing is not None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                "This provider is already linked to your account"
+                if existing == userId
+                else "This provider is already linked to another account"
+            ),
+        )
+
+    await conn.execute(
+        """
+        INSERT INTO user_auth_providers
+        (user_id, provider_type, provider_name, provider_subject, provider_username, provider_metadata)
+        VALUES ($1, 'oidc', $2, $3, $4, $5)
+        """,
+        userId,
+        providerName,
+        subject,
+        username,
+        claims,
+    )
 
 
 # Account Linking
@@ -888,51 +997,18 @@ async def list_user_auth_providers(
     return [UserAuthProvider(**dict(p)) for p in providers]
 
 
-@router.post("/me/link-provider", response_model=UserAuthProvider)
-async def link_auth_provider(
-    link_data: LinkAuthProviderRequest,
+@router.post("/me/link-provider/{provider_id}")
+async def start_link_auth_provider(
+    provider_id: int,
     conn: asyncpg.Connection = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
     """
-    Link an auth provider to current user account
+    Start linking an OIDC provider to the current account. Returns the provider's authorization
+    URL. The identity is linked when the provider redirects back and the callback is made
+    signed in as this account.
     """
-    existing = await conn.fetchrow(
-        """
-        SELECT user_id FROM user_auth_providers
-        WHERE provider_type = $1 AND provider_name = $2 AND provider_subject = $3
-        """,
-        link_data.provider_type,
-        link_data.provider_name,
-        link_data.provider_subject,
-    )
-
-    if existing:
-        if existing["user_id"] == current_user.id:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="This provider is already linked to your account",
-            )
-        else:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="This provider is already linked to another account",
-            )
-
-    provider_row = await conn.fetchrow(
-        """
-        INSERT INTO user_auth_providers
-        (user_id, provider_type, provider_name, provider_subject)
-        VALUES ($1, $2, $3, $4)
-        RETURNING *
-        """,
-        current_user.id,
-        link_data.provider_type,
-        link_data.provider_name,
-        link_data.provider_subject,
-    )
-
-    return UserAuthProvider(**dict(provider_row))
+    return await startAuthorization(conn, provider_id, current_user.id)
 
 
 @router.delete("/me/auth-providers/{provider_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -1009,7 +1085,7 @@ async def change_password(
 
     if not verify_password(password_data.currentPassword, user_row["hashed_password"]):
         raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
+            status_code=status.HTTP_400_BAD_REQUEST,
             detail="Current password is incorrect",
         )
 

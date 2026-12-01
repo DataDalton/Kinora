@@ -217,13 +217,15 @@ class Settings(BaseSettings):
     # Indexers
     INDEXER_REQUEST_TIMEOUT: int = 30
 
-    # Forward Auth - Default trusted private IP ranges for auto-detection
-    FORWARD_AUTH_DEFAULT_TRUSTED_RANGES: List[str] = [
-        "127.0.0.1/32",
-        "10.0.0.0/8",
-        "172.16.0.0/12",
-        "192.168.0.0/16",
-    ]
+    # Forward auth starts switched off and trusting no proxy. Both are set on the Settings page,
+    # and these only fill the settings rows that have not been saved yet.
+    FORWARD_AUTH_ENABLED: bool = False
+    FORWARD_AUTH_DEFAULT_TRUSTED_RANGES: List[str] = []
+
+    # Proxies whose X-Forwarded-For header names the client address for sign-in rate limits.
+    # The defaults are the private ranges Docker networks use, where Caddy reaches the backend.
+    # This list never grants forward auth, which only reads its own trusted proxy list.
+    CLIENT_ADDRESS_TRUSTED_PROXIES: List[str] = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"]
 
 
 settings = Settings()

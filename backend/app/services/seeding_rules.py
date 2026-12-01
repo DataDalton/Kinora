@@ -6,24 +6,26 @@ Evaluated once per cycle by the seeding-monitor Celery task. Applies:
 - Rare-torrent preservation (keep seeding scarce content)
 - Per-indexer hit-and-run protection (never stop before tracker minimums)
 - Off-peak scheduling (pause or throttle outside configured hours/days)
-- Seed-then-cleanup (remove torrents once goals and tracker minimums are met; opt-in)
-- Disk-space-aware pausing (pause downloads when free space is low; never deletes)
+- Seed-then-cleanup (remove imported torrents once goals and tracker minimums are met; opt-in)
+- Disk-space-aware pausing (pause downloads on a filesystem low on free space; never deletes)
 - Stalled/failed auto-recovery (blocklist and re-queue the media item; opt-in)
 - VPN kill switch + forwarded-port sync + drift notifications
 
 Per-torrent rule timers live in the durable torrent_rule_state table (not the
 cache) so countdowns survive restarts. Torrents auto-paused by a rule are tagged
-so only rule-paused torrents are auto-resumed, never user-paused ones.
+so only rule-paused torrents are auto-resumed, never user-paused ones. Cleanup and
+auto-recovery delete torrents, so they only act on torrents Kinora added, which have a
+download history row.
 """
 
+import os
 import shutil
 import logging
 from datetime import datetime, timezone
 from typing import Dict, Any, List, Optional, Tuple
 
-from app.services import media_types, notifications
+from app.services import media_status, media_types, notifications
 from app.db import get_pool
-from app.core.config import settings
 from app.services.download_clients.qbittorrent import (
     METADATA_CHECK_TAG,
     SEED_HELP_PENDING_TAG,
@@ -184,7 +186,7 @@ class SeedingRulesEngine:
             # Global off-peak alternative-speed handling (once per cycle).
             await self._apply_offpeak_alt_speed(client, automation, hour, weekday)
 
-            disk_low = self._check_disk_low(automation)
+            disk_low = self._check_disk_low(torrents, automation)
 
             actions = {"paused": 0, "resumed": 0, "cleaned": 0, "recovered": 0}
 
@@ -213,7 +215,7 @@ class SeedingRulesEngine:
                         now_dt,
                         hour,
                         weekday,
-                        disk_low,
+                        torrent.hash in disk_low,
                         actions,
                     )
                 except Exception as e:
@@ -332,8 +334,7 @@ class SeedingRulesEngine:
         try:
             from app.core.webtransport import webtransport_manager
 
-            for user_id in webtransport_manager.get_active_users():
-                await webtransport_manager.send_vpn_alert(user_id, severity, message)
+            await webtransport_manager.send_vpn_alert(None, severity, message)
         except Exception as e:
             logger.debug(f"VPN alert push failed: {e}")
 
@@ -344,7 +345,8 @@ class SeedingRulesEngine:
         if not hashes:
             return {}
         rows = await conn.fetch(
-            "SELECT torrent_hash, media_id, media_type, indexer, torrent_title FROM download_history WHERE torrent_hash = ANY($1)",
+            "SELECT torrent_hash, media_id, media_type, indexer, torrent_title, status "
+            "FROM download_history WHERE torrent_hash = ANY($1)",
             hashes,
         )
         return {r["torrent_hash"]: dict(r) for r in rows}
@@ -427,8 +429,28 @@ class SeedingRulesEngine:
             return False  # schedule does not apply today
         return hour_in_window(hour, automation["offpeak_start_hour"], automation["offpeak_end_hour"])
 
-    def _check_disk_low(self, automation: Dict[str, Any]) -> bool:
-        return not hasFreeSpace(settings.DOWNLOADS_ROOT, automation)
+    def _check_disk_low(self, torrents, automation: Dict[str, Any]) -> set:
+        """
+        Hashes of the unfinished torrents whose save path sits on a filesystem below the
+        minimum free space. Each distinct filesystem is measured once. A save path the
+        backend cannot see is never counted as low.
+        """
+        if not automation["disk_pause_enabled"]:
+            return set()
+        lowByDevice: Dict[int, bool] = {}
+        low = set()
+        for torrent in torrents:
+            if torrent.progress >= 1.0 or not torrent.save_path:
+                continue
+            try:
+                device = os.stat(torrent.save_path).st_dev
+            except OSError:
+                continue
+            if device not in lowByDevice:
+                lowByDevice[device] = not hasFreeSpace(torrent.save_path, automation)
+            if lowByDevice[device]:
+                low.add(torrent.hash)
+        return low
 
     async def _apply_offpeak_alt_speed(self, client, automation, hour, weekday):
         if not automation["offpeak_enabled"] or automation["offpeak_action"] != "alt_speed":
@@ -488,7 +510,8 @@ class SeedingRulesEngine:
 
         # ---- Downloading torrents: auto-recovery + disk-aware pause ----
         if not is_complete:
-            auto_recovery = _auto_recovery_on(profile_auto_recovery, automation)
+            # Auto-recovery deletes the torrent, so it only runs on torrents Kinora added.
+            auto_recovery = ctx is not None and _auto_recovery_on(profile_auto_recovery, automation)
             if auto_recovery and await self._handle_stall(conn, client, torrent, ctx, automation, state, now_dt):
                 actions["recovered"] += 1
                 return
@@ -518,12 +541,20 @@ class SeedingRulesEngine:
                 actions["resumed"] += 1
             return
 
-        # Seed-then-cleanup once goals and tracker minimums are met (opt-in only).
+        # Seed-then-cleanup once goals and tracker minimums are met (opt-in only). Only a
+        # torrent Kinora added and imported, with no file waiting in the manual import
+        # queue, is deleted with its files.
         cleanup_enabled = seed_then_cleanup or automation["seed_then_cleanup_enabled"]
-        if cleanup_enabled and hr_met and goal_met(torrent, getattr(self, "_defaults", {}) or {}):
+        if (
+            cleanup_enabled
+            and hr_met
+            and goal_met(torrent, getattr(self, "_defaults", {}) or {})
+            and await self._cleanup_allowed(conn, torrent.hash, ctx)
+        ):
             await client.delete_torrent(torrent.hash, delete_files=True)
             await conn.execute(
-                "UPDATE download_history SET status = 'removed', updated_at = NOW() WHERE torrent_hash = $1",
+                "UPDATE download_history SET status = 'removed', import_retry_started_at = NULL, updated_at = NOW() "
+                "WHERE torrent_hash = $1",
                 torrent.hash,
             )
             await conn.execute("DELETE FROM torrent_rule_state WHERE torrent_hash = $1", torrent.hash)
@@ -556,6 +587,16 @@ class SeedingRulesEngine:
             await client.resume_torrent(torrent.hash)
             await client.remove_tags(torrent.hash, [AUTOPAUSE_TAG])
             actions["resumed"] += 1
+
+    async def _cleanup_allowed(self, conn, torrent_hash: str, ctx) -> bool:
+        """Whether seed-then-cleanup may delete a torrent, which Kinora must have added and imported in full."""
+        if ctx is None or ctx.get("status") not in media_status.COMPLETED_STATUSES:
+            return False
+        pendingImport = await conn.fetchval(
+            "SELECT EXISTS (SELECT 1 FROM import_queue WHERE torrent_hash = $1 AND status = 'pending')",
+            torrent_hash,
+        )
+        return not pendingImport
 
     async def _release_seed_hold(self, conn, client, torrent, ctx) -> None:
         """Apply the profile or global share limits a seed hold kept off, and remove the hold tag."""
@@ -597,6 +638,8 @@ class SeedingRulesEngine:
             if since is None or not _stall_timeout_passed(since, automation, now_dt):
                 continue
             ctx = history_map.get(torrent.hash)
+            if ctx is None:
+                continue
             _, profile_auto_recovery = await self._get_media_flags(
                 conn, (ctx or {}).get("media_type"), (ctx or {}).get("media_id")
             )
@@ -607,8 +650,9 @@ class SeedingRulesEngine:
     async def _handle_stall(self, conn, client, torrent, ctx, automation, state, now_dt) -> bool:
         """
         Track a stalled/errored download and, once the timeout passes, blocklist the
-        release and reset the media item to 'wanted' so the wanted-search re-downloads it.
-        Auto-recovery is opt-in (per-profile or global setting). Returns True on recovery.
+        release, delete the torrent and move the media item out of downloading, so the
+        wanted search downloads another release when it has no file. Auto-recovery is
+        opt-in (per-profile or global setting). Returns True on recovery.
         """
         # Only genuinely stuck downloads count as stalled. A torrent paused by the
         # disk-low or VPN kill-switch rules, or one waiting in the queue, also has
@@ -654,22 +698,19 @@ class SeedingRulesEngine:
             except Exception as e:
                 logger.debug(f"Blocklist insert failed: {e}")
 
-            # Reset the media item so the wanted-search picks it up again.
-            table = media_types.itemTable(media_type)
-            await conn.execute(
-                f"UPDATE {table} SET status = 'wanted', updated_at = NOW() WHERE id = $1",
-                media_id,
-            )
-
         await client.delete_torrent(torrent.hash, delete_files=True)
         await conn.execute(
             """
             UPDATE download_history
-            SET status = 'failed', error_message = 'Auto-recovery: download stalled', updated_at = NOW()
+            SET status = 'failed', error_message = 'Auto-recovery: download stalled',
+                import_retry_started_at = NULL, updated_at = NOW()
             WHERE torrent_hash = $1
             """,
             torrent.hash,
         )
+        # The item returns to completed when it has a file, such as during an upgrade or for
+        # other episodes of a show, and to wanted otherwise, once no other download is active.
+        await media_status.releaseDownloadingStatus(conn, media_type, media_id)
         await conn.execute("DELETE FROM torrent_rule_state WHERE torrent_hash = $1", torrent.hash)
         await create_notification(
             type=notifications.AUTO_RECOVERY,

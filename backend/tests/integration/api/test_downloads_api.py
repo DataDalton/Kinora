@@ -98,14 +98,38 @@ async def test_stats_count_each_group_and_report_speeds(systemAdminClient, fakeC
 
 async def test_delete_marks_the_history_row_removed(systemAdminClient, fakeClient, pool):
     await pool.execute(
-        "INSERT INTO download_history (torrent_hash, media_type, media_id, torrent_title, indexer, status) "
-        "VALUES ($1, 'movie', 7, 'Gone', 'YTS', 'downloading')",
+        "INSERT INTO download_history (torrent_hash, media_type, media_id, torrent_title, indexer, status, "
+        "import_retry_started_at) VALUES ($1, 'movie', 7, 'Gone', 'YTS', 'downloading', NOW())",
         HASH_A,
     )
     response = await systemAdminClient.delete(f"/downloads/torrents/{HASH_A}?delete_files=true")
     assert response.status_code == 200
     assert fakeClient.called("delete_torrent") == [("delete_torrent", (HASH_A,), {"delete_files": True})]
-    assert await pool.fetchval("SELECT status FROM download_history WHERE torrent_hash = $1", HASH_A) == "removed"
+    row = await pool.fetchrow(
+        "SELECT status, import_retry_started_at FROM download_history WHERE torrent_hash = $1", HASH_A
+    )
+    assert row["status"] == "removed"
+    assert row["import_retry_started_at"] is None
+
+
+async def test_re_adding_a_source_restarts_the_history_row(systemAdminClient, fakeClient, pool):
+    historyId = await pool.fetchval(
+        "INSERT INTO download_history (torrent_hash, media_type, media_id, torrent_title, indexer, status, progress, "
+        "error_message, completed_at, import_retry_started_at, validation_step, magnet_link) "
+        "VALUES ($1, 'movie', 7, 'Old', 'YTS', 'import_failed', 1.0, 'Import failed', NOW(), NOW(), 'old step', $2) "
+        "RETURNING id",
+        "c" * 40,
+        MAGNET,
+    )
+    response = await systemAdminClient.post(f"/downloads/sources/{historyId}/re-add")
+    assert response.status_code == 200, response.text
+    row = await pool.fetchrow("SELECT * FROM download_history WHERE id = $1", historyId)
+    assert row["status"] == "downloading"
+    assert row["progress"] == 0
+    assert row["error_message"] is None
+    assert row["completed_at"] is None
+    assert row["import_retry_started_at"] is None
+    assert row["validation_step"] != "old step"
 
 
 async def test_validate_preview_uses_the_defaults_without_a_profile(systemAdminClient):

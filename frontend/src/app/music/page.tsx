@@ -8,7 +8,10 @@ import Link from "next/link";
 import Image from "next/image";
 import PageHeader from "@/components/PageHeader";
 import LibraryImportModal from "@/components/LibraryImportModal";
-import BulkSelectionToolbar from "@/components/BulkSelectionToolbar";
+import { usePermissions } from "@/contexts/PermissionContext";
+import BulkSelectionToolbar, {
+	type BulkAction,
+} from "@/components/BulkSelectionToolbar";
 import { formatClock } from "@/lib/format";
 import { pageWidthClass, posterGridStyle } from "@/lib/pageLayout";
 
@@ -72,40 +75,68 @@ interface Track {
 	has_file: boolean;
 }
 
+type MusicView = "artists" | "albums" | "tracks";
+
+// One page of a music list endpoint. Each endpoint names its rows after itself.
+interface MusicListPage {
+	artists?: Artist[];
+	albums?: Album[];
+	tracks?: Track[];
+	total: number;
+	page: number;
+	limit: number;
+}
+
+const PAGE_SIZE = 20;
+
+// A track has no folder, tags or profile of its own, so these bulk actions do not apply.
+const TRACK_HIDDEN_ACTIONS: BulkAction[] = [
+	"rename",
+	"add-tags",
+	"remove-tags",
+	"change-profile",
+];
+
 export default function MusicPage() {
-	const [view, setView] = useState<"artists" | "albums" | "tracks">(
-		"artists",
-	);
+	const [view, setView] = useState<MusicView>("artists");
+	const [page, setPage] = useState(1);
 	const [searchQuery, setSearchQuery] = useState("");
 	const [statusFilter, setStatusFilter] = useState<string>("all");
-	const [showImportModal, setShowImportModal] = useState(false);
 	const [isSelectionMode, setIsSelectionMode] = useState(false);
+	const [showImportModal, setShowImportModal] = useState(false);
+	const { isAdmin, canManage } = usePermissions();
+	const canBulkManage = canManage("music");
 	const [selectedIds, setSelectedIds] = useState<number[]>([]);
 	const queryClient = useQueryClient();
 
-	const { data: artistsData, isLoading: artistsLoading } = useQuery({
-		queryKey: ["artists"],
-		queryFn: async () => {
-			const response = await api.get("/music/artists");
-			return response.data;
-		},
-	});
+	// The open view loads one page. The other views load a single row, which is enough
+	// for the total shown on their tab.
+	const listParams = (forView: MusicView) => {
+		const params: Record<string, string | number> =
+			forView === view
+				? { page, limit: PAGE_SIZE }
+				: { page: 1, limit: 1 };
+		if (statusFilter !== "all") params.status = statusFilter;
+		if (searchQuery.trim()) params.search = searchQuery.trim();
+		return params;
+	};
+	const useMusicList = (forView: MusicView) => {
+		const params = listParams(forView);
+		return useQuery({
+			queryKey: [forView, params],
+			queryFn: async () => {
+				const response = await api.get(`/music/${forView}`, { params });
+				return response.data as MusicListPage;
+			},
+		});
+	};
 
-	const { data: albumsData, isLoading: albumsLoading } = useQuery({
-		queryKey: ["albums"],
-		queryFn: async () => {
-			const response = await api.get("/music/albums");
-			return response.data;
-		},
-	});
-
-	const { data: tracksData, isLoading: tracksLoading } = useQuery({
-		queryKey: ["tracks"],
-		queryFn: async () => {
-			const response = await api.get("/music/tracks");
-			return response.data as Track[];
-		},
-	});
+	const { data: artistsData, isLoading: artistsLoading } =
+		useMusicList("artists");
+	const { data: albumsData, isLoading: albumsLoading } =
+		useMusicList("albums");
+	const { data: tracksData, isLoading: tracksLoading } =
+		useMusicList("tracks");
 
 	const getPictureUrl = (artist: Artist) => {
 		return (
@@ -166,69 +197,32 @@ export default function MusicPage() {
 		);
 	};
 
-	const filteredArtists =
-		artistsData?.filter((artist: Artist) => {
-			const matchesSearch = artist.name
-				.toLowerCase()
-				.includes(searchQuery.toLowerCase());
-			if (!matchesSearch) return false;
+	// The server filters by search text and status, so each page holds only matches.
+	const filteredArtists: Artist[] = artistsData?.artists || [];
+	const filteredAlbums: Album[] = albumsData?.albums || [];
+	const filteredTracks: Track[] = tracksData?.tracks || [];
 
-			if (statusFilter === "all") return true;
+	const activeData =
+		view === "artists"
+			? artistsData
+			: view === "albums"
+				? albumsData
+				: tracksData;
+	const totalItems = activeData?.total || 0;
+	const totalPages = totalItems > 0 ? Math.ceil(totalItems / PAGE_SIZE) : 1;
+	// Items removed elsewhere can leave the current page past the last one.
+	if (activeData && page > totalPages) setPage(totalPages);
 
-			// For wanted/downloading, check if artist has albums with that status
-			const artistAlbums =
-				albumsData?.filter((a: Album) => a.artist_id === artist.id) ||
-				[];
-			if (statusFilter === "wanted") {
-				return artistAlbums.some(
-					(a: Album) => a.status === "wanted" && !a.has_file,
-				);
-			}
-			if (statusFilter === "downloading") {
-				return artistAlbums.some(
-					(a: Album) => a.status === "downloading",
-				);
-			}
-
-			return true;
-		}) || [];
-
-	const filteredAlbums =
-		albumsData?.filter((album: Album) => {
-			const matchesSearch =
-				album.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-				album.artist_name
-					?.toLowerCase()
-					.includes(searchQuery.toLowerCase());
-			if (!matchesSearch) return false;
-
-			if (statusFilter === "all") return true;
-			if (statusFilter === "wanted")
-				return album.status === "wanted" && !album.has_file;
-			if (statusFilter === "downloading")
-				return album.status === "downloading";
-
-			return true;
-		}) || [];
-
-	const filteredTracks =
-		tracksData?.filter((track: Track) => {
-			const matchesSearch =
-				track.title.toLowerCase().includes(searchQuery.toLowerCase()) ||
-				track.artist_name
-					?.toLowerCase()
-					.includes(searchQuery.toLowerCase()) ||
-				track.album_title
-					?.toLowerCase()
-					.includes(searchQuery.toLowerCase());
-			if (!matchesSearch) return false;
-
-			if (statusFilter === "all") return true;
-			if (statusFilter === "wanted") return !track.has_file;
-			if (statusFilter === "downloading") return false;
-
-			return true;
-		}) || [];
+	// A filter or search change starts again from the first page, so the new results
+	// never open on a page past their end.
+	const changeStatusFilter = (nextFilter: string) => {
+		setStatusFilter(nextFilter);
+		setPage(1);
+	};
+	const changeSearchQuery = (nextQuery: string) => {
+		setSearchQuery(nextQuery);
+		setPage(1);
+	};
 
 	const isLoading =
 		view === "artists"
@@ -284,8 +278,9 @@ export default function MusicPage() {
 		setSelectedIds(ids);
 	};
 
-	const handleViewChange = (newView: "artists" | "albums" | "tracks") => {
+	const handleViewChange = (newView: MusicView) => {
 		setView(newView);
+		setPage(1);
 		setSelectedIds([]);
 		setIsSelectionMode(false);
 	};
@@ -309,19 +304,21 @@ export default function MusicPage() {
 						<Search className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-muted-foreground" />
 						<input
 							type="text"
-							placeholder={`Search your ${view === "artists" ? "artists" : "albums"}...`}
+							placeholder={`Search your ${view}...`}
 							value={searchQuery}
-							onChange={(e) => setSearchQuery(e.target.value)}
+							onChange={(e) => changeSearchQuery(e.target.value)}
 							className="w-full pl-12 pr-4 py-3 bg-card border-2 border-border rounded-lg focus:outline-none focus:border-primary transition-colors"
 						/>
 					</div>
-					<button
-						onClick={() => setShowImportModal(true)}
-						className="flex items-center gap-2 px-6 py-3 bg-card border-2 border-border text-foreground rounded-lg hover:bg-accent transition font-medium whitespace-nowrap cursor-pointer"
-					>
-						<Upload className="w-5 h-5" />
-						Import Library
-					</button>
+					{isAdmin && (
+						<button
+							onClick={() => setShowImportModal(true)}
+							className="flex items-center gap-2 px-6 py-3 bg-card border-2 border-border text-foreground rounded-lg hover:bg-accent transition font-medium whitespace-nowrap cursor-pointer"
+						>
+							<Upload className="w-5 h-5" />
+							Import Library
+						</button>
+					)}
 					<Link
 						href="/search?type=music"
 						className="flex items-center gap-2 px-6 py-3 bg-primary text-primary-foreground rounded-lg hover:opacity-90 transition font-medium whitespace-nowrap"
@@ -346,7 +343,7 @@ export default function MusicPage() {
 							Artists
 							{artistsData && (
 								<span className="text-xs opacity-75">
-									({filteredArtists.length})
+									({artistsData.total})
 								</span>
 							)}
 						</button>
@@ -361,7 +358,7 @@ export default function MusicPage() {
 							Albums
 							{albumsData && (
 								<span className="text-xs opacity-75">
-									({filteredAlbums.length})
+									({albumsData.total})
 								</span>
 							)}
 						</button>
@@ -376,7 +373,7 @@ export default function MusicPage() {
 							Tracks
 							{tracksData && (
 								<span className="text-xs opacity-75">
-									({filteredTracks.length})
+									({tracksData.total})
 								</span>
 							)}
 						</button>
@@ -388,7 +385,7 @@ export default function MusicPage() {
 					{/* Status Filter */}
 					<div className="flex gap-2 flex-wrap">
 						<button
-							onClick={() => setStatusFilter("all")}
+							onClick={() => changeStatusFilter("all")}
 							className={`flex items-center gap-2 px-4 py-2 rounded-lg font-medium transition cursor-pointer ${
 								statusFilter === "all"
 									? "bg-primary text-primary-foreground shadow-lg"
@@ -398,7 +395,7 @@ export default function MusicPage() {
 							All
 						</button>
 						<button
-							onClick={() => setStatusFilter("wanted")}
+							onClick={() => changeStatusFilter("wanted")}
 							className={`flex items-center gap-2 px-4 py-2 rounded-lg font-medium transition cursor-pointer ${
 								statusFilter === "wanted"
 									? "bg-primary text-primary-foreground shadow-lg"
@@ -408,7 +405,7 @@ export default function MusicPage() {
 							Wanted
 						</button>
 						<button
-							onClick={() => setStatusFilter("downloading")}
+							onClick={() => changeStatusFilter("downloading")}
 							className={`flex items-center gap-2 px-4 py-2 rounded-lg font-medium transition cursor-pointer ${
 								statusFilter === "downloading"
 									? "bg-primary text-primary-foreground shadow-lg"
@@ -420,27 +417,32 @@ export default function MusicPage() {
 					</div>
 				</div>
 
-				{/* Bulk Selection Toolbar */}
-				<div className="mb-6">
-					<BulkSelectionToolbar
-						mediaType={
-							view === "artists"
-								? "artist"
-								: view === "albums"
-									? "album"
-									: "track"
-						}
-						selectedIds={selectedIds}
-						totalCount={items.length}
-						onSelectAll={handleSelectAll}
-						onDeselectAll={handleDeselectAll}
-						onSelectionModeToggle={handleSelectionModeToggle}
-						isSelectionMode={isSelectionMode}
-						onOperationComplete={handleOperationComplete}
-						items={items}
-						onSelectByTag={handleSelectByTag}
-					/>
-				</div>
+				{/* Bulk actions need manage permission for the media type */}
+				{canBulkManage && (
+					<div className="mb-6">
+						<BulkSelectionToolbar
+							mediaType={
+								view === "artists"
+									? "artist"
+									: view === "albums"
+										? "album"
+										: "track"
+							}
+							selectedIds={selectedIds}
+							totalCount={items.length}
+							onSelectAll={handleSelectAll}
+							onDeselectAll={handleDeselectAll}
+							onSelectionModeToggle={handleSelectionModeToggle}
+							isSelectionMode={isSelectionMode}
+							onOperationComplete={handleOperationComplete}
+							items={items}
+							onSelectByTag={handleSelectByTag}
+							hiddenActions={
+								view === "tracks" ? TRACK_HIDDEN_ACTIONS : []
+							}
+						/>
+					</div>
+				)}
 
 				{isLoading ? (
 					<div className="text-center py-12">Loading {view}...</div>
@@ -884,6 +886,39 @@ export default function MusicPage() {
 							</div>
 						) : null}
 					</>
+				)}
+
+				{/* The pager shows whenever there is more than one page, even when the
+				    current page holds no matches. */}
+				{!isLoading && (items.length > 0 || totalPages > 1) && (
+					<div className="mt-8 flex flex-col items-center gap-2">
+						<div className="flex justify-center gap-2">
+							<button
+								onClick={() =>
+									setPage((p) => Math.max(1, p - 1))
+								}
+								disabled={page === 1}
+								className="px-4 py-2 bg-card border border-border text-foreground rounded-lg disabled:opacity-50 hover:bg-accent transition cursor-pointer"
+							>
+								Previous
+							</button>
+							<span className="px-4 py-2 text-muted-foreground">
+								Page {page} of {totalPages}
+							</span>
+							<button
+								onClick={() => setPage((p) => p + 1)}
+								disabled={page >= totalPages}
+								className="px-4 py-2 bg-card border border-border text-foreground rounded-lg disabled:opacity-50 hover:bg-accent transition cursor-pointer"
+							>
+								Next
+							</button>
+						</div>
+						{totalItems > 0 && (
+							<span className="text-sm text-muted-foreground">
+								Showing {items.length} of {totalItems} {view}
+							</span>
+						)}
+					</div>
 				)}
 			</div>
 

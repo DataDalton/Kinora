@@ -7,6 +7,7 @@ import shutil
 
 from app.services.jellyfin import queueLibraryUpdate, UPDATE_DELETED
 from app.db import get_db
+from app.db.listing import MAX_OFFSET, MAX_PAGE
 from app.services import file_types
 from app.db.repositories import MovieRepository
 from app.schemas.movie import Movie, MovieCreate, MovieUpdate
@@ -14,6 +15,7 @@ from app.api.v1.endpoints.auth import get_current_user, require_permission
 from app.schemas.user import UserWithPermissions
 from app.services.metadata.tmdb import tmdb_service
 from app.core.permissions import userHasPermission
+from app.services import library_paths
 
 router = APIRouter()
 
@@ -27,22 +29,26 @@ class MovieAddRequest(BaseModel):
     tmdb_id: int
     monitored: bool = True
     media_profile_id: Optional[int] = None
+    root_folder_id: Optional[int] = None
 
 
 @router.get("/")
 async def get_movies(
-    page: int = Query(1, ge=1),
+    page: int = Query(1, ge=1, le=MAX_PAGE),
     limit: int = Query(100, ge=1, le=500),
-    skip: Optional[int] = Query(None, ge=0, description="Row offset. Overrides page when set."),
+    skip: Optional[int] = Query(None, ge=0, le=MAX_OFFSET, description="Row offset. Overrides page when set."),
     status: Optional[str] = None,
+    search: Optional[str] = Query(None, description="Case-insensitive title match"),
     monitored_only: bool = False,
     current_user: UserWithPermissions = Depends(require_permission("movies.view")),
     conn: asyncpg.Connection = Depends(get_db),
 ):
-    """Get movies from the library with their tags, filtered by status and paginated."""
+    """Get movies from the library with their tags, filtered by status and title and paginated."""
     offset = skip if skip is not None else (page - 1) * limit
     repo = MovieRepository(conn)
-    return await repo.listWithTags(limit=limit, offset=offset, monitoredOnly=monitored_only, status=status)
+    return await repo.listWithTags(
+        limit=limit, offset=offset, monitoredOnly=monitored_only, status=status, search=search
+    )
 
 
 @router.get("/{movie_id}")
@@ -76,6 +82,7 @@ async def add_movie(
     If user only has movies.request permission, creates a request for approval.
     """
     repo = MovieRepository(conn)
+    rootFolderId = await library_paths.requireRootFolderFor(conn, movie_data.root_folder_id, "movie")
 
     # Check if user can add directly (has download permission) or needs to create request
     canDownload = await userHasPermission(conn, current_user.id, "movies.download")
@@ -97,6 +104,7 @@ async def add_movie(
             "status": "wanted",
             "monitored": movie_data.monitored,
             "media_profile_id": movie_data.media_profile_id,
+            "root_folder_id": rootFolderId,
             "has_file": False,
         }
 

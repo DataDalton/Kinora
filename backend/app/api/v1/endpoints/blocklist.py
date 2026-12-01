@@ -4,6 +4,7 @@ from pydantic import BaseModel
 import asyncpg
 
 from app.db import get_db
+from app.db.listing import MAX_OFFSET, containsPattern
 from app.services import media_types
 from app.schemas.blocklist import (
     BlocklistEntry,
@@ -35,7 +36,7 @@ def _normalize_blocklist_type(media_type: str) -> str:
 
 @router.get("/", response_model=List[BlocklistEntry])
 async def get_blocklist(
-    skip: int = Query(0, ge=0),
+    skip: int = Query(0, ge=0, le=MAX_OFFSET),
     limit: int = Query(100, ge=1, le=500),
     media_type: Optional[str] = None,
     media_id: Optional[int] = None,
@@ -62,7 +63,7 @@ async def get_blocklist(
 
     if search:
         query += f" AND release_title ILIKE ${param_count}"
-        params.append(f"%{search}%")
+        params.append(containsPattern(search))
         param_count += 1
 
     query += f" ORDER BY blocked_at DESC LIMIT ${param_count} OFFSET ${param_count + 1}"

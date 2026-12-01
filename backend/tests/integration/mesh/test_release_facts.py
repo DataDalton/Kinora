@@ -477,19 +477,28 @@ async def test_facts_from_several_members_merge(factsMesh):
 async def test_seeder_bundles_refresh_tracker_counts(factsMesh):
     s, conn = factsMesh, factsMesh.conn
     r = await _received(s)
-    await conn.execute("UPDATE releases SET last_seen_at = NOW() - INTERVAL '10 days' WHERE info_hash = $1", r.local)
-    assert r.local not in {x.info_hash for x in await releaseIndex.searchLocal(r.word, max_age_days=7)}
+    meshBefore = dict(await releaseRow(conn, r.mesh))
+    await conn.execute("UPDATE releases SET last_seen_at = NOW() - INTERVAL '10 days' WHERE info_hash = $1", r.mesh)
+    assert r.mesh not in {x.info_hash for x in await releaseIndex.searchLocal(r.word, max_age_days=7)}
     at = int(time.time())
-    newer = {"entries": [{"hash": r.local, "seeders": 55, "leechers": 4, "at": at}]}
+    newer = {"entries": [{"hash": r.mesh, "seeders": 55, "leechers": 4, "at": at}]}
     await store(conn, s.m1, build(s.charlie, s.uid, "release.seeders", newer))
-    refreshed = await releaseRow(conn, r.local)
-    assert refreshed["tracker_seeders"] == 55 and refreshed["seeders"] == 9
-    assert refreshed["title"] == r.localBefore["title"]
-    older = {"entries": [{"hash": r.local, "seeders": 1, "leechers": 0, "at": at - 600}]}
+    refreshed = await releaseRow(conn, r.mesh)
+    assert refreshed["tracker_seeders"] == 55 and refreshed["seeders"] == meshBefore["seeders"]
+    assert refreshed["title"] == meshBefore["title"]
+    older = {"entries": [{"hash": r.mesh, "seeders": 1, "leechers": 0, "at": at - 600}]}
     await store(conn, s.m1, build(s.bravo, s.uid, "release.seeders", older))
-    assert (await releaseRow(conn, r.local))["tracker_seeders"] == 55
+    assert (await releaseRow(conn, r.mesh))["tracker_seeders"] == 55
     fresh = {x.info_hash: x for x in await releaseIndex.searchLocal(r.word, max_age_days=7)}
-    assert r.local in fresh and fresh[r.local].seeders == 55 and fresh[r.local].raw_data.get("tracker_seen_at")
+    assert r.mesh in fresh and fresh[r.mesh].seeders == 55 and fresh[r.mesh].raw_data.get("tracker_seen_at")
+
+
+async def test_member_seeder_bundles_never_change_an_own_row(factsMesh):
+    s, conn = factsMesh, factsMesh.conn
+    r = await _received(s)
+    body = {"entries": [{"hash": r.local, "seeders": 5000, "leechers": 1, "at": int(time.time())}]}
+    await store(conn, s.m1, build(s.charlie, s.uid, "release.seeders", body))
+    assert dict(await releaseRow(conn, r.local)) == r.localBefore
 
 
 async def test_an_own_listing_replaces_the_mesh_row(factsMesh):

@@ -6,13 +6,14 @@ Holds video files from completed downloads that could not be auto-organized
 once a user maps them to a media item and (for shows/anime) a season/episode.
 """
 
+import asyncio
 import os
 import logging
 from pathlib import Path
 from typing import Optional, Dict, Any
 
 from app.services.file_manager import FileManager
-from app.services import media_types, naming_tokens
+from app.services import media_status, media_types, naming_tokens
 from app.services.metadata_extractor import MetadataExtractor
 from app.services.folder_selector import folderSelector
 
@@ -61,7 +62,7 @@ async def _get_profile_settings(conn, media_id: int, media_type: str) -> Dict[st
         return {}
     row = await conn.fetchrow(
         f"""
-        SELECT mp.illegal_char_replacement, mp.colon_replacement,
+        SELECT mp.use_hardlinks, mp.illegal_char_replacement, mp.colon_replacement,
                mp.movie_naming_format, mp.movie_folder_format,
                mp.show_naming_format, mp.show_folder_format,
                mp.anime_naming_format, mp.anime_folder_format
@@ -97,13 +98,14 @@ async def resolve_import_item(
         raise ValueError("No root folder available for this import")
     root_path = root_folder["root_path"]
 
-    file_manager = FileManager()
     metadata_extractor = MetadataExtractor()
     profile = await _get_profile_settings(conn, media_id, media_type)
+    file_manager = FileManager(use_hardlinks=profile.get("use_hardlinks") is not False)
     illegal_replacement = naming_tokens.namingFormat(profile, "illegal_char_replacement")
     colon_replacement = naming_tokens.namingFormat(profile, "colon_replacement")
     source_ext = Path(source_path).suffix
-    file_metadata = metadata_extractor.extract_metadata(source_path)
+    # ffprobe runs in a thread so the API event loop keeps serving other requests.
+    file_metadata = await asyncio.to_thread(metadata_extractor.extract_metadata, source_path)
     quality_detected = file_metadata.get("quality") if file_metadata else None
 
     if media_type == "movie":
@@ -112,7 +114,9 @@ async def resolve_import_item(
             raise ValueError("Movie not found")
         naming = naming_tokens.namingFormat(profile, "movie_naming_format")
         folder = naming_tokens.namingFormat(profile, "movie_folder_format")
-        nameContext = naming_tokens.build_movie_context(dict(movie), source_path, Path(source_path).name)
+        nameContext = await naming_tokens.buildContext(
+            naming_tokens.build_movie_context, dict(movie), source_path, Path(source_path).name
+        )
         folder_name = naming_tokens.render(
             folder,
             nameContext,
@@ -126,15 +130,17 @@ async def resolve_import_item(
             colon_replacement=colon_replacement,
             extension=source_ext,
         )
-        destination = os.path.join(root_path, folder_name, filename)
-        file_manager.organize_file(source_path, destination, "hardlink")
+        # An existing library file is kept and the new one lands beside it. Raises when the
+        # file cannot be placed, so the item is never marked as having a file it lacks.
+        destination = file_manager.link_into_library(source_path, os.path.join(root_path, folder_name, filename))
         await conn.execute(
             """
             UPDATE movies SET status = 'completed', has_file = TRUE,
-                file_path = $1, quality_detected = $2, root_folder_id = $3, updated_at = NOW()
-            WHERE id = $4
+                file_path = $1, file_size = $2, quality_detected = $3, root_folder_id = $4, updated_at = NOW()
+            WHERE id = $5
             """,
             destination,
+            os.path.getsize(destination),
             quality_detected,
             root_folder_id,
             media_id,
@@ -148,10 +154,15 @@ async def resolve_import_item(
         media = await conn.fetchrow(f"SELECT * FROM {table} WHERE id = $1", media_id)
         if not media:
             raise ValueError(f"{media_type} not found")
-        title = media["title"]
+        # The episode row is checked before any file is placed, so a file never lands in
+        # the library for an episode the library does not have.
+        episodeTable = media_types.episodeRow(media_type)
+        season = season_number or 1
+        if await media_status.findEpisodeRowId(conn, episodeTable, media_id, season, episode_number) is None:
+            raise ValueError(f"No season {season} episode {episode_number} in the library for this {media_type}")
 
         episodeInfo = {
-            "season_number": season_number or 1,
+            "season_number": season,
             "episode_number": episode_number,
             "episode_title": "",
         }
@@ -161,14 +172,14 @@ async def resolve_import_item(
             )
             naming = naming_tokens.namingFormat(profile, "show_naming_format")
             folder = naming_tokens.namingFormat(profile, "show_folder_format")
-            nameContext = naming_tokens.build_show_context(
-                dict(media), episodeInfo, source_path, Path(source_path).name
+            nameContext = await naming_tokens.buildContext(
+                naming_tokens.build_show_context, dict(media), episodeInfo, source_path, Path(source_path).name
             )
         else:
             naming = naming_tokens.namingFormat(profile, "anime_naming_format")
             folder = naming_tokens.namingFormat(profile, "anime_folder_format")
-            nameContext = naming_tokens.build_anime_context(
-                dict(media), episodeInfo, source_path, Path(source_path).name
+            nameContext = await naming_tokens.buildContext(
+                naming_tokens.build_anime_context, dict(media), episodeInfo, source_path, Path(source_path).name
             )
 
         folder_name = naming_tokens.render(
@@ -184,19 +195,24 @@ async def resolve_import_item(
             colon_replacement=colon_replacement,
             extension=source_ext,
         )
-        destination = os.path.join(root_path, folder_name, filename)
-        file_manager.organize_file(source_path, destination, "hardlink")
-        await conn.execute(
-            f"""
-            UPDATE {table} SET status = 'completed', has_file = TRUE,
-                file_path = $1, quality_detected = $2, root_folder_id = $3, updated_at = NOW()
-            WHERE id = $4
-            """,
-            destination,
-            quality_detected,
-            root_folder_id,
-            media_id,
-        )
+        destination = file_manager.link_into_library(source_path, os.path.join(root_path, folder_name, filename))
+        # Files are tracked on the episode row. The series row only takes its status, and
+        # anime also its has_file flag, matching the automatic import.
+        seriesHasFile = ", has_file = TRUE" if media_type == "anime" else ""
+        async with conn.transaction():
+            await media_status.recordEpisodeFiles(
+                conn,
+                episodeTable,
+                media_id,
+                [(season, episode_number, destination, os.path.getsize(destination), quality_detected)],
+            )
+            await conn.execute(
+                f"UPDATE {table} SET status = {media_status.SERIES_STATUS_AFTER_IMPORT.format(mediaType=media_type)}"
+                f"{seriesHasFile}, root_folder_id = $1, updated_at = NOW() WHERE id = $2",
+                root_folder_id,
+                media_id,
+                list(media_status.ACTIVE_DOWNLOAD_STATUSES),
+            )
         return destination
 
     raise ValueError(f"Unsupported media type for import: {media_type}")

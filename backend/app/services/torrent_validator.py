@@ -211,6 +211,54 @@ class TorrentValidator:
 torrent_validator = TorrentValidator()
 
 
+def validationFailed(report: ValidationReport) -> bool:
+    """Whether a report failed the torrent. A pending report means validation continues in the validation monitor."""
+    return report.result not in (ValidationResult.PASSED, ValidationResult.PENDING)
+
+
+# Seconds a validation claim lasts past the metadata wait, covering the file checks and the
+# failure handling that follow it.
+VALIDATION_CLAIM_MARGIN = 120
+
+
+def _validationClaimKey(torrentHash: str) -> str:
+    return f"lock:validation:{torrentHash}"
+
+
+async def claimValidation(torrentHash: str, seconds: int):
+    """
+    Claim a torrent's validation, so the immediate check after an add and the validation
+    monitor never handle the same torrent at once. Returns (cache, token) when claimed,
+    (None, None) when the cache is unavailable and validation runs unclaimed, and None when
+    another validation holds the claim.
+    """
+    from app.core.cache import getCacheClient
+    from app.tasks.celery_app import acquirePassLock
+
+    try:
+        cache = await getCacheClient()
+        if cache is None:
+            return None, None
+        token = await acquirePassLock(cache, _validationClaimKey(torrentHash), seconds)
+    except Exception as e:
+        logger.debug(f"Could not claim the validation of {torrentHash[:8]} because of {e}")
+        return None, None
+    return (cache, token) if token else None
+
+
+async def releaseValidation(torrentHash: str, claim) -> None:
+    """Release a claim claimValidation returned. A claim taken without the cache needs no release."""
+    cache, token = claim
+    if cache is None or token is None:
+        return
+    from app.tasks.celery_app import releasePassLock
+
+    try:
+        await releasePassLock(cache, _validationClaimKey(torrentHash), token)
+    except Exception as e:
+        logger.debug(f"Could not release the validation claim of {torrentHash[:8]} because of {e}")
+
+
 # Validation step identifiers persisted to download_history.validation_step and
 # pushed to the frontend for live progress display.
 STEP_WAITING_METADATA = "waiting_metadata"
@@ -275,8 +323,7 @@ async def write_validation_state(
     try:
         from app.core.webtransport import webtransport_manager
 
-        for user_id in webtransport_manager.get_active_users():
-            await webtransport_manager.send_validation_update(user_id, torrent_hash, step, report_json)
+        await webtransport_manager.send_validation_update(None, torrent_hash, step, report_json)
     except Exception as e:
         logger.debug(f"Could not push validation update for {torrent_hash[:8]}: {e}")
 
@@ -306,6 +353,39 @@ async def validate_and_resume_torrent(
     Returns:
         ValidationReport with results
     """
+    claim = await claimValidation(torrent_hash, int(metadata_timeout) + VALIDATION_CLAIM_MARGIN)
+    if claim is None:
+        logger.info(f"Validation of {torrent_hash[:8]} is already running elsewhere")
+        return _pendingReport("Validation is already running for this torrent")
+    try:
+        return await _validateAndResume(torrent_hash, client, profile, media_type, metadata_timeout, poll_interval)
+    finally:
+        await releaseValidation(torrent_hash, claim)
+
+
+def _pendingReport(message: str) -> ValidationReport:
+    """A report for a torrent whose validation has not finished, which the validation monitor picks up."""
+    return ValidationReport(
+        result=ValidationResult.PENDING,
+        valid_files=[],
+        invalid_files=[],
+        forbidden_files=[],
+        total_files=0,
+        valid_size=0,
+        total_size=0,
+        message=message,
+    )
+
+
+async def _validateAndResume(
+    torrent_hash: str,
+    client: "QBittorrentClient",
+    profile: "MediaProfile",
+    media_type: str,
+    metadata_timeout: float,
+    poll_interval: float,
+) -> ValidationReport:
+    """The body of validate_and_resume_torrent, run while its claim is held."""
     validator = TorrentValidator()
     if profile is None:
         profile = default_validation_profile()
@@ -324,16 +404,7 @@ async def validate_and_resume_torrent(
     if not torrent_info or not validator.is_metadata_ready(torrent_info):
         logger.warning(f"Metadata timeout for torrent {torrent_hash[:8]} after {metadata_timeout}s")
         # Keep torrent paused with validating tag for manual review
-        pending_report = ValidationReport(
-            result=ValidationResult.PENDING,
-            valid_files=[],
-            invalid_files=[],
-            forbidden_files=[],
-            total_files=0,
-            valid_size=0,
-            total_size=0,
-            message=f"Metadata not available after {metadata_timeout}s timeout",
-        )
+        pending_report = _pendingReport(f"Metadata not available after {metadata_timeout}s timeout")
         await write_validation_state(torrent_hash, STEP_PENDING, pending_report)
         return pending_report
 
@@ -344,16 +415,7 @@ async def validate_and_resume_torrent(
     files = await client.get_torrent_files(torrent_hash)
     if not files:
         logger.warning(f"No files found in torrent {torrent_hash[:8]}")
-        no_files_report = ValidationReport(
-            result=ValidationResult.PENDING,
-            valid_files=[],
-            invalid_files=[],
-            forbidden_files=[],
-            total_files=0,
-            valid_size=0,
-            total_size=0,
-            message="No files found in torrent",
-        )
+        no_files_report = _pendingReport("No files found in torrent")
         await write_validation_state(torrent_hash, STEP_PENDING, no_files_report)
         return no_files_report
 
@@ -586,8 +648,8 @@ async def _record_validation_failure(torrent_hash: str, action: str, report: Val
         async with pool.acquire() as conn:
             async with conn.transaction():
                 row = await conn.fetchrow(
-                    "UPDATE download_history SET status = $2, error_message = $3, updated_at = NOW() "
-                    "WHERE torrent_hash = $1 RETURNING media_type, media_id, torrent_title",
+                    "UPDATE download_history SET status = $2, error_message = $3, import_retry_started_at = NULL, "
+                    "updated_at = NOW() WHERE torrent_hash = $1 RETURNING media_type, media_id, torrent_title",
                     torrent_hash,
                     status_by_action.get(action, "validation_failed"),
                     report.message,

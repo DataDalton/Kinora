@@ -1,10 +1,21 @@
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, List
+from urllib.parse import urlencode
 from jose import jwt, JWTError
 from datetime import datetime, timedelta
+import json
 import secrets
+
+import asyncpg
 
 from app.core.http_client import http_get, http_post
 from app.core.clock import utcNow
+from app.core.security import encrypt_value, getSecretSetting
+
+# app_settings categories of provider configs and of pending authorization states.
+OIDC_PROVIDER_CATEGORY = "oidc_provider"
+OIDC_STATE_CATEGORY = "oidc_state"
+# How long a sign-in started at the provider may take before its state is refused.
+OIDC_STATE_TTL = timedelta(minutes=10)
 
 
 class OIDCProvider:
@@ -66,7 +77,7 @@ class OIDCProvider:
         self._jwks_cache = response.json()
         return self._jwks_cache
 
-    def generate_authorization_url(self, state: Optional[str] = None) -> tuple[str, str]:
+    async def generate_authorization_url(self, state: Optional[str] = None) -> tuple[str, str]:
         """
         Generate OIDC authorization URL
         Returns tuple of (authorization_url, state)
@@ -82,14 +93,14 @@ class OIDCProvider:
             "state": state,
         }
 
-        discovery = self.get_discovery_document()
+        discovery = await self.get_discovery_document()
         authorization_endpoint = discovery.get("authorization_endpoint")
 
         if not authorization_endpoint:
             raise ValueError("OIDC provider discovery document missing authorization_endpoint")
 
-        query_string = "&".join([f"{k}={v}" for k, v in params.items()])
-        authorization_url = f"{authorization_endpoint}?{query_string}"
+        separator = "&" if "?" in authorization_endpoint else "?"
+        authorization_url = f"{authorization_endpoint}{separator}{urlencode(params)}"
 
         return authorization_url, state
 
@@ -123,6 +134,7 @@ class OIDCProvider:
         """
         try:
             jwks = await self.get_jwks()
+            discovery = await self.get_discovery_document()
 
             unverified_header = jwt.get_unverified_header(id_token)
             kid = unverified_header.get("kid")
@@ -141,7 +153,7 @@ class OIDCProvider:
                 rsa_key,
                 algorithms=["RS256"],
                 audience=self.client_id,
-                issuer=self.provider_url,
+                issuer=discovery.get("issuer") or self.provider_url,
             )
 
             if payload.get("exp", 0) < utcNow().timestamp():
@@ -177,14 +189,100 @@ class OIDCProvider:
             return None
 
 
-async def create_oidc_provider_from_settings(provider_settings: Dict[str, Any]) -> OIDCProvider:
-    """
-    Create OIDCProvider instance from database settings
-    """
+def buildProvider(config: Dict[str, Any]) -> OIDCProvider:
+    """An OIDCProvider from a stored provider config."""
     return OIDCProvider(
-        provider_url=provider_settings.get("provider_url"),
-        client_id=provider_settings.get("client_id"),
-        client_secret=provider_settings.get("client_secret"),
-        redirect_uri=provider_settings.get("redirect_uri"),
-        scopes=provider_settings.get("scopes", "openid profile"),
+        provider_url=config["provider_url"],
+        client_id=config["client_id"],
+        client_secret=config.get("client_secret") or "",
+        redirect_uri=config["redirect_uri"],
+        scopes=config.get("scopes") or "openid profile",
     )
+
+
+def providerConfigKey(providerId: int) -> str:
+    return f"oidc_provider_{providerId}_config"
+
+
+async def listProviderIds(conn: asyncpg.Connection) -> List[int]:
+    """Ids of every stored provider config, in ascending order."""
+    rows = await conn.fetch(
+        "SELECT SUBSTRING(key FROM '^oidc_provider_([0-9]+)_config$') AS id FROM app_settings "
+        "WHERE category = $1 AND key ~ '^oidc_provider_[0-9]+_config$'",
+        OIDC_PROVIDER_CATEGORY,
+    )
+    return sorted(int(row["id"]) for row in rows)
+
+
+async def loadProviderConfig(conn: asyncpg.Connection, providerId: int) -> Optional[Dict[str, Any]]:
+    """
+    A provider config with its client secret, decrypted. None when there is no such provider or
+    the stored config cannot be decrypted with the current SECRET_KEY.
+    """
+    value = await getSecretSetting(conn, providerConfigKey(providerId))
+    if not value:
+        return None
+    try:
+        config = json.loads(value)
+    except json.JSONDecodeError:
+        return None
+    return config if isinstance(config, dict) else None
+
+
+async def saveProviderConfig(conn: asyncpg.Connection, providerId: int, config: Dict[str, Any]) -> None:
+    """Store a provider config encrypted, client secret included, creating or replacing the row."""
+    await conn.execute(
+        """
+        INSERT INTO app_settings (key, value, value_type, is_encrypted, category)
+        VALUES ($1, $2, 'json', TRUE, $3)
+        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, is_encrypted = TRUE, updated_at = NOW()
+        """,
+        providerConfigKey(providerId),
+        encrypt_value(json.dumps({**config, "id": providerId})),
+        OIDC_PROVIDER_CATEGORY,
+    )
+
+
+async def saveAuthorizationState(
+    conn: asyncpg.Connection, state: str, providerId: int, linkUserId: Optional[int] = None
+) -> None:
+    """
+    Remember which provider an authorization request went to, and the signed-in user it links
+    to when it was started from an account. States older than OIDC_STATE_TTL are pruned here.
+    """
+    await conn.execute(
+        "DELETE FROM app_settings WHERE category = $1 AND updated_at < NOW() - $2::interval",
+        OIDC_STATE_CATEGORY,
+        OIDC_STATE_TTL,
+    )
+    await conn.execute(
+        """
+        INSERT INTO app_settings (key, value, value_type, category, is_encrypted)
+        VALUES ($1, $2, 'json', $3, FALSE)
+        ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
+        """,
+        f"oidc_state_{state}",
+        json.dumps({"providerId": providerId, "linkUserId": linkUserId}),
+        OIDC_STATE_CATEGORY,
+    )
+
+
+async def takeAuthorizationState(conn: asyncpg.Connection, state: str) -> Optional[Dict[str, Any]]:
+    """
+    The provider id and link user of a pending state, removing it so it is used once. None when
+    the state is unknown or older than OIDC_STATE_TTL.
+    """
+    row = await conn.fetchrow(
+        "DELETE FROM app_settings WHERE key = $1 AND category = $2 "
+        "RETURNING value, updated_at > NOW() - $3::interval AS fresh",
+        f"oidc_state_{state}",
+        OIDC_STATE_CATEGORY,
+        OIDC_STATE_TTL,
+    )
+    if not row or not row["fresh"]:
+        return None
+    try:
+        stored = json.loads(row["value"])
+        return {"providerId": int(stored["providerId"]), "linkUserId": stored.get("linkUserId")}
+    except json.JSONDecodeError, KeyError, TypeError, ValueError:
+        return None

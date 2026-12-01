@@ -20,6 +20,7 @@ import TwoFactorSettings from "@/components/TwoFactorSettings";
 import NotificationPreferences from "@/components/NotificationPreferences";
 import PushNotificationSettings from "@/components/PushNotificationSettings";
 import { useAccountRules } from "@/hooks/useAccountRules";
+import { apiErrorMessage } from "@/lib/apiError";
 
 type ProfileSection = "account" | "security" | "notifications";
 
@@ -99,7 +100,7 @@ function PasswordChangeSection() {
 		} catch (err: any) {
 			setMessage({
 				type: "error",
-				text: err.response?.data?.detail || "Failed to change password",
+				text: apiErrorMessage(err, "Failed to change password"),
 			});
 		} finally {
 			setIsSubmitting(false);

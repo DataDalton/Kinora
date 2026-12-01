@@ -12,6 +12,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { useToast } from "@/components/toast/ToastProvider";
+import { apiErrorMessage } from "@/lib/apiError";
 
 interface AuthProvider {
 	id: number;
@@ -43,8 +44,7 @@ export default function AuthProvidersSection() {
 				return response.data;
 			} catch (err: any) {
 				throw new Error(
-					err.response?.data?.detail ||
-						"Failed to load auth providers",
+					apiErrorMessage(err, "Failed to load auth providers"),
 				);
 			}
 		},
@@ -71,9 +71,10 @@ export default function AuthProvidersSection() {
 			);
 		} catch (err: any) {
 			toast.error("Couldn't unlink provider", {
-				description:
-					err.response?.data?.detail ||
+				description: apiErrorMessage(
+					err,
 					"Make sure you have at least one authentication method.",
+				),
 			});
 		} finally {
 			setUnlinkingId(null);

@@ -40,6 +40,8 @@ interface BulkSelectionToolbarProps {
 	onOperationComplete?: () => void;
 	items?: MediaItemWithTags[];
 	onSelectByTag?: (ids: number[]) => void;
+	// Actions left out of the menu, for a media type the backend does not support them on.
+	hiddenActions?: BulkAction[];
 }
 
 interface TagItem {
@@ -53,7 +55,7 @@ interface MediaProfile {
 	name: string;
 }
 
-type BulkAction =
+export type BulkAction =
 	| "monitor"
 	| "unmonitor"
 	| "delete"
@@ -76,6 +78,7 @@ export default function BulkSelectionToolbar({
 	onOperationComplete,
 	items = [],
 	onSelectByTag,
+	hiddenActions = [],
 }: BulkSelectionToolbarProps) {
 	const [isActionsOpen, setIsActionsOpen] = useState(false);
 	const [activeAction, setActiveAction] = useState<BulkAction | null>(null);
@@ -365,7 +368,7 @@ export default function BulkSelectionToolbar({
 		setSelectedProfileId(null);
 	};
 
-	const actions: {
+	const allActions: {
 		id: BulkAction;
 		label: string;
 		icon: React.ReactNode;
@@ -424,6 +427,9 @@ export default function BulkSelectionToolbar({
 			destructive: true,
 		},
 	];
+	const actions = allActions.filter(
+		(action) => !hiddenActions.includes(action.id),
+	);
 
 	const allSelected = selectedIds.length === totalCount && totalCount > 0;
 	const someSelected =

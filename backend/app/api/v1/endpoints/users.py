@@ -1,4 +1,4 @@
-from typing import List
+from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 import asyncpg
 
@@ -10,8 +10,11 @@ from app.api.v1.endpoints.auth import (
 )
 from app.core.auth_cache import bumpAuthVersion
 from app.core.permissions import (
+    ADMIN_PERMISSION,
+    countAdminUsers,
     getUserGroups,
     getUserPermissions,
+    groupsGrantAdmin,
     setUserGroups,
     validateGroupIds,
     isUserAdmin,
@@ -43,6 +46,39 @@ async def buildUserWithGroups(conn: asyncpg.Connection, userRow: dict) -> dict:
     userData["permissions"] = list(permissions)
 
     return userData
+
+
+async def guardAdminAccount(conn: asyncpg.Connection, currentUser: UserWithPermissions, targetUserId: int) -> None:
+    """Raise 403 when a caller without ADMIN_PERMISSION changes an administrator's account."""
+    if ADMIN_PERMISSION not in currentUser.permissions and await isUserAdmin(conn, targetUserId):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only administrators can change an administrator account",
+        )
+
+
+async def guardGroupAssignment(
+    conn: asyncpg.Connection, currentUser: UserWithPermissions, targetUserId: Optional[int], groupIds: List[int]
+) -> None:
+    """
+    Raise 403 when a caller without ADMIN_PERMISSION assigns a group that grants it, and 400
+    when an administrator's new groups would leave no active administrator. A caller also
+    cannot take away their own administrator rights.
+    """
+    grantsAdmin = await groupsGrantAdmin(conn, groupIds)
+    if grantsAdmin and ADMIN_PERMISSION not in currentUser.permissions:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only administrators can assign a group that grants administrator access",
+        )
+    if targetUserId is None or grantsAdmin or not await isUserAdmin(conn, targetUserId):
+        return
+    if targetUserId == currentUser.id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot remove your own administrator privileges"
+        )
+    if await countAdminUsers(conn, excludeUserId=targetUserId) == 0:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot remove the last administrator")
 
 
 @router.get("/", response_model=List[UserWithPermissionsSchema])
@@ -103,8 +139,9 @@ async def createUser(
     # Validate group IDs if provided
     if userData.groupIds:
         validGroupIds = await validateGroupIds(conn, userData.groupIds)
-        if len(validGroupIds) != len(userData.groupIds):
+        if len(validGroupIds) != len(set(userData.groupIds)):
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="One or more group IDs are invalid")
+        await guardGroupAssignment(conn, currentUser, None, userData.groupIds)
 
     # Hash password and create user
     hashedPassword = get_password_hash(userData.password)
@@ -164,37 +201,14 @@ async def updateUser(
         if usernameExists:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Username already exists")
 
-    # Prevent removing admin groups from self if user is admin
-    if userId == currentUser.id and userData.groupIds is not None:
-        currentIsAdmin = await isUserAdmin(conn, currentUser.id)
-        if currentIsAdmin:
-            # Validate that admin group is still included
-            validGroupIds = await validateGroupIds(conn, userData.groupIds)
-            willBeAdmin = False
-            for groupId in validGroupIds:
-                # Check if any of the new groups has system.admin permission
-                hasAdmin = await conn.fetchval(
-                    """
-                    SELECT EXISTS(
-                        SELECT 1 FROM permission_group_permissions
-                        WHERE group_id = $1 AND permission_name = 'system.admin'
-                    )
-                    """,
-                    groupId,
-                )
-                if hasAdmin:
-                    willBeAdmin = True
-                    break
-            if not willBeAdmin:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot remove your own administrator privileges"
-                )
+    await guardAdminAccount(conn, currentUser, userId)
 
     # Validate group IDs if provided
     if userData.groupIds is not None:
         validGroupIds = await validateGroupIds(conn, userData.groupIds)
-        if len(validGroupIds) != len(userData.groupIds):
+        if len(validGroupIds) != len(set(userData.groupIds)):
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="One or more group IDs are invalid")
+        await guardGroupAssignment(conn, currentUser, userId, validGroupIds)
 
     # Build update query dynamically
     updateFields = []
@@ -265,20 +279,12 @@ async def deleteUser(
     if userId == currentUser.id:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot delete your own account")
 
-    # Check if this is the last admin user
-    userIsAdmin = await isUserAdmin(conn, userId)
-    if userIsAdmin:
-        # Count users with system.admin permission
-        adminCount = await conn.fetchval("""
-            SELECT COUNT(DISTINCT ug.user_id)
-            FROM user_groups ug
-            JOIN permission_group_permissions pgp ON ug.group_id = pgp.group_id
-            WHERE pgp.permission_name = 'system.admin'
-            """)
-        if adminCount <= 1:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot delete the last administrator account"
-            )
+    await guardAdminAccount(conn, currentUser, userId)
+
+    if await isUserAdmin(conn, userId) and await countAdminUsers(conn, excludeUserId=userId) == 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot delete the last administrator account"
+        )
 
     await conn.execute("DELETE FROM users WHERE id = $1", userId)
 
@@ -304,33 +310,13 @@ async def setUserGroupsEndpoint(
     if not userRow:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
 
+    await guardAdminAccount(conn, currentUser, userId)
+
     # Validate group IDs
     validGroupIds = await validateGroupIds(conn, groupData.groupIds)
-    if len(validGroupIds) != len(groupData.groupIds):
+    if len(validGroupIds) != len(set(groupData.groupIds)):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="One or more group IDs are invalid")
-
-    # Prevent removing admin groups from self if user is admin
-    if userId == currentUser.id:
-        currentIsAdmin = await isUserAdmin(conn, currentUser.id)
-        if currentIsAdmin:
-            willBeAdmin = False
-            for groupId in validGroupIds:
-                hasAdmin = await conn.fetchval(
-                    """
-                    SELECT EXISTS(
-                        SELECT 1 FROM permission_group_permissions
-                        WHERE group_id = $1 AND permission_name = 'system.admin'
-                    )
-                    """,
-                    groupId,
-                )
-                if hasAdmin:
-                    willBeAdmin = True
-                    break
-            if not willBeAdmin:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot remove your own administrator privileges"
-                )
+    await guardGroupAssignment(conn, currentUser, userId, validGroupIds)
 
     # Set user groups
     await setUserGroups(conn, userId, validGroupIds, currentUser.id)
@@ -380,6 +366,8 @@ async def resetUserPassword(
     if not existingUser:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
 
+    await guardAdminAccount(conn, currentUser, userId)
+
     # Hash new password
     hashedPassword = get_password_hash(passwordData.password)
 
@@ -420,6 +408,8 @@ async def toggleUserActive(
     # Prevent self-deactivation
     if userId == currentUser.id:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Cannot toggle your own account status")
+
+    await guardAdminAccount(conn, currentUser, userId)
 
     newStatus = not existingUser["is_active"]
 

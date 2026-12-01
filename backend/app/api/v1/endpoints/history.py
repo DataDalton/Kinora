@@ -4,17 +4,61 @@ from datetime import datetime
 import asyncpg
 
 from app.db import get_db
+from app.db.listing import MAX_OFFSET
 from app.services import media_status
+from app.services import media_types
 from app.schemas.history import DownloadHistory, DownloadHistoryCreate, DownloadHistoryUpdate, DownloadHistoryStats
-from app.api.v1.endpoints.auth import get_current_user, require_permission
+from app.api.v1.endpoints.auth import (
+    check_media_permission,
+    get_current_user,
+    require_media_permission,
+    require_permission,
+)
+from app.core.permissions import mediaPermission
 from app.schemas.user import User
 
 router = APIRouter()
 
+# Permission to read history rows of a pasted link or torrent, which belong to no library.
+UNMAPPED_HISTORY_PERMISSION = "system.downloads"
+
+
+def historyRowPermission(mediaType: Optional[str]) -> str:
+    """The permission a user needs to read a download history row of this media type."""
+    if mediaType == media_types.UNMAPPED_KEY:
+        return UNMAPPED_HISTORY_PERMISSION
+    return mediaPermission(mediaType, "view")
+
+
+def viewableHistoryTypes(user) -> list[str]:
+    """The recorded media types whose download history rows the user may read."""
+    held = set(getattr(user, "permissions", None) or [])
+    recordedTypes = (*media_types.DOWNLOAD_KEYS, media_types.UNMAPPED_KEY)
+    return [mediaType for mediaType in recordedTypes if historyRowPermission(mediaType) in held]
+
+
+def visibleHistoryConditions(user, mediaType: Optional[str] = None) -> tuple[list[str], list]:
+    """
+    WHERE conditions and their parameters that keep download history rows to the media types
+    the user may view, and to mediaType when one is given. A mediaType the user may not view is
+    refused with a 403. Parameters are numbered from $1.
+    """
+    conditions: list[str] = []
+    params: list = []
+    if "system.admin" not in (user.permissions or []):
+        params.append(viewableHistoryTypes(user))
+        conditions.append(f"media_type = ANY(${len(params)}::text[])")
+    if mediaType:
+        if mediaType != media_types.UNMAPPED_KEY:
+            check_media_permission(user, mediaType, "view")
+        params.append(mediaType)
+        conditions.append(f"media_type = ${len(params)}")
+    return conditions, params
+
 
 @router.get("/", response_model=List[DownloadHistory])
 async def get_download_history(
-    skip: int = Query(0, ge=0),
+    skip: int = Query(0, ge=0, le=MAX_OFFSET),
     limit: int = Query(50, ge=1, le=500),
     media_type: Optional[str] = None,
     media_id: Optional[int] = None,
@@ -27,16 +71,12 @@ async def get_download_history(
     conn: asyncpg.Connection = Depends(get_db),
 ):
     """
-    Get download history with optional filters
+    Get download history with optional filters. Only rows of media types the user may view are
+    listed, and a media_type filter the user may not view is refused with a 403.
     """
-    query = "SELECT * FROM download_history WHERE 1=1"
-    params = []
-    param_count = 1
-
-    if media_type:
-        query += f" AND media_type = ${param_count}"
-        params.append(media_type)
-        param_count += 1
+    conditions, params = visibleHistoryConditions(current_user, media_type)
+    query = "SELECT * FROM download_history WHERE " + " AND ".join(["TRUE", *conditions])
+    param_count = len(params) + 1
 
     if media_id is not None:
         query += f" AND media_id = ${param_count}"
@@ -82,14 +122,11 @@ async def get_download_stats(
     conn: asyncpg.Connection = Depends(get_db),
 ):
     """
-    Get download history statistics
+    Download history counts over the media types the user may view, or over media_type alone.
+    A media_type the user may not view is refused with a 403.
     """
-    where_clause = ""
-    params = []
-
-    if media_type:
-        where_clause = " WHERE media_type = $1"
-        params = [media_type]
+    conditions, params = visibleHistoryConditions(current_user, media_type)
+    where_clause = f" WHERE {' AND '.join(conditions)}" if conditions else ""
 
     stats = await conn.fetchrow(
         f"""
@@ -125,31 +162,56 @@ async def get_status_groups(current_user: User = Depends(get_current_user)):
     }
 
 
+# Types whose detail pages show download history. A track and an artist show the history of
+# the albums their downloads are recorded against.
+HISTORY_TYPES = (*media_types.DOWNLOAD_KEYS, media_types.TRACK.key, media_types.ARTIST.key)
+
+
+async def historyTargets(conn: asyncpg.Connection, mediaType: str, mediaId: int):
+    """
+    The media type and item ids the download history of one library item is recorded under.
+    A track downloads as its album and an artist as each of its albums.
+    """
+    if mediaType == media_types.TRACK.key:
+        albumId = await conn.fetchval("SELECT album_id FROM tracks WHERE id = $1", mediaId)
+        return media_types.ALBUM.key, [albumId] if albumId is not None else []
+    if mediaType == media_types.ARTIST.key:
+        rows = await conn.fetch("SELECT id FROM albums WHERE artist_id = $1", mediaId)
+        return media_types.ALBUM.key, [row["id"] for row in rows]
+    return mediaType, [mediaId]
+
+
+def requireHistoryType(mediaType: str) -> None:
+    """Refuse a media type without download history with a 400."""
+    if mediaType not in HISTORY_TYPES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid media type. Must be one of: {', '.join(HISTORY_TYPES)}",
+        )
+
+
 @router.get("/media/{media_type}/{media_id}", response_model=List[DownloadHistory])
 async def get_media_history(
     media_type: str,
     media_id: int,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_media_permission("view")),
     conn: asyncpg.Connection = Depends(get_db),
 ):
     """
-    Get download history for a specific media item
+    Get download history for a specific media item. A track lists its album's downloads and
+    an artist lists the downloads of all of its albums.
     """
-    valid_types = ["movie", "show", "anime", "album"]
-    if media_type not in valid_types:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Invalid media type. Must be one of: {', '.join(valid_types)}",
-        )
+    requireHistoryType(media_type)
+    recordedType, recordedIds = await historyTargets(conn, media_type, media_id)
 
     rows = await conn.fetch(
         """
         SELECT * FROM download_history
-        WHERE media_type = $1 AND media_id = $2
+        WHERE media_type = $1 AND media_id = ANY($2::int[])
         ORDER BY started_at DESC
         """,
-        media_type,
-        media_id,
+        recordedType,
+        recordedIds,
     )
     return [DownloadHistory(**dict(row)) for row in rows]
 
@@ -161,9 +223,13 @@ async def get_used_indexers(
     conn: asyncpg.Connection = Depends(get_db),
 ):
     """
-    Get list of indexers that have been used in download history
+    The indexers used by download history rows of the media types the user may view.
     """
-    rows = await conn.fetch("SELECT DISTINCT indexer FROM download_history ORDER BY indexer ASC")
+    conditions, params = visibleHistoryConditions(current_user)
+    where_clause = f" WHERE {' AND '.join(conditions)}" if conditions else ""
+    rows = await conn.fetch(
+        f"SELECT DISTINCT indexer FROM download_history{where_clause} ORDER BY indexer ASC", *params
+    )
     return [row["indexer"] for row in rows]
 
 
@@ -174,7 +240,7 @@ async def get_history_entry(
     conn: asyncpg.Connection = Depends(get_db),
 ):
     """
-    Get a specific download history entry
+    Get a specific download history entry. Needs view permission for the entry's media type.
     """
     row = await conn.fetchrow("SELECT * FROM download_history WHERE id = $1", history_id)
 
@@ -182,6 +248,13 @@ async def get_history_entry(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="History entry not found",
+        )
+
+    required = historyRowPermission(row["media_type"])
+    if required not in (current_user.permissions or []):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Permission '{required}' required",
         )
 
     return DownloadHistory(**dict(row))
@@ -217,7 +290,7 @@ async def retry_import(
 @router.post("/", response_model=DownloadHistory, status_code=status.HTTP_201_CREATED)
 async def create_history_entry(
     history_data: DownloadHistoryCreate,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_permission("system.downloads")),
     conn: asyncpg.Connection = Depends(get_db),
 ):
     """
@@ -259,7 +332,7 @@ async def create_history_entry(
 async def update_history_entry(
     history_id: int,
     update_data: DownloadHistoryUpdate,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_permission("system.downloads")),
     conn: asyncpg.Connection = Depends(get_db),
 ):
     """
@@ -277,7 +350,9 @@ async def update_history_entry(
     param_count = 1
 
     if update_data.status is not None:
+        # A status change ends any import retry window, and a later failed import starts a new one.
         update_fields.append(f"status = ${param_count}")
+        update_fields.append("import_retry_started_at = NULL")
         values.append(update_data.status)
         param_count += 1
 
@@ -320,7 +395,7 @@ async def update_history_entry(
 @router.delete("/{history_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_history_entry(
     history_id: int,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_permission("system.downloads")),
     conn: asyncpg.Connection = Depends(get_db),
 ):
     """
@@ -341,23 +416,20 @@ async def delete_history_entry(
 async def clear_media_history(
     media_type: str,
     media_id: int,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_permission("system.downloads")),
     conn: asyncpg.Connection = Depends(get_db),
 ):
     """
-    Clear all download history for a specific media item
+    Clear all download history for a specific media item, with the same scope the media
+    history read uses
     """
-    valid_types = ["movie", "show", "anime", "album"]
-    if media_type not in valid_types:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Invalid media type. Must be one of: {', '.join(valid_types)}",
-        )
+    requireHistoryType(media_type)
+    recordedType, recordedIds = await historyTargets(conn, media_type, media_id)
 
     await conn.execute(
-        "DELETE FROM download_history WHERE media_type = $1 AND media_id = $2",
-        media_type,
-        media_id,
+        "DELETE FROM download_history WHERE media_type = $1 AND media_id = ANY($2::int[])",
+        recordedType,
+        recordedIds,
     )
     return None
 
@@ -366,7 +438,7 @@ async def clear_media_history(
 async def clear_all_history(
     media_type: Optional[str] = None,
     older_than_days: Optional[int] = None,
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_permission("system.downloads")),
     conn: asyncpg.Connection = Depends(get_db),
 ):
     """

@@ -42,6 +42,7 @@ import {
 	PermissionGroupCreate,
 	PermissionGroupUpdate,
 } from "@/types/permission";
+import { apiErrorMessage } from "@/lib/apiError";
 
 interface Setting {
 	key: string;
@@ -137,12 +138,9 @@ const LINKABLE_SECTIONS: SettingsSection[] = [
 // one place. Registration has its switch under Authentication and Security.
 const SYSTEM_KEYS_SHOWN_ELSEWHERE = new Set(["allow_user_registration"]);
 
-// Reads the API error detail, which is a string or a list of validation errors.
-function getErrorDetail(error: any): string | undefined {
-	const detail = error.response?.data?.detail;
-	if (!detail) return undefined;
-	if (typeof detail === "string") return detail;
-	return detail[0]?.msg || "Validation error";
+// Reads the API error detail as display text, or undefined when the response has none.
+function getErrorDetail(error: unknown): string | undefined {
+	return apiErrorMessage(error, "") || undefined;
 }
 
 export default function SettingsPage() {
@@ -395,7 +393,7 @@ function SettingsPageContent() {
 			const response = await api.post("/users", {
 				username: data.username,
 				password: data.password,
-				group_ids: data.groupIds,
+				groupIds: data.groupIds,
 				isActive: data.isActive,
 			});
 			return response.data;
@@ -428,7 +426,7 @@ function SettingsPageContent() {
 		}) => {
 			const response = await api.put(`/users/${id}`, {
 				username: data.username,
-				group_ids: data.groupIds,
+				groupIds: data.groupIds,
 				isActive: data.isActive,
 			});
 			return response.data;
@@ -1028,7 +1026,7 @@ function SettingsPageContent() {
 									</div>
 
 									{users && users.length > 0 ? (
-										<div className="bg-card text-card-foreground border border-border rounded-lg overflow-hidden shadow-sm">
+										<div className="bg-card text-card-foreground border border-border rounded-lg overflow-x-auto shadow-sm">
 											<table className="w-full">
 												<thead className="bg-muted">
 													<tr>

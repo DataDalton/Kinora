@@ -7,17 +7,24 @@ import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { useModalDismiss } from "@/hooks/useModalDismiss";
 
+// A provider as the admin list returns it. The client secret is never sent back, only
+// whether one is stored.
 interface OIDCProvider {
 	id: number;
 	name: string;
 	provider_url: string;
 	client_id: string;
-	client_secret: string;
+	has_client_secret: boolean;
 	redirect_uri: string;
 	scopes: string;
 	enabled: boolean;
 	button_text?: string;
 }
+
+// The form fields. An empty client secret while editing keeps the stored one.
+type OIDCProviderForm = Omit<OIDCProvider, "id" | "has_client_secret"> & {
+	client_secret: string;
+};
 
 export default function OIDCProvidersManagement() {
 	const queryClient = useQueryClient();
@@ -25,7 +32,7 @@ export default function OIDCProvidersManagement() {
 	const [editingProvider, setEditingProvider] = useState<OIDCProvider | null>(
 		null,
 	);
-	const [formData, setFormData] = useState<Partial<OIDCProvider>>({
+	const [formData, setFormData] = useState<Partial<OIDCProviderForm>>({
 		name: "",
 		provider_url: "",
 		client_id: "",
@@ -39,13 +46,13 @@ export default function OIDCProvidersManagement() {
 	const { data: providers, isLoading } = useQuery<OIDCProvider[]>({
 		queryKey: ["oidc-providers-admin"],
 		queryFn: async () => {
-			const response = await api.get("/auth/oidc/providers");
+			const response = await api.get("/auth/oidc/providers/admin");
 			return response.data;
 		},
 	});
 
 	const createMutation = useMutation({
-		mutationFn: async (data: Partial<OIDCProvider>) => {
+		mutationFn: async (data: Partial<OIDCProviderForm>) => {
 			const response = await api.post("/auth/oidc/providers", data);
 			return response.data;
 		},
@@ -64,7 +71,7 @@ export default function OIDCProvidersManagement() {
 			data,
 		}: {
 			id: number;
-			data: Partial<OIDCProvider>;
+			data: Partial<OIDCProviderForm>;
 		}) => {
 			const response = await api.put(`/auth/oidc/providers/${id}`, data);
 			return response.data;
@@ -105,7 +112,8 @@ export default function OIDCProvidersManagement() {
 
 	const handleEdit = (provider: OIDCProvider) => {
 		setEditingProvider(provider);
-		setFormData(provider);
+		const { id: _id, has_client_secret: _hasSecret, ...fields } = provider;
+		setFormData({ ...fields, client_secret: "" });
 		setShowModal(true);
 	};
 
@@ -353,7 +361,14 @@ export default function OIDCProvidersManagement() {
 									</label>
 									<input
 										type="password"
-										required
+										required={
+											!editingProvider?.has_client_secret
+										}
+										placeholder={
+											editingProvider?.has_client_secret
+												? "Leave blank to keep the current secret"
+												: undefined
+										}
 										value={formData.client_secret || ""}
 										onChange={(e) =>
 											setFormData({

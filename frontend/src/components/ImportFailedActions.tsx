@@ -7,6 +7,7 @@ import { ExternalLink, Loader2, RotateCcw } from "lucide-react";
 import { api } from "@/lib/api";
 import { useToast } from "@/components/toast/ToastProvider";
 import { usePermissions } from "@/contexts/PermissionContext";
+import { apiErrorMessage } from "@/lib/apiError";
 
 interface ImportFailedActionsProps {
 	historyId: number;
@@ -46,7 +47,7 @@ export default function ImportFailedActions({
 		},
 		onError: (error: any) => {
 			toast.error("Couldn't retry import", {
-				description: error.response?.data?.detail || releaseTitle,
+				description: apiErrorMessage(error, releaseTitle),
 				actions: [{ label: "Retry", onClick: () => mutation.mutate() }],
 			});
 		},

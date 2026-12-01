@@ -116,13 +116,22 @@ class LoginResponse(BaseModel):
     requires_2fa: bool = False
     totp_enabled: bool = False
     webauthn_enabled: bool = False
-    challenge: Optional[str] = None
+    # Random token of the pending second step, sent back to /auth/verify-2fa with the code.
+    login_token: Optional[str] = None
+    # navigator.credentials.get options with base64url fields, set when a security key is registered.
+    webauthn_options: Optional[dict] = None
     # Lengths of the two code forms the 2FA prompt accepts, set when requires_2fa is true.
     totp_code_length: Optional[int] = None
     backup_code_length: Optional[int] = None
     access_token: Optional[str] = None
     refresh_token: Optional[str] = None
     token_type: str = "bearer"
+
+
+class RefreshRequest(BaseModel):
+    """Schema for exchanging a refresh token for a new token pair"""
+
+    refresh_token: str
 
 
 class TokenData(BaseModel):
@@ -161,6 +170,26 @@ class OIDCProviderConfig(BaseModel):
     button_text: Optional[str] = Field(default=None)
 
 
+class OIDCProviderUpdate(OIDCProviderConfig):
+    """Schema for editing an OIDC provider. An empty client secret keeps the stored one."""
+
+    client_secret: str = Field(default="")
+
+
+class OIDCProviderAdmin(BaseModel):
+    """Schema for an OIDC provider in the admin list. The client secret is never returned."""
+
+    id: int
+    name: str
+    provider_url: str
+    client_id: str
+    has_client_secret: bool
+    redirect_uri: str
+    scopes: str
+    enabled: bool
+    button_text: Optional[str] = None
+
+
 class OIDCProviderPublic(BaseModel):
     """Schema for public OIDC provider info (without secrets)"""
 
@@ -170,26 +199,23 @@ class OIDCProviderPublic(BaseModel):
     button_text: Optional[str] = None
 
 
-class OIDCAuthRequest(BaseModel):
-    """Schema for OIDC authorization request"""
-
-    provider_id: int
-
-
 class OIDCCallbackRequest(BaseModel):
-    """Schema for OIDC callback with authorization code"""
+    """Schema for OIDC callback with authorization code. The state names the provider."""
 
-    provider_id: int
     code: str
     state: str
 
 
-class LinkAuthProviderRequest(BaseModel):
-    """Schema for linking an auth provider to existing account"""
+class OIDCCallbackResult(BaseModel):
+    """
+    Result of an OIDC callback. A sign-in returns a token pair. A link started from a signed-in
+    account returns linked set and no tokens.
+    """
 
-    provider_type: str
-    provider_name: str
-    provider_subject: str
+    access_token: Optional[str] = None
+    refresh_token: Optional[str] = None
+    token_type: str = "bearer"
+    linked: bool = False
 
 
 # 2FA Schemas
@@ -273,6 +299,7 @@ class TwoFactorChallengeRequest(BaseModel):
     """Schema for 2FA challenge after password login"""
 
     username: str
+    login_token: str
     code: Optional[str] = None
     credential: Optional[dict] = None
 
@@ -321,14 +348,17 @@ class CurrentUser(UserWithPermissions):
     canRequestMedia: bool
     # Media type name to permission prefix, the map the backend checks media permissions with.
     mediaPermissionPrefixes: Dict[str, str]
+    # The email address a linked sign-in provider reported, when one did.
+    email: Optional[str] = None
 
     @classmethod
-    def fromUser(cls, user: UserWithPermissions) -> "CurrentUser":
+    def fromUser(cls, user: UserWithPermissions, email: Optional[str] = None) -> "CurrentUser":
         return cls(
             **user.model_dump(),
             canApproveRequests=canApproveRequestsWith(user.permissions),
             canRequestMedia=canRequestMediaWith(user.permissions),
             mediaPermissionPrefixes=MEDIA_PERMISSION_PREFIX,
+            email=email,
         )
 
 

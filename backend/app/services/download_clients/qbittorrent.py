@@ -94,6 +94,8 @@ class QBittorrentClient(BaseDownloadClient):
             self.base_url = f"{protocol}://{self.host}:{self.port}/api/v2"
 
         self._cookie: Optional[str] = None
+        # The download_clients row values this client was built from, set by get_qbittorrent_client.
+        self._builtFrom: Optional[Tuple] = None
 
     async def _login(self) -> bool:
         """
@@ -726,19 +728,40 @@ class QBittorrentClient(BaseDownloadClient):
         )
 
 
-# Global client instance - lazily initialized from database config
+# Process-wide client, built from the enabled qBittorrent row of download_clients. Each
+# lookup compares the row with the values the client was built from, so every process,
+# Celery workers included, rebuilds its client after a settings change and drops it once
+# the client is disabled or removed.
 qbittorrent_client = None
+
+_CLIENT_ROW_SQL = (
+    "SELECT id, host, port, username, encrypted_password, use_ssl, updated_at FROM download_clients "
+    "WHERE client_type = 'qbittorrent' AND is_enabled = TRUE ORDER BY is_default DESC, id LIMIT 1"
+)
+
+
+def clientConfig(row) -> Optional[Tuple]:
+    """The values of a download_clients row that the client is built from, or None for no row."""
+    if row is None:
+        return None
+    return (
+        row["id"],
+        row["host"],
+        row["port"],
+        row["username"],
+        row["encrypted_password"],
+        row["use_ssl"],
+        row["updated_at"],
+    )
 
 
 async def get_qbittorrent_client():
     """
-    Factory function to get qBittorrent client instance from database config.
-    Returns None if setup is not complete.
+    The qBittorrent client for the enabled download client row, or None when none is
+    enabled. The cached client is reused while the row is unchanged. When the row cannot be
+    read, the cached client is returned as it is.
     """
     global qbittorrent_client
-
-    if qbittorrent_client is not None:
-        return qbittorrent_client
 
     try:
         from app.db import get_pool
@@ -746,28 +769,29 @@ async def get_qbittorrent_client():
 
         pool = await get_pool()
         async with pool.acquire() as conn:
-            # Check if qBittorrent is configured
-            client_row = await conn.fetchrow(
-                "SELECT * FROM download_clients WHERE client_type = 'qbittorrent' AND is_enabled = TRUE LIMIT 1"
-            )
-
-            if not client_row:
-                return None
-
-            # Decrypt password
-            password = decrypt_value(client_row["encrypted_password"])
-
-            # Create client instance
-            qbittorrent_client = QBittorrentClient(
-                host=client_row["host"],
-                port=client_row["port"],
-                username=client_row["username"],
-                password=password,
-                use_ssl=client_row["use_ssl"],
-            )
-
-            return qbittorrent_client
-
-    except Exception as e:
+            client_row = await conn.fetchrow(_CLIENT_ROW_SQL)
+    except Exception:
         # Setup not complete or database not ready
+        return qbittorrent_client
+
+    config = clientConfig(client_row)
+    if qbittorrent_client is not None and getattr(qbittorrent_client, "_builtFrom", None) == config:
+        return qbittorrent_client
+
+    qbittorrent_client = None
+    if client_row is None:
         return None
+
+    try:
+        client = QBittorrentClient(
+            host=client_row["host"],
+            port=client_row["port"],
+            username=client_row["username"],
+            password=decrypt_value(client_row["encrypted_password"]),
+            use_ssl=client_row["use_ssl"],
+        )
+    except Exception:
+        return None
+    client._builtFrom = config
+    qbittorrent_client = client
+    return qbittorrent_client

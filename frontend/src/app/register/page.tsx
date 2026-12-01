@@ -15,6 +15,7 @@ import {
 	ChevronUp,
 } from "lucide-react";
 import { api } from "@/lib/api";
+import { apiErrorMessage } from "@/lib/apiError";
 import { cn } from "@/lib/utils";
 import TwoFactorSettings from "@/components/TwoFactorSettings";
 import HolographicGrid from "@/components/HolographicGrid";
@@ -149,8 +150,7 @@ export default function RegisterPage() {
 			setLoading(false);
 		} catch (err: any) {
 			setError(
-				err.response?.data?.detail ||
-					"Registration failed. Please try again.",
+				apiErrorMessage(err, "Registration failed. Please try again."),
 			);
 			setLoading(false);
 		}
@@ -188,9 +188,11 @@ export default function RegisterPage() {
 			router.push("/");
 		} catch (err: any) {
 			setSetupError(
-				err.response?.data?.detail ||
+				apiErrorMessage(
+					err,
 					"Could not save setup. Check your TMDB key" +
 						(customizeQbit ? " and qBittorrent settings." : "."),
+				),
 			);
 		} finally {
 			setLoading(false);

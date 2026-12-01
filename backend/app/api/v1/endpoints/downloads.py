@@ -15,10 +15,11 @@ from pydantic import BaseModel, Field
 import asyncpg
 
 from app.db import get_db
+from app.db.listing import containsPattern
 from app.services import download_episodes
 from app.services import media_types
 from app.core.cache import cacheGet, cacheSet, cacheDelete
-from app.services.media_status import releaseDownloadingStatus
+from app.services.media_status import DOWNLOAD_RESTART_SQL, releaseDownloadingStatus
 from app.services.download_clients.qbittorrent import get_qbittorrent_client
 from app.services.download_clients.base import USE_GLOBAL_LIMIT, TorrentInfo, TorrentState
 from app.services import hash_blocklist
@@ -522,8 +523,8 @@ async def delete_torrent(
     client = await _get_client_or_503()
     await client.delete_torrent(torrent_hash, delete_files=delete_files)
     removed = await conn.fetchrow(
-        "UPDATE download_history SET status = 'removed', updated_at = NOW() WHERE torrent_hash = $1 "
-        "RETURNING media_type, media_id",
+        "UPDATE download_history SET status = 'removed', import_retry_started_at = NULL, updated_at = NOW() "
+        "WHERE torrent_hash = $1 RETURNING media_type, media_id",
         torrent_hash,
     )
     if removed:
@@ -584,7 +585,7 @@ async def add_torrent(
         title = (torrent.name if torrent else None) or body.url
         size = torrent.size if torrent else None
         await conn.execute(
-            """
+            f"""
             INSERT INTO download_history (
                 torrent_hash, media_type, media_id, torrent_title, indexer,
                 size, magnet_link, torrent_url, info_hash, status, progress,
@@ -592,6 +593,7 @@ async def add_torrent(
             )
             VALUES ($1, $2, $3, $4, 'manual', $5, $6, $7, $8, 'downloading', 0.0, 'manual', 'manual', 'qbittorrent', NOW())
             ON CONFLICT (torrent_hash) DO UPDATE SET
+                {DOWNLOAD_RESTART_SQL},
                 media_type = EXCLUDED.media_type,
                 media_id = EXCLUDED.media_id,
                 torrent_title = EXCLUDED.torrent_title,
@@ -890,7 +892,7 @@ async def suggest_import_matches(
         return []
 
     conditions = " OR ".join(f"title ILIKE ${i + 1}" for i in range(len(tokens)))
-    params = [f"%{t}%" for t in tokens]
+    params = [containsPattern(t) for t in tokens]
     rows = await conn.fetch(
         f"SELECT id, title FROM {table} WHERE {conditions} ORDER BY title LIMIT 8",
         *params,
@@ -991,7 +993,7 @@ async def list_sources(
             ORDER BY created_at DESC
             LIMIT $2
             """,
-            f"%{search}%",
+            containsPattern(search),
             limit,
         )
     else:
@@ -1054,8 +1056,15 @@ async def re_add_source(
         known_hash=known_hash,
     )
 
+    # The row restarts as a fresh download, so nothing from the previous attempt carries over.
     await conn.execute(
-        "UPDATE download_history SET status = 'downloading', torrent_hash = $1, progress = 0.0, updated_at = NOW() WHERE id = $2",
+        """
+        UPDATE download_history
+        SET status = 'downloading', torrent_hash = $1, progress = 0.0, error_message = NULL,
+            completed_at = NULL, import_retry_started_at = NULL, validation_step = NULL,
+            validation_report = NULL, updated_at = NOW()
+        WHERE id = $2
+        """,
         torrent_hash,
         history_id,
     )

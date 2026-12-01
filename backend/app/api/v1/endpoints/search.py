@@ -7,6 +7,7 @@ import asyncpg
 from app.api.v1.endpoints.auth import get_current_user, check_media_permission
 from app.schemas.user import User
 from app.services import download_episodes
+from app.services.media_status import DOWNLOAD_RESTART_SQL
 from app.services import media_types
 from app.db import get_db, get_pool
 from app.services.metadata.tmdb import tmdb_service
@@ -44,6 +45,20 @@ class InteractiveSearchRequest(BaseModel):
     # Profile whose safety template marks which results it allows. Falls back to the
     # media item's profile, then to allowing everything.
     profile_id: Optional[int] = None
+
+
+async def _downloadRecordTarget(conn: asyncpg.Connection, mediaType: str, mediaId: Optional[int]):
+    """
+    The media type and id a download is recorded under. A track is recorded as its album,
+    the way the import and the album's download history expect, and other types as given.
+    """
+    recordAs = media_types.downloadType(mediaType)
+    if recordAs is None or recordAs.key == mediaType or mediaId is None:
+        return mediaType, mediaId
+    if mediaType == media_types.TRACK.key:
+        albumId = await conn.fetchval("SELECT album_id FROM tracks WHERE id = $1", mediaId)
+        return recordAs.key, albumId
+    return mediaType, mediaId
 
 
 class DownloadReleaseRequest(BaseModel):
@@ -432,6 +447,11 @@ async def get_media_details(
                 "overview": f"{details.get('nb_album', 0)} albums • {details.get('nb_fan', 0):,} fans",
                 "poster_path": details.get("picture_xl") or details.get("picture_big"),
                 "backdrop_path": details.get("picture_xl"),
+                # Picture sizes under the names the artist add request stores them as.
+                "picture": details.get("picture"),
+                "picture_medium": details.get("picture_medium"),
+                "picture_big": details.get("picture_big"),
+                "picture_xl": details.get("picture_xl"),
                 "nb_fan": details.get("nb_fan", 0),
                 "nb_album": details.get("nb_album", 0),
                 "deezer_link": details.get("link"),
@@ -472,6 +492,11 @@ async def get_media_details(
                 "overview": f"by {artist.get('name', 'Unknown Artist')}",
                 "poster_path": details.get("cover_xl") or details.get("cover_big"),
                 "backdrop_path": details.get("cover_xl"),
+                # Cover sizes under the names the album add request stores them as.
+                "cover": details.get("cover"),
+                "cover_medium": details.get("cover_medium"),
+                "cover_big": details.get("cover_big"),
+                "cover_xl": details.get("cover_xl"),
                 "release_date": details.get("release_date"),
                 "nb_tracks": details.get("nb_tracks"),
                 "duration": details.get("duration"),
@@ -621,7 +646,7 @@ async def get_search_options(
     # Get available indexers from the search engine based on media type
     if media_type == "anime":
         available_indexers = [idx.name for idx in search_engine.anime_indexers] + [extto_indexer.name]
-    elif media_type == "album":
+    elif media_type in ("album", "track"):
         available_indexers = [idx.name for idx in search_engine.music_indexers] + [extto_indexer.name]
     elif media_type in ("show", "episode"):
         available_indexers = [idx.name for idx in search_engine.show_indexers] + [extto_indexer.name]
@@ -649,6 +674,12 @@ async def get_search_options(
                 media = await conn.fetchrow("SELECT media_profile_id FROM anime WHERE id = $1", media_id)
             elif media_type == "album":
                 media = await conn.fetchrow("SELECT media_profile_id FROM albums WHERE id = $1", media_id)
+            elif media_type == "track":
+                # A track downloads as its album, so the album's profile applies.
+                media = await conn.fetchrow(
+                    "SELECT a.media_profile_id FROM tracks t JOIN albums a ON a.id = t.album_id WHERE t.id = $1",
+                    media_id,
+                )
             else:
                 media = None
             if media and media.get("media_profile_id"):
@@ -658,13 +689,13 @@ async def get_search_options(
             profile = await conn.fetchrow("SELECT * FROM media_profiles WHERE id = $1", resolved_profile_id)
             if profile:
                 media_profile = dict(profile)
-                # Get media-type-specific resolutions
-                res_field = f"{media_type}_resolutions"
-                profile_resolutions = profile.get(res_field) or []
+                # Profile columns are named by library, such as music_indexers for an album.
+                # Music has no resolutions, so that list stays empty for it.
+                res_field = media_types.profileColumn(media_type, "resolutions")
+                profile_resolutions = media_profile.get(res_field) or []
 
-                # Get media-type-specific indexers
-                idx_field = f"{media_type}_indexers"
-                profile_indexers = profile.get(idx_field) or []
+                idx_field = media_types.profileColumn(media_type, "indexers")
+                profile_indexers = media_profile.get(idx_field) or []
 
     except Exception as e:
         print(f"Error fetching media profile: {e}")
@@ -1266,9 +1297,11 @@ async def download_release(
             )
 
             # Record in download_history with folder assignment and manual download mode. The
+            # A track downloads as its album, which the import and the album's history read.
+            recordType, recordId = await _downloadRecordTarget(conn, data.media_type, data.media_id)
             # magnet/.torrent source and info hash are stored so it can be re-added later.
             await conn.execute(
-                """
+                f"""
                 INSERT INTO download_history (
                     torrent_hash, media_type, media_id, episode_id, root_folder_id,
                     torrent_title, indexer, quality, size, magnet_link, torrent_url,
@@ -1280,6 +1313,7 @@ async def download_release(
                     $14, $15, $16, $17
                 )
                 ON CONFLICT (torrent_hash) DO UPDATE SET
+                    {DOWNLOAD_RESTART_SQL},
                     root_folder_id = $5,
                     torrent_title = EXCLUDED.torrent_title,
                     magnet_link = COALESCE(EXCLUDED.magnet_link, download_history.magnet_link),
@@ -1294,8 +1328,8 @@ async def download_release(
                     updated_at = NOW()
                 """,
                 torrentHash,
-                data.media_type,
-                data.media_id,
+                recordType,
+                recordId,
                 data.episode_id,
                 folder["id"],
                 torrentTitle,
