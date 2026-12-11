@@ -23,15 +23,17 @@ from app.services import artwork
 from app.services import nfo
 from app.services import music_tagging
 from app.services import music_quality
-from app.services import media_files
-from app.services import media_status
+from app.services import media_extras, media_files
+from app.services import episode_matching, media_status
 from app.services import media_types
 from app.services import file_types, torrent_contents
 from app.services.languages import languageFromFileName
+from app.services.library_tie_ins import imports as library_imports
 from app.services.jellyfin import queueLibraryUpdate, UPDATE_CREATED, UPDATE_DELETED
 from app.core.clock import utcNowIso
 from app.core.cache import cacheDelete, getCacheClient
 from app.services.notifications import SEVERITY_WARNING, create_notification
+from app.services.playback.active_streams import deferDeleteIfPlayingSync
 
 # Mark a download's history row completed. Used both for the terminal "media item is
 # gone" case and inside the short completion transaction.
@@ -476,12 +478,16 @@ def apply_replace_policy(download_mode, policy, old_file_path, new_file_path, ro
     if problem:
         print(f"Upgrade: did not remove previous path {old_file_path} because it is {problem}")
         return
+    sidecars = [] if media_type == "album" else _sidecarFiles(old_file_path)
+    if deferDeleteIfPlayingSync(old_file_path, sidecars):
+        print(f"Upgrade: previous path {old_file_path} is being played, so it is removed once playback ends")
+        return
     try:
         if media_type == "album":
             shutil.rmtree(old_file_path)
             print(f"Upgrade: removed replaced album folder {old_file_path}")
         else:
-            for sidecar in _sidecarFiles(old_file_path):
+            for sidecar in sidecars:
                 os.remove(sidecar)
             os.remove(old_file_path)
             print(f"Upgrade: removed replaced file {old_file_path}")
@@ -523,7 +529,7 @@ async def _shareOutcome(conn, torrent_hash, media_type, media_id, contents, epis
         if not await convergence.sharingOn(conn):
             return
         if media_type == "movie" and contents.videos:
-            names = [max(contents.videos, key=lambda f: f.size).relativePath]
+            names = [_mainMovieVideo(contents).relativePath]
         else:
             names = [v.relativePath for v in contents.videos if not torrent_contents.extrasFolderFor(v)]
         wrong = False
@@ -571,6 +577,17 @@ def _videoProbeProblem(metadata):
     if not metadata.get("video"):
         return "it has no video stream"
     return None
+
+
+def _mainMovieVideo(contents):
+    """
+    The movie's main video, the largest video outside extras folders and without an extras suffix.
+    A torrent that holds nothing but extras gives its largest video.
+    """
+    if not contents.videos:
+        return None
+    candidates = [video for video in contents.videos if not torrent_contents.extrasFolderFor(video)]
+    return max(candidates or contents.videos, key=lambda f: f.size)
 
 
 def _splitEpisodeVideos(contents):
@@ -627,10 +644,13 @@ def _linkSubtitles(file_manager, video, destination_video_path, subtitles):
 
 
 def _linkExtras(file_manager, videos, item_folder, default_folder="Extras"):
-    """Link extra videos into the item folder under their extras folder name."""
+    """
+    Link extra videos into the item folder under their extras folder name, keeping the folders
+    below it, such as "Featurettes/Animated Shorts", which the Watch detail shows as groups.
+    """
     for video in videos:
-        folder = torrent_contents.extrasFolderFor(video) or default_folder
-        destination = os.path.join(item_folder, folder, Path(video.relativePath).name)
+        relative = torrent_contents.extrasPathFor(video) or f"{default_folder}/{Path(video.relativePath).name}"
+        destination = os.path.join(item_folder, *relative.split("/"))
         try:
             file_manager.link_into_library(video.absolutePath, torrent_contents.uniquePath(destination))
         except OSError as e:
@@ -765,6 +785,7 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
         transcode_dispatch = []  # list of (media_type, path) to evaluate transcoding rules against
         replace_new_path = None  # organized path for the upgrade replace policy
         episode_imports = []  # (season, episode, path, size, quality) per imported episode
+        episodePlacements = []  # show files placed by title or as parts, noted for the health report
         truth_meta = None  # ffprobe metadata of the main or first episode video, for the mesh release truth
         bundled_subtitles = []  # (path, season, episode) per subtitle file imported from the torrent
 
@@ -784,7 +805,7 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
                 return
 
             title = movie["title"]
-            mainVideo = max(contents.videos, key=lambda f: f.size) if contents.videos else None
+            mainVideo = _mainMovieVideo(contents)
 
             if not mainVideo:
                 await _markImportFailed(conn, torrent.hash, media_type, media_id, "no video file in the torrent")
@@ -922,10 +943,29 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
 
                     source_ext = Path(source_path).suffix
                     episodeInfo = {
-                        "season_number": episode_info["season_number"] or 1,
+                        # Season 0 holds the specials, so only a missing season becomes 1.
+                        "season_number": (
+                            episode_info["season_number"] if episode_info["season_number"] is not None else 1
+                        ),
                         "episode_number": episode_info["episode_number"],
                         "episode_title": episode_info.get("episode_title") or "",
                     }
+                    # The numbers in the name decide, and the title breaks a tie where they and
+                    # TMDB disagree. A multi-episode file covers every episode it names.
+                    placement = await episode_matching.placeFile(
+                        conn,
+                        media_id,
+                        Path(source_path).name,
+                        [video.relativePath for video in episodeVideos],
+                        season=episodeInfo["season_number"],
+                        episode=episodeInfo["episode_number"],
+                    )
+                    episodeInfo["season_number"] = placement.season
+                    episodeInfo["episode_number"] = placement.episodes[0]
+                    # A multi-episode file is named with its whole range.
+                    episodeInfo["episode_numbers"] = placement.episodes
+                    specialPart = placement.part
+                    episodePlacements.append(placement)
                     episodeInfo["air_date"] = await naming_tokens.episodeAirDate(
                         conn, media_id, episodeInfo["season_number"], episodeInfo["episode_number"]
                     )
@@ -938,12 +978,15 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
                         illegal_replacement=illegal_replacement,
                         colon_replacement=colon_replacement,
                     )
-                    filename = naming_tokens.render(
-                        naming_pattern,
-                        nameContext,
-                        illegal_replacement=illegal_replacement,
-                        colon_replacement=colon_replacement,
-                        extension=source_ext,
+                    filename = episode_matching.withPart(
+                        naming_tokens.render(
+                            naming_pattern,
+                            nameContext,
+                            illegal_replacement=illegal_replacement,
+                            colon_replacement=colon_replacement,
+                            extension=source_ext,
+                        ),
+                        specialPart,
                     )
                     destination_path = os.path.join(root_path, folder_name, filename)
 
@@ -954,14 +997,15 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
                         organized_paths.append(destination_path)
                         episodeSize = os.path.getsize(destination_path) if os.path.exists(destination_path) else 0
                         total_size += episodeSize
-                        episode_imports.append(
+                        episode_imports.extend(
                             (
                                 episodeInfo["season_number"],
-                                episodeInfo["episode_number"],
+                                episodeNumber,
                                 destination_path,
                                 episodeSize,
                                 quality_detected,
                             )
+                            for episodeNumber in placement.episodes
                         )
                     except Exception as e:
                         print(f"Could not place the episode file in the library because of {e}")
@@ -1357,6 +1401,13 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
         else:
             title = "Media"
 
+        # Episodes the library has no row for yet sync their series before the commit, so the
+        # metadata requests stay outside the transaction.
+        if episode_imports and episodeTable:
+            await media_status.ensureEpisodeRows(
+                conn, episodeTable, media_id, [(entry[0], entry[1]) for entry in episode_imports]
+            )
+
         # ---- Commit phase (short transaction: mark completed + update the media row) ----
         async with conn.transaction():
             await conn.execute(_MARK_DOWNLOAD_COMPLETED, torrent.hash)
@@ -1366,6 +1417,12 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
                 await media_status.recordEpisodeFiles(conn, episodeTable, media_id, episode_imports)
 
         # ---- Post-commit phase (best-effort, never blocks the completion) ----
+        for placement in episodePlacements:
+            if placement.how:
+                try:
+                    await episode_matching.noteMatch(conn, media_id, placement)
+                except Exception as e:
+                    print(f"Could not note how an episode file was matched: {e}")
         if missingFiles:
             await _reportMissingFiles(conn, torrent, media_type, media_id, title, missingFiles)
         await _shareOutcome(conn, torrent.hash, media_type, media_id, contents, episode_imports)
@@ -1381,6 +1438,18 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
                         await media_files.store(conn, media_type, media_id, path, attrs)
             except Exception as e:
                 print(f"Could not persist media_files rows: {e}")
+        for path, _attrs in media_file_rows:
+            media_files.queueFileProbe(path, media_type, media_id)
+        # Which torrent each video came from, shared markers for it, and the ready to play notice.
+        await library_imports.noteImport(
+            conn,
+            torrent.hash,
+            media_type,
+            media_id,
+            [path for path, _attrs in media_file_rows] + [entry[2] for entry in episode_imports],
+            [(entry[0], entry[1]) for entry in episode_imports],
+            title,
+        )
 
         if replace_new_path and not episode_imports:
             apply_replace_policy(
@@ -1428,6 +1497,9 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
                     check_and_apply_transcoding_rules.delay(media_id, tr_media_type, tr_path)
             except Exception as e:
                 print(f"Could not queue transcoding rule check: {e}")
+
+        # The extras linked beside the media, and any already in its folder, are listed once the files are in place.
+        media_extras.queueIndex(media_type, media_id)
 
         await webtransport_manager.send_download_complete(None, media_id, media_type, title)
 

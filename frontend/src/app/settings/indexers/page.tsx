@@ -15,6 +15,7 @@ export default function IndexersSettingsPage() {
 				gradientFrom="violet-600/10"
 				gradientVia="purple-600/10"
 				gradientTo="fuchsia-600/10"
+				width="wide"
 			>
 				<Link
 					href="/settings"

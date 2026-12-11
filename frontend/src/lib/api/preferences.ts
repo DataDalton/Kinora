@@ -3,6 +3,8 @@ import api from "../api";
 // Per-user preferences. The backend fills in defaults for keys the user never set.
 export interface UserPreferences {
 	notificationSounds: boolean;
+	// Play a release while it downloads, off by default.
+	playWhileDownloading: boolean;
 }
 
 export const PREFERENCES_QUERY_KEY = ["user-preferences"];

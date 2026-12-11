@@ -1,0 +1,38 @@
+# Kinora compute pool worker, for another of your own machines that should take conversion and
+# analysis work from the Kinora server. The worker needs no access to the library, since the
+# server sends it what each job reads, and nothing else of Kinora runs here.
+#
+# On the Kinora server, open Settings, Playback, Compute Pool, and press Add machine. It shows a
+# pairing code and the two commands below with the code filled in. Run them next to this file:
+#
+#   docker compose -f docker-compose.worker.yml run --rm worker pair SERVER CODE
+#   docker compose -f docker-compose.worker.yml up -d
+#
+# SERVER is the address of the Kinora server on your network, with :port when the server
+# publishes the pool port somewhere other than 8790. The worker connects out to the server, so
+# nothing has to be opened on this machine. With a GPU, add the matching add-on to both
+# commands, -f docker-compose.worker.gpu-nvidia.yml or -f docker-compose.worker.gpu-intel-amd.yml.
+
+services:
+  worker:
+    image: ghcr.io/datadalton/kinora/backend:${KINORA_VERSION:-latest}
+    container_name: kinora-pool-worker
+    user: "${PUID:-1000}:${PGID:-1000}"
+    # The pair and run commands go to the worker module, so docker compose run can pass pair.
+    entrypoint:
+      [
+        "/usr/local/bin/kinora-entrypoint",
+        "/app/.venv/bin/python",
+        "-m",
+        "app.services.pool.worker",
+      ]
+    command: ["run"]
+    environment:
+      KINORA_WORKER_DIR: /home/kinora/pool
+    volumes:
+      # The worker's key, the server's key and the folders of running jobs.
+      - kinora-worker:/home/kinora
+    restart: unless-stopped
+
+volumes:
+  kinora-worker:

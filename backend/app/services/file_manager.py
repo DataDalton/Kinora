@@ -5,6 +5,8 @@ import uuid
 from pathlib import Path
 from typing import Optional, Dict
 
+from app.services.playback.active_streams import keepAsideIfPlayingSync
+
 
 class FileManager:
     """
@@ -79,6 +81,8 @@ class FileManager:
                 return str(destination)
             if not replace_existing:
                 destination = Path(self._numbered_path(str(destination)))
+            else:
+                keepAsideIfPlayingSync(str(destination))
 
         self._placeFile(source, destination, self.use_hardlinks)
         return str(destination)

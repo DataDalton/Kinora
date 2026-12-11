@@ -46,6 +46,8 @@ from app.api.v1.endpoints.auth import require_permission
 from app.schemas.user import User
 from app.services.metadata.deezer import deezer_service
 from app.services import library_paths, music_library, music_quality
+from app.services.library_genres import addGenreConditions, genreElements, genreName, genreNamesOf, libraryGenres
+from app.services.playback.active_streams import removePath
 
 router = APIRouter()
 
@@ -56,6 +58,32 @@ MAX_SEARCH_LIMIT = 100
 # Status filters the library page offers. Wanted lists items without a file, downloading
 # lists items whose album has a download running.
 STATUS_FILTERS = ("wanted", "downloading")
+
+# An artist matches a genre filter when the artist or any of its albums carries the genre.
+ARTIST_ALBUM_GENRE = (
+    "EXISTS (SELECT 1 FROM albums ga CROSS JOIN LATERAL "
+    + genreElements("ga.genres")
+    + " g WHERE ga.artist_id = a.id AND lower("
+    + genreName("g")
+    + ") = lower({placeholder}))"
+)
+# Genre names of an artist's albums, used when the artist itself has none stored.
+ARTIST_ALBUM_GENRES = (
+    "(SELECT COALESCE(jsonb_agg(DISTINCT "
+    + genreName("g")
+    + "), '[]'::jsonb) FROM albums ga CROSS JOIN LATERAL "
+    + genreElements("ga.genres")
+    + " g WHERE ga.artist_id = a.id)"
+)
+
+
+def withArtistGenres(artist: dict) -> dict:
+    """An artist row whose genres fall back to its albums' genres, as {name} objects like Deezer's."""
+    albumGenres = artist.pop("album_genres", None)
+    if not artist.get("genres") and albumGenres:
+        artist["genres"] = [{"name": name} for name in genreNamesOf(albumGenres)]
+    return artist
+
 
 # The SELECT shared by the track reads, with the album's cover and release date.
 TRACK_SELECT = """
@@ -86,13 +114,17 @@ async def get_artists(
     search: Optional[str] = None,
     status: Optional[str] = Query(None, pattern=f"^({'|'.join(STATUS_FILTERS)})$"),
     monitored_only: bool = False,
+    genre: Optional[List[str]] = Query(
+        None, description="Genre the artist or one of its albums must have. Repeat to require several."
+    ),
     current_user: User = Depends(require_permission("music.view")),
     conn: asyncpg.Connection = Depends(get_db),
 ):
     """
     One page of library artists with their tags, newest first. search matches the name.
-    status keeps artists with a wanted album or an album downloading. The total counts every
-    artist matching the same filters.
+    status keeps artists with a wanted album or an album downloading, and every genre in genre
+    must be the artist's or one of its albums'. An artist without stored genres lists its
+    albums' genres. The total counts every artist matching the same filters.
     """
     conditions = []
     params = []
@@ -107,23 +139,22 @@ async def get_artists(
         )
     elif status == "downloading":
         conditions.append("EXISTS (SELECT 1 FROM albums w WHERE w.artist_id = a.id AND w.status = 'downloading')")
+    addGenreConditions(conditions, params, "a.genres", genre, extra=ARTIST_ALBUM_GENRE)
     whereClause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
 
     total = await conn.fetchval(f"SELECT COUNT(*) FROM artists a {whereClause}", *params)
     rows = await conn.fetch(
         f"""
         SELECT a.*,
+               {ARTIST_ALBUM_GENRES} AS album_genres,
                COALESCE(
-                   json_agg(
-                       json_build_object('id', t.id, 'name', t.name, 'color', t.color)
-                   ) FILTER (WHERE t.id IS NOT NULL),
+                   (SELECT json_agg(json_build_object('id', t.id, 'name', t.name, 'color', t.color))
+                    FROM media_tags mt JOIN tags t ON t.id = mt.tag_id
+                    WHERE mt.media_id = a.id AND mt.media_type = 'artist'),
                    '[]'::json
                ) as tags
         FROM artists a
-        LEFT JOIN media_tags mt ON a.id = mt.media_id AND mt.media_type = 'artist'
-        LEFT JOIN tags t ON mt.tag_id = t.id
         {whereClause}
-        GROUP BY a.id
         ORDER BY a.created_at DESC, a.id DESC
         LIMIT ${len(params) + 1} OFFSET ${len(params) + 2}
         """,
@@ -131,7 +162,16 @@ async def get_artists(
         limit,
         pageOffset(page, limit),
     )
-    return {"artists": [dict(row) for row in rows], "total": total, "page": page, "limit": limit}
+    return {"artists": [withArtistGenres(dict(row)) for row in rows], "total": total, "page": page, "limit": limit}
+
+
+@router.get("/genres")
+async def get_music_genres(
+    current_user: User = Depends(require_permission("music.view")),
+    conn: asyncpg.Connection = Depends(get_db),
+):
+    """Every genre of the library's albums and artists with how many carry it, for the genre filter."""
+    return {"genres": await libraryGenres(conn, ["albums", "artists"])}
 
 
 @router.get("/artists/{artist_id}", response_model=Artist)
@@ -150,7 +190,8 @@ async def get_artist(
             detail="Artist not found",
         )
 
-    return Artist(**artist)
+    albumGenres = await conn.fetchval(f"SELECT {ARTIST_ALBUM_GENRES} FROM artists a WHERE a.id = $1", artist_id)
+    return Artist(**withArtistGenres({**artist, "album_genres": albumGenres}))
 
 
 @router.post("/artists", response_model=Artist, status_code=status.HTTP_201_CREATED)
@@ -244,13 +285,14 @@ async def get_albums(
     status: Optional[str] = Query(None, pattern=f"^({'|'.join(STATUS_FILTERS)})$"),
     monitored_only: bool = False,
     sort: str = Query("release", pattern="^(release|added)$"),
+    genre: Optional[List[str]] = Query(None, description="Genre the album must have. Repeat to require several."),
     current_user: User = Depends(require_permission("music.view")),
     conn: asyncpg.Connection = Depends(get_db),
 ):
     """
     One page of library albums with their tags, newest release first, or newest added first
-    when sort is added. search matches the title or the artist name. The total counts every
-    album matching the same filters.
+    when sort is added. search matches the title or the artist name, and every genre in genre
+    must be among the album's. The total counts every album matching the same filters.
     """
     conditions = []
     params = []
@@ -266,6 +308,7 @@ async def get_albums(
         conditions.append("al.status = 'wanted' AND NOT al.has_file")
     elif status == "downloading":
         conditions.append("al.status = 'downloading'")
+    addGenreConditions(conditions, params, "al.genres", genre)
     whereClause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
     orderBy = "al.created_at DESC, al.id DESC" if sort == "added" else "al.release_date DESC NULLS LAST, al.id DESC"
 
@@ -274,16 +317,13 @@ async def get_albums(
         f"""
         SELECT al.*,
                COALESCE(
-                   json_agg(
-                       json_build_object('id', t.id, 'name', t.name, 'color', t.color)
-                   ) FILTER (WHERE t.id IS NOT NULL),
+                   (SELECT json_agg(json_build_object('id', t.id, 'name', t.name, 'color', t.color))
+                    FROM media_tags mt JOIN tags t ON t.id = mt.tag_id
+                    WHERE mt.media_id = al.id AND mt.media_type = 'album'),
                    '[]'::json
                ) as tags
         FROM albums al
-        LEFT JOIN media_tags mt ON al.id = mt.media_id AND mt.media_type = 'album'
-        LEFT JOIN tags t ON mt.tag_id = t.id
         {whereClause}
-        GROUP BY al.id
         ORDER BY {orderBy}
         LIMIT ${len(params) + 1} OFFSET ${len(params) + 2}
         """,
@@ -1210,10 +1250,7 @@ async def delete_artist_with_files(
         for album in albums:
             if album["file_path"] and os.path.exists(album["file_path"]):
                 try:
-                    if os.path.isdir(album["file_path"]):
-                        shutil.rmtree(album["file_path"])
-                    else:
-                        os.remove(album["file_path"])
+                    await removePath(album["file_path"])
                     deletedFiles.append(album["file_path"])
                 except Exception as e:
                     errors.append(f"Failed to delete {album['file_path']}: {str(e)}")
@@ -1263,10 +1300,7 @@ async def delete_album_with_files(
             errors.append(f"Skipped {album['file_path']}, which is outside every root folder")
         elif os.path.exists(album["file_path"]):
             try:
-                if os.path.isdir(album["file_path"]):
-                    shutil.rmtree(album["file_path"])
-                else:
-                    os.remove(album["file_path"])
+                await removePath(album["file_path"])
                 deletedFiles.append(album["file_path"])
             except Exception as e:
                 errors.append(f"Failed to delete {album['file_path']}: {str(e)}")
@@ -1307,7 +1341,7 @@ async def delete_track_with_files(
             errors.append(f"Skipped {track['file_path']}, which is outside every root folder")
         elif os.path.exists(track["file_path"]):
             try:
-                os.remove(track["file_path"])
+                await removePath(track["file_path"])
                 deletedFiles.append(track["file_path"])
             except Exception as e:
                 errors.append(f"Failed to delete {track['file_path']}: {str(e)}")
@@ -1415,20 +1449,24 @@ async def refresh_album_metadata(
             detail="Album not found on Deezer",
         )
 
-    updated = await repo.update(
-        album_id,
-        {
-            "title": deezerData.get("title"),
-            "cover": deezerData.get("cover"),
-            "cover_medium": deezerData.get("cover_medium"),
-            "cover_big": deezerData.get("cover_big"),
-            "cover_xl": deezerData.get("cover_xl"),
-            "release_date": parseReleaseDate(deezerData.get("release_date")),
-            "nb_tracks": deezerData.get("nb_tracks"),
-            "record_type": deezerData.get("record_type"),
-            "upc": deezerData.get("upc"),
-        },
-    )
+    refreshed = {
+        "title": deezerData.get("title"),
+        "cover": deezerData.get("cover"),
+        "cover_medium": deezerData.get("cover_medium"),
+        "cover_big": deezerData.get("cover_big"),
+        "cover_xl": deezerData.get("cover_xl"),
+        "release_date": parseReleaseDate(deezerData.get("release_date")),
+        "nb_tracks": deezerData.get("nb_tracks"),
+        "record_type": deezerData.get("record_type"),
+        "upc": deezerData.get("upc"),
+    }
+    # The explicit flag and genres are written only when Deezer sends them, so a sparse answer keeps stored values.
+    if "explicit_lyrics" in deezerData:
+        refreshed["explicit_lyrics"] = bool(deezerData.get("explicit_lyrics"))
+    albumGenres = (deezerData.get("genres") or {}).get("data") or []
+    if albumGenres:
+        refreshed["genres"] = albumGenres
+    updated = await repo.update(album_id, refreshed)
 
     return {
         "message": "Album metadata refreshed successfully",

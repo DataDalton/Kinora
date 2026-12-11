@@ -337,6 +337,8 @@ class UserWithPermissions(UserBase):
     permissions: List[str] = []
     createdAt: datetime = Field(validation_alias="created_at")
     updatedAt: datetime = Field(validation_alias="updated_at")
+    # The sign-in session the request's token belongs to. None for tokens issued without one.
+    sessionId: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True, populate_by_name=True)
 
@@ -375,12 +377,15 @@ class UserPreferences(BaseModel):
     """Per-user preferences. A key the user never set reads as the default here."""
 
     notificationSounds: bool = True
+    # Play a release while it downloads, see app.services.library_tie_ins.partial.
+    playWhileDownloading: bool = False
 
 
 class UserPreferencesUpdate(BaseModel):
     """Partial preferences update. Only the fields sent are changed."""
 
     notificationSounds: Optional[bool] = None
+    playWhileDownloading: Optional[bool] = None
 
 
 class UserPermissionsResponse(BaseModel):
@@ -388,3 +393,30 @@ class UserPermissionsResponse(BaseModel):
 
     userId: int
     permissions: List[str] = []
+
+
+class UserSessionInfo(BaseModel):
+    """A signed-in device as the devices list shows it."""
+
+    id: str
+    deviceName: str
+    browser: str
+    os: str
+    ipAddress: Optional[str] = None
+    kind: str
+    createdAt: datetime
+    lastSeenAt: datetime
+    # True for the session the request itself was made from.
+    current: bool = False
+
+
+class SessionRevokeResult(BaseModel):
+    """How many sessions a sign-out request ended."""
+
+    revoked: int
+
+
+class LogoutRequest(BaseModel):
+    """Optional refresh token for signing out when the access token has already expired."""
+
+    refresh_token: Optional[str] = None

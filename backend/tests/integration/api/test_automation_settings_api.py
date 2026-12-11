@@ -116,3 +116,37 @@ async def test_setup_status_counts_an_environment_tmdb_key(pool, systemAdminClie
     assert (await systemAdminClient.get("/setup/status")).json()["has_tmdb_key"] is True
     monkeypatch.setattr(settings, "TMDB_API_KEY", "")
     assert (await systemAdminClient.get("/setup/status")).json()["has_tmdb_key"] is False
+
+
+async def test_a_recovered_stalled_download_blocklists_its_release(pool, monkeypatch):
+    import datetime
+
+    from app.services import media_status, seeding_rules
+    from app.services.seeding_rules import SeedingRulesEngine
+
+    class Client:
+        deleted = []
+
+        async def delete_torrent(self, infoHash, delete_files=False):
+            self.deleted.append(infoHash)
+
+    async def nothing(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(media_status, "releaseDownloadingStatus", nothing)
+    monkeypatch.setattr(seeding_rules, "create_notification", nothing)
+    torrent = makeTorrent(HASH, "Stalled release", state=TorrentState.DOWNLOADING)
+    torrent.num_complete, torrent.download_speed = 0, 0
+    now = datetime.datetime.now()
+    state = {"stalled_since": now - datetime.timedelta(hours=3)}
+    automation = {"auto_recovery_enabled": True, "stall_timeout_minutes": 5}
+    ctx = {"media_type": "movie", "media_id": 987654, "torrent_title": "Stalled release"}
+    async with pool.acquire() as conn:
+        for _ in range(2):
+            assert await SeedingRulesEngine()._handle_stall(conn, Client(), torrent, ctx, automation, state, now)
+        rows = await conn.fetch(
+            "SELECT release_title, reason FROM blocklist WHERE media_type = 'movie' AND media_id = 987654"
+        )
+    assert [(row["release_title"], row["reason"]) for row in rows] == [
+        ("Stalled release", "Auto-recovery: download stalled")
+    ]

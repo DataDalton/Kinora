@@ -1,7 +1,10 @@
 from fastapi import APIRouter, Depends, HTTPException, status, BackgroundTasks
 from typing import List, Optional
 import asyncpg
+import json
+import logging
 from pathlib import Path
+from pydantic import BaseModel, Field
 
 from app.db import get_db
 from app.api.v1.endpoints.auth import get_current_user, require_permission
@@ -18,8 +21,13 @@ from app.schemas.transcoding import (
     HardwareAccelDevice,
     MediaFileInfo,
 )
+from app.benchmarks import store as benchmark_store
+from app.core.cache import getCacheClient
 from app.services import transcoding
+from app.services.playback import limits
 from app.services.transcoding import hardware_accel_service, ffmpeg_service, rowDict
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -54,15 +62,91 @@ async def detect_hardware_devices(
     background_tasks: BackgroundTasks,
     current_user: User = Depends(require_permission("system.settings")),
 ):
-    """Detect and save hardware acceleration devices"""
+    """
+    Detect and save hardware acceleration devices, and ask the stream service and the
+    transcode worker to test their hardware again.
+    """
 
     async def detect_and_save():
-        devices = await hardware_accel_service.detect_all_devices()
-        await hardware_accel_service.save_devices_to_db(devices)
+        try:
+            devices = await hardware_accel_service.detect_all_devices()
+            await hardware_accel_service.save_devices_to_db(devices)
+        except Exception:
+            logger.exception("Hardware detection could not save the devices it found")
 
     background_tasks.add_task(detect_and_save)
+    client = await getCacheClient()
+    if client is not None:
+        try:
+            await benchmark_store.requestStreamDetection(client)
+            from app.tasks.celery_app import celery_app
+
+            celery_app.send_task("app.tasks.benchmarks.detectTranscodeHardware", queue="transcode")
+        except Exception as error:
+            logger.warning(f"Could not ask the conversion services to detect their hardware. {error}")
 
     return {"message": "Hardware detection started"}
+
+
+async def _publishedHardware(client, key: str) -> Optional[dict]:
+    raw = await client.get(key) if client is not None else None
+    if not raw:
+        return None
+    try:
+        return json.loads(raw)
+    except ValueError:
+        return None
+
+
+@router.get("/hardware/pipeline")
+async def get_pipeline_hardware(current_user: User = Depends(get_current_user)):
+    """
+    What the conversion pipeline uses, as each place that converts tested it: the stream
+    service for playback and the transcode worker for batch jobs. Either is null until it
+    has reported, which it does on start, on Detect Hardware and with every batch job.
+    """
+    client = await getCacheClient()
+    return {
+        "stream": await _publishedHardware(client, limits.STREAM_HARDWARE_KEY),
+        "transcode": await _publishedHardware(client, transcoding.WORKER_HARDWARE_KEY),
+    }
+
+
+class BenchmarkRequest(BaseModel):
+    targets: List[str] = Field(default_factory=lambda: list(benchmark_store.TARGETS))
+
+
+@router.post("/benchmarks", status_code=status.HTTP_202_ACCEPTED)
+async def start_benchmark(
+    body: BenchmarkRequest,
+    current_user: User = Depends(require_permission("system.settings")),
+    conn: asyncpg.Connection = Depends(get_db),
+):
+    """Start a benchmark run in the stream service, the transcode worker or both."""
+    targets = [target for target in dict.fromkeys(body.targets) if target in benchmark_store.TARGETS]
+    if not targets:
+        raise HTTPException(status_code=422, detail="Name the stream service, the transcode worker or both.")
+    client = await getCacheClient()
+    if client is None:
+        raise HTTPException(status_code=503, detail="Benchmarks need the cache server, which can't be reached.")
+    active = await benchmark_store.collectFinished(conn, client)
+    busy = {state.get("target") for state in active}
+    if busy & set(targets):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="A benchmark is already running there.")
+    return {"runs": [await benchmark_store.requestRun(client, target) for target in targets]}
+
+
+@router.get("/benchmarks")
+async def get_benchmarks(
+    current_user: User = Depends(get_current_user),
+    conn: asyncpg.Connection = Depends(get_db),
+):
+    """Runs in progress, earlier runs newest first, and the conversion limit they give."""
+    client = await getCacheClient()
+    active = await benchmark_store.collectFinished(conn, client) if client is not None else []
+    history = await benchmark_store.loadHistory(conn)
+    limit = await limits.conversionLimit(conn)
+    return {"active": active, "history": history, "limit": limit.toDict()}
 
 
 # Transcoding Profiles Endpoints

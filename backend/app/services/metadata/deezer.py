@@ -198,6 +198,11 @@ class DeezerService:
         data = await self._request(f"artist/{artist_id}/radio", params)
         return data.get("data", [])
 
+    async def get_related_artists(self, artist_id: int, limit: int = 20) -> List[Dict[str, Any]]:
+        """Artists Deezer lists as related to an artist, for music radio."""
+        data = await self._request(f"artist/{artist_id}/related", {"limit": limit})
+        return data.get("data", [])
+
     def parse_artist_data(self, deezer_data: Dict[str, Any]) -> Dict[str, Any]:
         """
         Parse Deezer artist data into our database format

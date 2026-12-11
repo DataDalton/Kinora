@@ -1,0 +1,64 @@
+{
+	"library": [
+		{
+			"mediaType": "movie",
+			"id": 9100040,
+			"title": "Wtst Alpha Action",
+			"subtitle": null,
+			"year": 1995,
+			"posterPath": "/new.jpg",
+			"backdropPath": "/newb.jpg",
+			"stillPath": null,
+			"frameUrl": null,
+			"progress": {
+				"position": 600.0,
+				"duration": 6000.0,
+				"watched": false
+			},
+			"playable": true,
+			"badge": null
+		}
+	],
+	"requestable": [
+		{
+			"mediaType": "movie",
+			"externalId": 880002,
+			"title": "Wtst Requested",
+			"year": 2001,
+			"posterPath": "/r.jpg",
+			"overview": null,
+			"requestStatus": "pending",
+			"requestable": true
+		},
+		{
+			"mediaType": "movie",
+			"externalId": 880003,
+			"title": "Wtst Brand New",
+			"year": 2024,
+			"posterPath": null,
+			"overview": "New one",
+			"requestStatus": null,
+			"requestable": true
+		},
+		{
+			"mediaType": "show",
+			"externalId": 880004,
+			"title": "Wtst Series",
+			"year": 2019,
+			"posterPath": "/s.jpg",
+			"overview": null,
+			"requestStatus": null,
+			"requestable": true
+		},
+		{
+			"mediaType": "album",
+			"externalId": 770001,
+			"title": "Wtst Record",
+			"year": 2019,
+			"posterPath": null,
+			"overview": "Wtst Band",
+			"requestStatus": null,
+			"requestable": true
+		}
+	]
+}

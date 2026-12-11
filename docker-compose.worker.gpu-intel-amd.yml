@@ -1,0 +1,18 @@
+# Intel and AMD GPU add-on for the compute pool worker, merged on top of
+# docker-compose.worker.yml. Linux hosts only, since Docker Desktop cannot pass these GPUs
+# through. The worker starts as root and the image's entrypoint adds the groups that own
+# /dev/dri to the PUID and PGID user, then drops root.
+#
+#   docker compose -f docker-compose.worker.yml -f docker-compose.worker.gpu-intel-amd.yml up -d
+
+services:
+  worker:
+    user: "0:0"
+    devices:
+      - /dev/dri:/dev/dri
+    group_add:
+      - video
+      - render
+    environment:
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}

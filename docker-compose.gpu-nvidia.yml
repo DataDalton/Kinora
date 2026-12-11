@@ -1,0 +1,27 @@
+# NVIDIA GPU add-on, merged on top of docker-compose.yml or docker-compose.jellyfin.yml. It
+# hands every NVIDIA GPU to the services that convert video, so playback and transcoding
+# rules decode, scale, tone map and encode on the GPU. The host needs the NVIDIA driver and
+# the NVIDIA Container Toolkit. Docker Desktop on Windows supports it through WSL2.
+#
+#   docker compose -f docker-compose.jellyfin.yml -f docker-compose.gpu-nvidia.yml up -d
+#
+# Pass the same -f files to every docker compose command for this stack.
+
+# graphics gives the container the NVIDIA Vulkan driver on Linux hosts, which libplacebo tone
+# mapping runs on. Docker Desktop on Windows passes CUDA, NVENC and NVDEC but no Vulkan driver,
+# so there HDR is tone mapped on the CPU from a lookup table. Consumer drivers cap how many
+# NVENC encodes run at once, and conversions past the cap encode on the CPU.
+x-nvidia-gpu: &nvidia_gpu
+  deploy:
+    resources:
+      reservations:
+        devices:
+          - driver: nvidia
+            count: all
+            capabilities: [gpu, video, compute, utility, graphics]
+
+services:
+  backend: *nvidia_gpu
+  celery-transcode: *nvidia_gpu
+  stream: *nvidia_gpu
+  pool: *nvidia_gpu

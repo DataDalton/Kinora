@@ -1,4 +1,6 @@
 import asyncio
+import logging
+import socket
 import subprocess
 import json
 from pathlib import Path
@@ -6,7 +8,11 @@ from typing import Dict, Optional, List, Callable, Any
 import asyncpg
 
 from app.db import get_pool
-from app.services import media_types, release_vocab
+from app.services import ffmpeg_hardware, media_types, metadata_extractor, release_vocab
+from app.services.ffmpeg_hardware import SDR_COLOR_ARGS, HardwareInfo
+from app.services.playback import encoder_sessions
+
+logger = logging.getLogger(__name__)
 
 # Seconds an ffprobe call may run before it is stopped.
 FFPROBE_TIMEOUT_SECONDS = 30
@@ -95,6 +101,47 @@ _PROFILE_CHOICES = {
     "audio_channels": AUDIO_CHANNELS,
     "resolution": RESOLUTIONS,
 }
+
+
+# Codec family of each encoder name a profile or the hardware swap can produce.
+H264_ENCODERS = ("libx264", "h264_nvenc", "h264_qsv", "h264_vaapi")
+# Encoders that take the profile's preset and tune names.
+PRESET_ENCODERS = ("libx264", "libx265")
+HDR_TRANSFERS = {"smpte2084": "HDR10", "arib-std-b67": "HLG"}
+
+
+def renderNode(index: Optional[int]) -> str:
+    """The /dev/dri render node of a device index, counted from renderD128."""
+    return f"/dev/dri/renderD{128 + (index or 0)}"
+
+
+def sourceHdrType(stream: Optional[Dict[str, Any]]) -> str:
+    """SDR, HDR10 or HLG from an ffprobe video stream's transfer characteristic."""
+    return HDR_TRANSFERS.get((stream or {}).get("color_transfer"), "SDR")
+
+
+def qualityArgs(encoder: str, mode: str, value: Any) -> List[str]:
+    """
+    The profile's quality setting in the encoder's own terms. Hardware encoders have no
+    CRF, so the CRF value becomes their constant quality setting.
+    """
+    if mode == "bitrate":
+        return ["-b:v", f"{value}k"]
+    if mode == "lossless":
+        if "nvenc" in encoder:
+            return ["-preset", "lossless"]
+        if encoder == "libx264":
+            return ["-crf", "0"]
+        if encoder == "libx265":
+            return ["-x265-params", "lossless=1"]
+        return []
+    if encoder.endswith("_nvenc"):
+        return ["-rc", "vbr", "-cq", str(value), "-b:v", "0"]
+    if encoder.endswith("_qsv"):
+        return ["-global_quality", str(value)]
+    if encoder.endswith("_vaapi"):
+        return ["-rc_mode", "CQP", "-global_quality", str(value)]
+    return ["-crf", str(value)]
 
 
 def values(table) -> tuple:
@@ -235,7 +282,19 @@ class HardwareAccelerationService:
             return "CPU (Software Encoding)"
 
     async def detect_nvidia_gpus(self) -> List[Dict[str, Any]]:
-        """Detect NVIDIA GPUs using nvidia-smi"""
+        """
+        NVIDIA GPUs from nvidia-smi. Without nvidia-smi, a GPU that passed the CUDA test
+        encode is listed under a generic name.
+        """
+        gpus = await self._nvidia_smi_gpus()
+        if gpus:
+            return gpus
+        info = await ffmpeg_hardware.detectHardware()
+        if info.kind != "nvidia":
+            return []
+        return [self._device("nvidia", int(info.device or 0), "NVIDIA GPU")]
+
+    async def _nvidia_smi_gpus(self) -> List[Dict[str, Any]]:
         try:
             proc = await asyncio.create_subprocess_exec(
                 "nvidia-smi",
@@ -274,108 +333,69 @@ class HardwareAccelerationService:
             print(f"Error detecting NVIDIA GPUs: {e}")
             return []
 
-    async def detect_intel_gpus(self) -> List[Dict[str, Any]]:
-        """Detect Intel GPUs using vainfo"""
-        try:
-            proc = await asyncio.create_subprocess_exec(
-                "vainfo",
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            stdout, stderr = await proc.communicate()
-
-            if proc.returncode != 0:
-                return []
-
-            output = stdout.decode() + stderr.decode()
-            if "intel" in output.lower() and "driver" in output.lower():
-                return [
-                    {
-                        "device_type": "intel",
-                        "device_index": 0,
-                        "device_name": "Intel Quick Sync Video",
-                        "device_uuid": None,
-                        "pci_bus_id": None,
-                        "compute_capability": None,
-                        "memory_total": None,
-                        "driver_version": None,
-                    }
-                ]
-            return []
-        except FileNotFoundError:
-            return []
-        except Exception as e:
-            print(f"Error detecting Intel GPUs: {e}")
-            return []
-
-    async def detect_amd_gpus(self) -> List[Dict[str, Any]]:
-        """Detect AMD GPUs using rocm-smi"""
-        try:
-            proc = await asyncio.create_subprocess_exec(
-                "rocm-smi",
-                "--showproductname",
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-            stdout, stderr = await proc.communicate()
-
-            if proc.returncode != 0:
-                return []
-
-            output = stdout.decode()
-            gpus = []
-            device_index = 0
-
-            for line in output.split("\n"):
-                if "GPU" in line and ":" in line:
-                    gpu_name = line.split(":")[-1].strip()
-                    if gpu_name:
-                        gpus.append(
-                            {
-                                "device_type": "amd",
-                                "device_index": device_index,
-                                "device_name": gpu_name,
-                                "device_uuid": None,
-                                "pci_bus_id": None,
-                                "compute_capability": None,
-                                "memory_total": None,
-                                "driver_version": None,
-                            }
-                        )
-                        device_index += 1
-            return gpus
-        except FileNotFoundError:
-            return []
-        except Exception as e:
-            print(f"Error detecting AMD GPUs: {e}")
-            return []
-
-    async def detect_all_devices(self) -> List[Dict[str, Any]]:
-        """Detect all available hardware acceleration devices"""
-        all_devices = []
-
-        # Always add CPU as an available option
-        cpu_name = self.get_cpu_name()
-        cpu_device = {
-            "device_type": "cpu",
-            "device_index": 0,
-            "device_name": cpu_name,
+    @staticmethod
+    def _device(deviceType: str, index: int, name: str, driver: Optional[str] = None) -> Dict[str, Any]:
+        return {
+            "device_type": deviceType,
+            "device_index": index,
+            "device_name": name,
             "device_uuid": None,
             "pci_bus_id": None,
             "compute_capability": None,
             "memory_total": None,
-            "driver_version": None,
+            "driver_version": driver,
         }
-        all_devices.append(cpu_device)
 
-        nvidia_devices = await self.detect_nvidia_gpus()
-        intel_devices = await self.detect_intel_gpus()
-        amd_devices = await self.detect_amd_gpus()
+    @staticmethod
+    def renderNodeName(vendor: str, path: str, model: Optional[str] = None) -> str:
+        """The GPU's model with the vendor in front, such as Intel Arc A770, and its render node."""
+        label = ffmpeg_hardware.VENDOR_LABELS[vendor]
+        model = model or ffmpeg_hardware.gpuModel(path)
+        if not model:
+            return f"{label} GPU ({path})"
+        named = model if model.lower().startswith(label.lower()) else f"{label} {model}"
+        return f"{named} ({path})"
 
-        all_devices.extend(nvidia_devices)
-        all_devices.extend(intel_devices)
-        all_devices.extend(amd_devices)
+    async def _render_node_gpus(self, vendor: str) -> List[Dict[str, Any]]:
+        """
+        GPUs of one vendor behind the /dev/dri render nodes the container can open. The
+        device index is the node number above renderD128, the numbering the ffmpeg command
+        uses to pick the node.
+        """
+        gpus = []
+        for node in ffmpeg_hardware.renderNodes():
+            if not node.accessible:
+                continue
+            driver = await ffmpeg_hardware.vainfoDriver(node.path)
+            nodeVendor = node.vendor or ffmpeg_hardware.vendorFromDriver(driver)
+            if nodeVendor != vendor:
+                continue
+            index = int(node.path.rsplit("renderD", 1)[1]) - 128
+            gpus.append(self._device(vendor, index, self.renderNodeName(vendor, node.path), driver))
+        return gpus
 
+    async def detect_intel_gpus(self) -> List[Dict[str, Any]]:
+        """Intel GPUs behind the render nodes, named from vainfo."""
+        return await self._render_node_gpus("intel")
+
+    async def detect_amd_gpus(self) -> List[Dict[str, Any]]:
+        """AMD GPUs behind the render nodes, named from vainfo."""
+        return await self._render_node_gpus("amd")
+
+    async def detect_all_devices(self) -> List[Dict[str, Any]]:
+        """
+        The CPU plus the GPUs that passed the hardware test encodes. The tests run again, so
+        a GPU added since the last detection is found.
+        """
+        all_devices = [self._device("cpu", 0, self.get_cpu_name())]
+        info = await ffmpeg_hardware.detectHardware(refresh=True)
+        for note in info.notes:
+            logger.info("Video hardware: %s", note)
+        if info.kind == "nvidia":
+            all_devices.extend(await self.detect_nvidia_gpus())
+        elif info.kind in ("intel", "amd"):
+            tested = await self._render_node_gpus(info.kind)
+            all_devices.extend(d for d in tested if renderNode(d["device_index"]) == info.device)
         return all_devices
 
     async def save_devices_to_db(self, devices: List[Dict[str, Any]]) -> None:
@@ -424,6 +444,26 @@ class HardwareAccelerationService:
             return [dict(row) for row in rows]
 
 
+def framesFromInfo(info: Dict[str, Any]) -> Optional[int]:
+    """
+    The video frame count from ffprobe output, from nb_frames or duration times frame rate.
+    None when the stream reports neither.
+    """
+    for stream in info.get("streams", []):
+        if stream.get("codec_type") != "video":
+            continue
+        try:
+            nb_frames = stream.get("nb_frames")
+            if nb_frames and nb_frames != "N/A":
+                return int(nb_frames)
+            duration = float(stream.get("duration", 0))
+            num, den = map(int, stream.get("r_frame_rate", "0/1").split("/"))
+        except ValueError:
+            return None
+        return int(duration * num / den) if den > 0 else None
+    return None
+
+
 class FFmpegService:
     """Handles FFmpeg transcoding operations with hardware acceleration"""
 
@@ -462,26 +502,18 @@ class FFmpegService:
         if proc.returncode != 0:
             raise Exception(f"ffprobe failed: {stderr.decode()}")
 
-        return json.loads(stdout)
+        info = json.loads(stdout)
+        # Some muxers leave the HDR transfer only in the coded frames, so an HDR source
+        # would otherwise be converted without tone mapping.
+        await asyncio.to_thread(
+            metadata_extractor.fillStreamColorFromFrame, self.ffprobe_path, file_path, info.get("streams") or []
+        )
+        return info
 
     async def count_frames(self, file_path: str) -> Optional[int]:
         """Count total frames in video"""
         try:
-            info = await self.get_media_info(file_path)
-            for stream in info.get("streams", []):
-                if stream.get("codec_type") == "video":
-                    nb_frames = stream.get("nb_frames")
-                    if nb_frames and nb_frames != "N/A":
-                        return int(nb_frames)
-
-                    duration = float(stream.get("duration", 0))
-                    fps_str = stream.get("r_frame_rate", "0/1")
-                    if "/" in fps_str:
-                        num, den = map(int, fps_str.split("/"))
-                        if den > 0:
-                            fps = num / den
-                            return int(duration * fps)
-            return None
+            return framesFromInfo(await self.get_media_info(file_path))
         except Exception as e:
             print(f"Error counting frames: {e}")
             return None
@@ -493,63 +525,76 @@ class FFmpegService:
         profile: Dict[str, Any],
         hardware_accel_type: Optional[str] = None,
         hardware_accel_device: Optional[int] = None,
+        hardware: Optional[HardwareInfo] = None,
+        source: Optional[Dict[str, Any]] = None,
     ) -> List[str]:
-        """Build FFmpeg command from profile settings"""
-        cmd = [self.ffmpeg_path]
+        """
+        Build the ffmpeg command for a profile.
 
-        # Hardware acceleration input
-        if hardware_accel_type == "nvidia":
-            cmd.extend(["-hwaccel", "cuda"])
-            if hardware_accel_device is not None:
-                cmd.extend(["-hwaccel_device", str(hardware_accel_device)])
-        elif hardware_accel_type == "intel":
-            cmd.extend(["-hwaccel", "qsv"])
-            if hardware_accel_device is not None:
-                cmd.extend(["-qsv_device", f"/dev/dri/renderD{128 + hardware_accel_device}"])
-        elif hardware_accel_type == "amd":
-            cmd.extend(["-hwaccel", "vaapi"])
-            cmd.extend(["-vaapi_device", f"/dev/dri/renderD{128 + (hardware_accel_device or 0)}"])
+        hardware is what detection found. Without it every encoder and filter of the
+        requested type is taken as working. A requested type the hardware does not match
+        runs on the CPU. source is the input's ffprobe video stream. With it the GPU decodes
+        codecs it supports, and an HDR source is tone mapped when the encoder writes 8-bit
+        H.264. Frames stay on the GPU from decode through scaling to the encoder.
+        """
+        kind = hardware_accel_type if hardware_accel_type in ffmpeg_hardware.KIND_DOMAINS else "cpu"
+        hw = hardware if hardware is not None else ffmpeg_hardware.assumedHardware(kind)
+        if hw.kind != kind:
+            if kind != "cpu":
+                logger.warning("Transcoding asked for %s hardware but found %s, so it runs on the CPU", kind, hw.kind)
+            hw = ffmpeg_hardware.softwareOnly(hw)
+            kind = "cpu"
 
-        cmd.extend(["-i", input_path])
-
-        # Video codec, swapped for the hardware encoder of the chosen device when it has one
+        # Video codec, swapped for the hardware encoder of the chosen device when it works
         video_codec = profile.get("video_codec") or PROFILE_DEFAULTS["video_codec"]
         codec = next((c for c in VIDEO_CODECS if c["value"] == video_codec), None)
-        if codec and hardware_accel_type:
-            video_codec = codec["hardware"].get(hardware_accel_type, video_codec)
+        if codec:
+            hardwareEncoder = codec["hardware"].get(kind)
+            if hardwareEncoder and hardwareEncoder in hw.encoders:
+                video_codec = hardwareEncoder
 
-        cmd.extend(["-c:v", video_codec])
+        device = None
+        if hardware_accel_device is not None and kind != "cpu":
+            device = str(hardware_accel_device) if kind == "nvidia" else renderNode(hardware_accel_device)
+
+        resolution = profile.get("resolution")
+        targetHeight = release_vocab.resolutionHeight(resolution) if resolution in TRANSCODE_RESOLUTIONS else None
+        eightBit = video_codec in H264_ENCODERS
+        inputArgs, filters = ffmpeg_hardware.buildPipeline(
+            hw,
+            encoder=video_codec,
+            sourceCodec=(source or {}).get("codec_name"),
+            sourceHdrType=sourceHdrType(source),
+            sourcePixFmt=(source or {}).get("pix_fmt"),
+            targetHeight=targetHeight,
+            toneMap=eightBit,
+            eightBitOutput=eightBit,
+            ensureFormat=False,
+            device=device,
+        )
+
+        cmd = [self.ffmpeg_path, *inputArgs, "-i", input_path, "-c:v", video_codec]
 
         # Video quality
         quality_mode = profile.get("video_quality_mode") or PROFILE_DEFAULTS["video_quality_mode"]
         quality_value = profile.get("video_quality_value")
         if quality_value is None:
             quality_value = PROFILE_DEFAULTS["video_quality_value"]
+        cmd.extend(qualityArgs(video_codec, quality_mode, quality_value))
 
-        if quality_mode == "crf":
-            cmd.extend(["-crf", str(quality_value)])
-        elif quality_mode == "bitrate":
-            cmd.extend(["-b:v", f"{quality_value}k"])
-        elif quality_mode == "lossless":
-            if "nvenc" in video_codec:
-                cmd.extend(["-preset", "lossless"])
-            elif video_codec == "libx264":
-                cmd.extend(["-crf", "0"])
-            elif video_codec == "libx265":
-                cmd.extend(["-x265-params", "lossless=1"])
-
-        # Video preset
-        if profile.get("video_preset"):
+        # Preset and tune names belong to x264 and x265. NVENC and Quick Sync accept the
+        # same preset names, the other encoders have none.
+        if profile.get("video_preset") and (
+            video_codec in PRESET_ENCODERS or video_codec.endswith(("_nvenc", "_qsv"))
+        ):
             cmd.extend(["-preset", profile["video_preset"]])
-
-        # Tune
-        if profile.get("tune"):
+        if profile.get("tune") and video_codec in PRESET_ENCODERS:
             cmd.extend(["-tune", profile["tune"]])
 
-        # Resolution
-        resolution = profile.get("resolution")
-        if resolution in TRANSCODE_RESOLUTIONS:
-            cmd.extend(["-vf", f"scale=-2:{release_vocab.resolutionHeight(resolution)}"])
+        if filters:
+            cmd.extend(["-vf", ",".join(filters)])
+        if eightBit and sourceHdrType(source) != "SDR" and hw.toneMapFilter:
+            cmd.extend(SDR_COLOR_ARGS)
 
         # FPS
         if profile.get("fps") and profile.get("fps") != "original":
@@ -603,24 +648,68 @@ class FFmpegService:
         hardware_accel_device: Optional[int] = None,
         progress_callback: Optional[Callable] = None,
     ) -> bool:
-        """Execute transcoding with progress tracking"""
-        cmd = self.build_ffmpeg_command(
-            input_path,
-            output_path,
-            profile,
-            hardware_accel_type,
-            hardware_accel_device,
-        )
+        """
+        Execute transcoding with progress tracking. The command uses the hardware detection
+        found and the source's probed video stream.
+        """
+        hardware = await ffmpeg_hardware.detectHardware()
+        try:
+            media_info = await self.get_media_info(input_path)
+        except Exception as e:
+            print(f"Error probing {input_path}: {e}")
+            media_info = {}
+        source = next((s for s in media_info.get("streams", []) if s.get("codec_type") == "video"), None)
+        await publishWorkerHardware(hardware)
 
+        def command(hw: HardwareInfo) -> List[str]:
+            return self.build_ffmpeg_command(
+                input_path,
+                output_path,
+                profile,
+                hardware_accel_type,
+                hardware_accel_device,
+                hardware=hw,
+                source=source,
+            )
+
+        cmd = command(hardware)
+        claim = None
+        if any(part.endswith(GPU_ENCODER_SUFFIXES) for part in cmd):
+            claim = f"transcode:{socket.gethostname()}:{job_id}"
+            if not await encoder_sessions.acquire(None, claim, hardware.encoderSessionLimit):
+                logger.info("Every GPU encoder is in use, so job %s encodes on the CPU", job_id)
+                claim = None
+                cmd = command(ffmpeg_hardware.withoutGpuEncoders(hardware))
+        try:
+            return await self._runTranscode(job_id, cmd, media_info, progress_callback, claim)
+        finally:
+            if claim:
+                await encoder_sessions.release(None, claim)
+
+    async def _runTranscode(
+        self,
+        job_id: int,
+        cmd: List[str],
+        media_info: Dict[str, Any],
+        progress_callback: Optional[Callable],
+        claim: Optional[str],
+    ) -> bool:
         print(f"Transcoding command: {' '.join(cmd)}")
 
-        total_frames = await self.count_frames(input_path)
+        total_frames = framesFromInfo(media_info)
 
         proc = await asyncio.create_subprocess_exec(
             *cmd,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
+
+        async def renewClaim():
+            while claim:
+                await asyncio.sleep(encoder_sessions.CLAIM_SECONDS / 3)
+                await encoder_sessions.renew(None, claim)
+
+        renewal = asyncio.create_task(renewClaim())
 
         # Parse progress from stdout
         async def read_progress():
@@ -659,9 +748,31 @@ class FFmpegService:
 
                         progress_data = {}
 
-        await asyncio.gather(read_progress(), proc.wait())
+        try:
+            await asyncio.gather(read_progress(), proc.wait())
+        finally:
+            renewal.cancel()
 
         return proc.returncode == 0
+
+
+# Encoders limited by the driver's session count, which take a slot in encoder_sessions.
+GPU_ENCODER_SUFFIXES = ("_nvenc",)
+# Where the transcode worker publishes its tested hardware for the transcoding page.
+WORKER_HARDWARE_KEY = "transcoding:workerhardware"
+
+
+async def publishWorkerHardware(info: HardwareInfo) -> None:
+    """Store the hardware this worker converts with, read by the transcoding page's Hardware tab."""
+    from app.core.cache import getCacheClient
+
+    try:
+        client = await getCacheClient()
+        if client is not None:
+            payload = {**info.toDict(), "host": socket.gethostname()}
+            await client.set(WORKER_HARDWARE_KEY, json.dumps(payload))
+    except Exception as error:
+        logger.debug("Could not publish the transcode worker hardware. %s", error)
 
 
 # Job statuses that keep a file from getting another job. A file reaches the rule check more

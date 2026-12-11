@@ -31,7 +31,8 @@ DISK_FREE_UNITS: Dict[str, Dict[str, int]] = {
 class AutomationSettings(BaseModel):
     active_peer_pause_enabled: bool = False
     active_peer_pause_minutes: int = Field(30, ge=1)
-    rare_seed_preserve_enabled: bool = False
+    # On by default. It holds only torrents with few seeders, where one more seed matters most.
+    rare_seed_preserve_enabled: bool = True
     rare_seed_threshold: int = Field(5, ge=1, le=30)
     offpeak_enabled: bool = False
     # The off-peak window is the period during which the throttle or pause action applies.

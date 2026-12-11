@@ -11,6 +11,8 @@ interface DeleteConfirmModalProps {
 	onConfirm: (deleteFiles: boolean) => void;
 	onCancel: () => void;
 	isLoading?: boolean;
+	// Movies and series keep featurettes, trailers and other extras on disk when their files are deleted.
+	keepsExtras?: boolean;
 }
 
 export default function DeleteConfirmModal({
@@ -20,6 +22,7 @@ export default function DeleteConfirmModal({
 	onConfirm,
 	onCancel,
 	isLoading = false,
+	keepsExtras = false,
 }: DeleteConfirmModalProps) {
 	const [deleteFiles, setDeleteFiles] = useState(false);
 
@@ -121,9 +124,9 @@ export default function DeleteConfirmModal({
 									Also delete files from disk
 								</span>
 								<p className="text-sm text-muted-foreground mt-1">
-									This will permanently delete all downloaded
-									files associated with this item. This action
-									cannot be undone.
+									{keepsExtras
+										? "This will permanently delete the downloaded media files of this item. Extras such as featurettes and trailers stay on disk. This action cannot be undone."
+										: "This will permanently delete all downloaded files associated with this item. This action cannot be undone."}
 								</p>
 							</div>
 						</label>

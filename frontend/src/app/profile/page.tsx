@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, Suspense } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSearchParams } from "next/navigation";
 import {
 	User,
@@ -16,11 +16,15 @@ import {
 } from "lucide-react";
 import { api } from "@/lib/api";
 import PageHeader from "@/components/PageHeader";
+import { pageWidthClass } from "@/lib/pageLayout";
 import TwoFactorSettings from "@/components/TwoFactorSettings";
+import SignedInDevices from "@/components/SignedInDevices";
 import NotificationPreferences from "@/components/NotificationPreferences";
+import PlaybackPreferences from "@/components/PlaybackPreferences";
 import PushNotificationSettings from "@/components/PushNotificationSettings";
 import { useAccountRules } from "@/hooks/useAccountRules";
 import { apiErrorMessage } from "@/lib/apiError";
+import { SESSIONS_QUERY_KEY } from "@/lib/api/sessions";
 
 type ProfileSection = "account" | "security" | "notifications";
 
@@ -44,6 +48,7 @@ interface UserData {
 }
 
 function PasswordChangeSection() {
+	const queryClient = useQueryClient();
 	const [currentPassword, setCurrentPassword] = useState("");
 	const [newPassword, setNewPassword] = useState("");
 	const [confirmPassword, setConfirmPassword] = useState("");
@@ -92,8 +97,9 @@ function PasswordChangeSection() {
 
 			setMessage({
 				type: "success",
-				text: "Password changed successfully",
+				text: "Password changed. Every other device was signed out.",
 			});
+			queryClient.invalidateQueries({ queryKey: SESSIONS_QUERY_KEY });
 			setCurrentPassword("");
 			setNewPassword("");
 			setConfirmPassword("");
@@ -292,9 +298,10 @@ function ProfileContent() {
 				gradientFrom="indigo-600/10"
 				gradientVia="purple-600/10"
 				gradientTo="pink-600/10"
+				width="wide"
 			/>
 
-			<div className="container mx-auto px-6 py-8">
+			<div className={`${pageWidthClass("wide")} py-8`}>
 				<div className="grid grid-cols-12 gap-6">
 					<div className="col-span-12 lg:col-span-3">
 						<div className="bg-card border border-border rounded-lg p-4">
@@ -431,10 +438,17 @@ function ProfileContent() {
 							</div>
 						)}
 
+						{selectedSection === "account" && (
+							<div className="mt-6">
+								<PlaybackPreferences />
+							</div>
+						)}
+
 						{selectedSection === "security" && (
 							<div className="space-y-6">
 								<PasswordChangeSection />
 								<TwoFactorSettings />
+								<SignedInDevices />
 							</div>
 						)}
 
@@ -453,7 +467,7 @@ function ProfileContent() {
 
 function LoadingFallback() {
 	return (
-		<div className="p-6 max-w-7xl mx-auto">
+		<div className={`${pageWidthClass("wide")} py-8`}>
 			<div className="animate-pulse">
 				<div className="h-8 bg-muted rounded w-48 mb-4"></div>
 				<div className="h-4 bg-muted rounded w-64 mb-6"></div>

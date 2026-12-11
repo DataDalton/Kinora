@@ -1,6 +1,7 @@
 """
 Music repositories for artists, albums, and tracks.
 """
+
 from typing import List, Optional, Dict, Any
 import asyncpg
 
@@ -13,21 +14,15 @@ class ArtistRepository:
 
     async def getById(self, artistId: int) -> Optional[Dict[str, Any]]:
         """Get an artist by ID."""
-        row = await self.conn.fetchrow(
-            "SELECT * FROM artists WHERE id = $1", artistId
-        )
+        row = await self.conn.fetchrow("SELECT * FROM artists WHERE id = $1", artistId)
         return dict(row) if row else None
 
     async def getByDeezerId(self, deezerId: int) -> Optional[Dict[str, Any]]:
         """Get an artist by Deezer ID."""
-        row = await self.conn.fetchrow(
-            "SELECT * FROM artists WHERE deezer_id = $1", deezerId
-        )
+        row = await self.conn.fetchrow("SELECT * FROM artists WHERE deezer_id = $1", deezerId)
         return dict(row) if row else None
 
-    async def list(
-        self, limit: int = 100, offset: int = 0, monitoredOnly: bool = False
-    ) -> Dict[str, Any]:
+    async def list(self, limit: int = 100, offset: int = 0, monitoredOnly: bool = False) -> Dict[str, Any]:
         """List artists with optional monitoring filter."""
         whereClause = "WHERE monitored = TRUE" if monitoredOnly else ""
         rows = await self.conn.fetch(
@@ -37,7 +32,8 @@ class ArtistRepository:
             ORDER BY name
             LIMIT $1 OFFSET $2
             """,
-            limit, offset
+            limit,
+            offset,
         )
         return {"artists": [dict(row) for row in rows], "total": len(rows)}
 
@@ -53,7 +49,7 @@ class ArtistRepository:
             WHERE artist_id = $1
             ORDER BY release_date DESC
             """,
-            artistId
+            artistId,
         )
         artist["albums"] = [dict(album) for album in albumRows]
         return artist
@@ -63,8 +59,7 @@ class ArtistRepository:
         columns = ", ".join(data.keys())
         placeholders = ", ".join(f"${i+1}" for i in range(len(data)))
         row = await self.conn.fetchrow(
-            f"INSERT INTO artists ({columns}) VALUES ({placeholders}) RETURNING *",
-            *data.values()
+            f"INSERT INTO artists ({columns}) VALUES ({placeholders}) RETURNING *", *data.values()
         )
         return dict(row)
 
@@ -75,16 +70,13 @@ class ArtistRepository:
 
         setClause = ", ".join(f"{k} = ${i+2}" for i, k in enumerate(data.keys()))
         row = await self.conn.fetchrow(
-            f"UPDATE artists SET {setClause}, updated_at = NOW() WHERE id = $1 RETURNING *",
-            artistId, *data.values()
+            f"UPDATE artists SET {setClause}, updated_at = NOW() WHERE id = $1 RETURNING *", artistId, *data.values()
         )
         return dict(row) if row else None
 
     async def delete(self, artistId: int) -> bool:
         """Delete an artist (cascades to albums and tracks)."""
-        result = await self.conn.execute(
-            "DELETE FROM artists WHERE id = $1", artistId
-        )
+        result = await self.conn.execute("DELETE FROM artists WHERE id = $1", artistId)
         return result == "DELETE 1"
 
 
@@ -96,21 +88,15 @@ class AlbumRepository:
 
     async def getById(self, albumId: int) -> Optional[Dict[str, Any]]:
         """Get an album by ID."""
-        row = await self.conn.fetchrow(
-            "SELECT * FROM albums WHERE id = $1", albumId
-        )
+        row = await self.conn.fetchrow("SELECT * FROM albums WHERE id = $1", albumId)
         return dict(row) if row else None
 
     async def getByDeezerId(self, deezerId: int) -> Optional[Dict[str, Any]]:
         """Get an album by Deezer ID."""
-        row = await self.conn.fetchrow(
-            "SELECT * FROM albums WHERE deezer_id = $1", deezerId
-        )
+        row = await self.conn.fetchrow("SELECT * FROM albums WHERE deezer_id = $1", deezerId)
         return dict(row) if row else None
 
-    async def listWithTags(
-        self, limit: int = 100, offset: int = 0, monitoredOnly: bool = False
-    ) -> Dict[str, Any]:
+    async def listWithTags(self, limit: int = 100, offset: int = 0, monitoredOnly: bool = False) -> Dict[str, Any]:
         """List albums with tags."""
         whereClause = "WHERE al.monitored = TRUE" if monitoredOnly else ""
 
@@ -118,17 +104,14 @@ class AlbumRepository:
             SELECT al.*,
                    ar.name as artist_name,
                    COALESCE(
-                       json_agg(
-                           json_build_object('id', t.id, 'name', t.name, 'color', t.color)
-                       ) FILTER (WHERE t.id IS NOT NULL),
-                       '[]'::json
-                   ) as tags
+                   (SELECT json_agg(json_build_object('id', t.id, 'name', t.name, 'color', t.color))
+                    FROM media_tags mt JOIN tags t ON t.id = mt.tag_id
+                    WHERE mt.media_id = al.id AND mt.media_type = 'album'),
+                   '[]'::json
+               ) as tags
             FROM albums al
             LEFT JOIN artists ar ON al.artist_id = ar.id
-            LEFT JOIN media_tags mt ON al.id = mt.media_id AND mt.media_type = 'album'
-            LEFT JOIN tags t ON mt.tag_id = t.id
             {whereClause}
-            GROUP BY al.id, ar.name
             ORDER BY al.created_at DESC
             LIMIT $1 OFFSET $2
         """
@@ -148,7 +131,7 @@ class AlbumRepository:
             WHERE album_id = $1
             ORDER BY disk_number, track_position
             """,
-            albumId
+            albumId,
         )
         album["tracks"] = [dict(track) for track in trackRows]
         return album
@@ -165,7 +148,7 @@ class AlbumRepository:
             ORDER BY al.created_at DESC
             LIMIT $1
             """,
-            limit
+            limit,
         )
         return [dict(row) for row in rows]
 
@@ -174,8 +157,7 @@ class AlbumRepository:
         columns = ", ".join(data.keys())
         placeholders = ", ".join(f"${i+1}" for i in range(len(data)))
         row = await self.conn.fetchrow(
-            f"INSERT INTO albums ({columns}) VALUES ({placeholders}) RETURNING *",
-            *data.values()
+            f"INSERT INTO albums ({columns}) VALUES ({placeholders}) RETURNING *", *data.values()
         )
         return dict(row)
 
@@ -186,8 +168,7 @@ class AlbumRepository:
 
         setClause = ", ".join(f"{k} = ${i+2}" for i, k in enumerate(data.keys()))
         row = await self.conn.fetchrow(
-            f"UPDATE albums SET {setClause}, updated_at = NOW() WHERE id = $1 RETURNING *",
-            albumId, *data.values()
+            f"UPDATE albums SET {setClause}, updated_at = NOW() WHERE id = $1 RETURNING *", albumId, *data.values()
         )
         return dict(row) if row else None
 
@@ -198,16 +179,13 @@ class AlbumRepository:
 
         setClause = ", ".join(f"{k} = ${i+2}" for i, k in enumerate(data.keys()))
         result = await self.conn.execute(
-            f"UPDATE albums SET {setClause}, updated_at = NOW() WHERE id = ANY($1)",
-            ids, *data.values()
+            f"UPDATE albums SET {setClause}, updated_at = NOW() WHERE id = ANY($1)", ids, *data.values()
         )
         return int(result.split()[-1])
 
     async def delete(self, albumId: int) -> bool:
         """Delete an album (cascades to tracks)."""
-        result = await self.conn.execute(
-            "DELETE FROM albums WHERE id = $1", albumId
-        )
+        result = await self.conn.execute("DELETE FROM albums WHERE id = $1", albumId)
         return result == "DELETE 1"
 
 
@@ -219,16 +197,12 @@ class TrackRepository:
 
     async def getById(self, trackId: int) -> Optional[Dict[str, Any]]:
         """Get a track by ID."""
-        row = await self.conn.fetchrow(
-            "SELECT * FROM tracks WHERE id = $1", trackId
-        )
+        row = await self.conn.fetchrow("SELECT * FROM tracks WHERE id = $1", trackId)
         return dict(row) if row else None
 
     async def getByDeezerId(self, deezerId: int) -> Optional[Dict[str, Any]]:
         """Get a track by Deezer ID."""
-        row = await self.conn.fetchrow(
-            "SELECT * FROM tracks WHERE deezer_id = $1", deezerId
-        )
+        row = await self.conn.fetchrow("SELECT * FROM tracks WHERE deezer_id = $1", deezerId)
         return dict(row) if row else None
 
     async def getByAlbumId(self, albumId: int) -> List[Dict[str, Any]]:
@@ -239,7 +213,7 @@ class TrackRepository:
             WHERE album_id = $1
             ORDER BY disk_number, track_position
             """,
-            albumId
+            albumId,
         )
         return [dict(row) for row in rows]
 
@@ -248,8 +222,7 @@ class TrackRepository:
         columns = ", ".join(data.keys())
         placeholders = ", ".join(f"${i+1}" for i in range(len(data)))
         row = await self.conn.fetchrow(
-            f"INSERT INTO tracks ({columns}) VALUES ({placeholders}) RETURNING *",
-            *data.values()
+            f"INSERT INTO tracks ({columns}) VALUES ({placeholders}) RETURNING *", *data.values()
         )
         return dict(row)
 
@@ -289,7 +262,10 @@ class TrackRepository:
             WHERE id = $1
             RETURNING *
             """,
-            trackId, hasFile, filePath, fileSize
+            trackId,
+            hasFile,
+            filePath,
+            fileSize,
         )
         return dict(row) if row else None
 
@@ -300,14 +276,11 @@ class TrackRepository:
 
         setClause = ", ".join(f"{k} = ${i+2}" for i, k in enumerate(data.keys()))
         row = await self.conn.fetchrow(
-            f"UPDATE tracks SET {setClause}, updated_at = NOW() WHERE id = $1 RETURNING *",
-            trackId, *data.values()
+            f"UPDATE tracks SET {setClause}, updated_at = NOW() WHERE id = $1 RETURNING *", trackId, *data.values()
         )
         return dict(row) if row else None
 
     async def delete(self, trackId: int) -> bool:
         """Delete a track."""
-        result = await self.conn.execute(
-            "DELETE FROM tracks WHERE id = $1", trackId
-        )
+        result = await self.conn.execute("DELETE FROM tracks WHERE id = $1", trackId)
         return result == "DELETE 1"

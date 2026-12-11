@@ -1,6 +1,7 @@
 """
 Anime repository with episode handling and batch operations.
 """
+
 from typing import List, Optional, Dict, Any
 import asyncpg
 
@@ -15,9 +16,7 @@ class AnimeRepository:
 
     async def getById(self, animeId: int) -> Optional[Dict[str, Any]]:
         """Fetch an anime by ID."""
-        row = await self.conn.fetchrow(
-            "SELECT * FROM anime WHERE id = $1", animeId
-        )
+        row = await self.conn.fetchrow("SELECT * FROM anime WHERE id = $1", animeId)
         return dict(row) if row else None
 
     async def listWithTags(
@@ -32,16 +31,13 @@ class AnimeRepository:
         query = f"""
             SELECT a.*,
                    COALESCE(
-                       json_agg(
-                           json_build_object('id', t.id, 'name', t.name, 'color', t.color)
-                       ) FILTER (WHERE t.id IS NOT NULL),
-                       '[]'::json
-                   ) as tags
+                   (SELECT json_agg(json_build_object('id', t.id, 'name', t.name, 'color', t.color))
+                    FROM media_tags mt JOIN tags t ON t.id = mt.tag_id
+                    WHERE mt.media_id = a.id AND mt.media_type = 'anime'),
+                   '[]'::json
+               ) as tags
             FROM anime a
-            LEFT JOIN media_tags mt ON a.id = mt.media_id AND mt.media_type = 'anime'
-            LEFT JOIN tags t ON mt.tag_id = t.id
             {whereClause}
-            GROUP BY a.id
             ORDER BY a.created_at DESC
             LIMIT $1 OFFSET $2
         """
@@ -65,7 +61,7 @@ class AnimeRepository:
             WHERE anime_id = $1
             ORDER BY episode_number
             """,
-            animeId
+            animeId,
         )
 
         anime["episodes"] = [dict(ep) for ep in episodeRows]
@@ -73,23 +69,17 @@ class AnimeRepository:
 
     async def getByAnilistId(self, anilistId: int) -> Optional[Dict[str, Any]]:
         """Find anime by AniList ID."""
-        row = await self.conn.fetchrow(
-            "SELECT * FROM anime WHERE anilist_id = $1", anilistId
-        )
+        row = await self.conn.fetchrow("SELECT * FROM anime WHERE anilist_id = $1", anilistId)
         return dict(row) if row else None
 
     async def getByMalId(self, malId: int) -> Optional[Dict[str, Any]]:
         """Find anime by MyAnimeList ID."""
-        row = await self.conn.fetchrow(
-            "SELECT * FROM anime WHERE mal_id = $1", malId
-        )
+        row = await self.conn.fetchrow("SELECT * FROM anime WHERE mal_id = $1", malId)
         return dict(row) if row else None
 
     async def existsByAnilistId(self, anilistId: int) -> bool:
         """Check if anime with the given AniList ID exists."""
-        result = await self.conn.fetchval(
-            "SELECT EXISTS(SELECT 1 FROM anime WHERE anilist_id = $1)", anilistId
-        )
+        result = await self.conn.fetchval("SELECT EXISTS(SELECT 1 FROM anime WHERE anilist_id = $1)", anilistId)
         return result
 
     async def getWanted(self, limit: int = 100) -> List[Dict[str, Any]]:
@@ -106,7 +96,7 @@ class AnimeRepository:
             ORDER BY a.created_at DESC
             LIMIT $1
             """,
-            limit
+            limit,
         )
         return [dict(row) for row in rows]
 
@@ -122,7 +112,7 @@ class AnimeRepository:
               AND e.has_file = FALSE
             ORDER BY e.episode_number
             """,
-            animeId
+            animeId,
         )
         return [dict(row) for row in rows]
 
@@ -131,8 +121,7 @@ class AnimeRepository:
         columns = ", ".join(data.keys())
         placeholders = ", ".join(f"${i+1}" for i in range(len(data)))
         row = await self.conn.fetchrow(
-            f"INSERT INTO anime ({columns}) VALUES ({placeholders}) RETURNING *",
-            *data.values()
+            f"INSERT INTO anime ({columns}) VALUES ({placeholders}) RETURNING *", *data.values()
         )
         return dict(row)
 
@@ -143,8 +132,7 @@ class AnimeRepository:
 
         setClause = ", ".join(f"{k} = ${i+2}" for i, k in enumerate(data.keys()))
         row = await self.conn.fetchrow(
-            f"UPDATE anime SET {setClause}, updated_at = NOW() WHERE id = $1 RETURNING *",
-            animeId, *data.values()
+            f"UPDATE anime SET {setClause}, updated_at = NOW() WHERE id = $1 RETURNING *", animeId, *data.values()
         )
         return dict(row) if row else None
 
@@ -155,32 +143,20 @@ class AnimeRepository:
 
         setClause = ", ".join(f"{k} = ${i+2}" for i, k in enumerate(data.keys()))
         result = await self.conn.execute(
-            f"UPDATE anime SET {setClause}, updated_at = NOW() WHERE id = ANY($1)",
-            ids, *data.values()
+            f"UPDATE anime SET {setClause}, updated_at = NOW() WHERE id = ANY($1)", ids, *data.values()
         )
         return int(result.split()[-1])
 
     async def delete(self, animeId: int) -> bool:
         """Delete an anime (cascades to episodes)."""
-        result = await self.conn.execute(
-            "DELETE FROM anime WHERE id = $1", animeId
-        )
+        result = await self.conn.execute("DELETE FROM anime WHERE id = $1", animeId)
         return result == "DELETE 1"
 
     async def deleteWithRelations(self, animeId: int) -> bool:
         """Delete anime and all related records."""
-        await self.conn.execute(
-            "DELETE FROM download_history WHERE media_type = 'anime' AND media_id = $1",
-            animeId
-        )
-        await self.conn.execute(
-            "DELETE FROM blocklist WHERE media_type = 'anime' AND media_id = $1",
-            animeId
-        )
-        await self.conn.execute(
-            "DELETE FROM media_tags WHERE media_type = 'anime' AND media_id = $1",
-            animeId
-        )
+        await self.conn.execute("DELETE FROM download_history WHERE media_type = 'anime' AND media_id = $1", animeId)
+        await self.conn.execute("DELETE FROM blocklist WHERE media_type = 'anime' AND media_id = $1", animeId)
+        await self.conn.execute("DELETE FROM media_tags WHERE media_type = 'anime' AND media_id = $1", animeId)
         return await self.delete(animeId)
 
 
@@ -192,42 +168,31 @@ class AnimeEpisodeRepository:
 
     async def getById(self, episodeId: int) -> Optional[Dict[str, Any]]:
         """Get an episode by ID."""
-        row = await self.conn.fetchrow(
-            "SELECT * FROM anime_episodes WHERE id = $1", episodeId
-        )
+        row = await self.conn.fetchrow("SELECT * FROM anime_episodes WHERE id = $1", episodeId)
         return dict(row) if row else None
 
-    async def getByAnimeAndNumber(
-        self, animeId: int, episodeNumber: int
-    ) -> Optional[Dict[str, Any]]:
+    async def getByAnimeAndNumber(self, animeId: int, episodeNumber: int) -> Optional[Dict[str, Any]]:
         """Get an episode by anime and episode number."""
         row = await self.conn.fetchrow(
-            "SELECT * FROM anime_episodes WHERE anime_id = $1 AND episode_number = $2",
-            animeId, episodeNumber
+            "SELECT * FROM anime_episodes WHERE anime_id = $1 AND episode_number = $2", animeId, episodeNumber
         )
         return dict(row) if row else None
 
     async def getByAnimeId(self, animeId: int) -> List[Dict[str, Any]]:
         """Get all episodes for an anime."""
         rows = await self.conn.fetch(
-            "SELECT * FROM anime_episodes WHERE anime_id = $1 ORDER BY episode_number",
-            animeId
+            "SELECT * FROM anime_episodes WHERE anime_id = $1 ORDER BY episode_number", animeId
         )
         return [dict(row) for row in rows]
 
-    async def upsert(
-        self, animeId: int, episodeNumber: int, data: Dict[str, Any]
-    ) -> Dict[str, Any]:
+    async def upsert(self, animeId: int, episodeNumber: int, data: Dict[str, Any]) -> Dict[str, Any]:
         """Insert or update an episode."""
         data["anime_id"] = animeId
         data["episode_number"] = episodeNumber
 
         columns = ", ".join(data.keys())
         placeholders = ", ".join(f"${i+1}" for i in range(len(data)))
-        updateCols = ", ".join(
-            f"{k} = EXCLUDED.{k}" for k in data.keys()
-            if k not in ("anime_id", "episode_number")
-        )
+        updateCols = ", ".join(f"{k} = EXCLUDED.{k}" for k in data.keys() if k not in ("anime_id", "episode_number"))
 
         row = await self.conn.fetchrow(
             f"""
@@ -237,7 +202,7 @@ class AnimeEpisodeRepository:
             DO UPDATE SET {updateCols}, updated_at = NOW()
             RETURNING *
             """,
-            *data.values()
+            *data.values(),
         )
         return dict(row)
 
@@ -258,7 +223,11 @@ class AnimeEpisodeRepository:
             WHERE id = $1
             RETURNING *
             """,
-            episodeId, hasFile, filePath, fileSize, qualityDetected
+            episodeId,
+            hasFile,
+            filePath,
+            fileSize,
+            qualityDetected,
         )
         return dict(row) if row else None
 
@@ -267,7 +236,6 @@ class AnimeEpisodeRepository:
         if not ids:
             return 0
         result = await self.conn.execute(
-            "UPDATE anime_episodes SET monitored = $2, updated_at = NOW() WHERE id = ANY($1)",
-            ids, monitored
+            "UPDATE anime_episodes SET monitored = $2, updated_at = NOW() WHERE id = ANY($1)", ids, monitored
         )
         return int(result.split()[-1])

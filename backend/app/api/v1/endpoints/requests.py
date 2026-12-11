@@ -4,6 +4,7 @@ import asyncpg
 
 from app.db import get_db
 from app.db.repositories import MovieRepository, ShowRepository, AnimeRepository
+from app.services import anime_sync, show_sync
 from app.api.v1.endpoints.auth import get_current_user
 from app.schemas.user import User
 from app.schemas.request import (
@@ -515,6 +516,7 @@ async def createShow(
     }
 
     show = await repo.create(showData)
+    await show_sync.syncShowQuietly(conn, show["id"])
     return show["id"]
 
 
@@ -545,6 +547,7 @@ async def createAnime(
     }
 
     anime = await repo.create(animeData)
+    await anime_sync.syncAnimeQuietly(conn, anime["id"])
     return anime["id"]
 
 

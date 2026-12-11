@@ -1,0 +1,19 @@
+{
+	"mediaType": "episode",
+	"id": 9100902,
+	"title": "Wtst Show One",
+	"subtitle": "S1E2 Wtst Episode 2",
+	"year": 2020,
+	"posterPath": "/show.jpg",
+	"backdropPath": "/showb.jpg",
+	"stillPath": "/still2.jpg",
+	"frameUrl": null,
+	"progress": null,
+	"playable": true,
+	"badge": null,
+	"show": {
+		"type": "show",
+		"id": 9100077,
+		"title": "Wtst Show One"
+	}
+}

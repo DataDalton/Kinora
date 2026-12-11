@@ -34,11 +34,18 @@ describe("proxy", () => {
 	});
 
 	test("sends a signed-out user to the login page for anything else", () => {
-		expect(visit("/movies", false)).toBe("http://kinora.test/login");
-		expect(visit("/auth/oidc", false)).toBe("http://kinora.test/login");
-		expect(visit("/loginx", false)).toBe("http://kinora.test/login");
+		// The requested page rides along in next, so sign-in returns to it.
+		expect(visit("/movies", false)).toBe(
+			"http://kinora.test/login?next=%2Fmovies",
+		);
+		expect(visit("/auth/oidc", false)).toBe(
+			"http://kinora.test/login?next=%2Fauth%2Foidc",
+		);
+		expect(visit("/loginx", false)).toBe(
+			"http://kinora.test/login?next=%2Floginx",
+		);
 		expect(visit("/auth/oidc/callbackx", false)).toBe(
-			"http://kinora.test/login",
+			"http://kinora.test/login?next=%2Fauth%2Foidc%2Fcallbackx",
 		);
 	});
 });

@@ -1,4 +1,5 @@
 import axios, { type InternalAxiosRequestConfig } from "axios";
+import { matchesPath, openPaths } from "@/lib/openPaths";
 
 const API_URL =
 	process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api/v1";
@@ -117,7 +118,10 @@ api.interceptors.response.use(
 					return api(config);
 				}
 			}
-			if (window.location.pathname !== "/login") {
+			// Open pages such as a party guest's page work without a session, so a
+			// failed request there stays on the page.
+			const pathname = window.location.pathname;
+			if (pathname !== "/login" && !matchesPath(pathname, openPaths)) {
 				clearTokens();
 				window.location.href = "/login";
 			}

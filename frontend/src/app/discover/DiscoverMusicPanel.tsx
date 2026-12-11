@@ -6,6 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import Link from "next/link";
 import { formatClock } from "@/lib/format";
+import { discoverSearchHref } from "./searchLink";
 
 interface Artist {
 	id: number;
@@ -116,7 +117,7 @@ export default function DiscoverMusicPanel() {
 					{artists.slice(0, 12).map((artist) => (
 						<Link
 							key={artist.id}
-							href={`/search?type=music&query=${encodeURIComponent(artist.name)}`}
+							href={discoverSearchHref(artist.name, "music")}
 							className="bg-card text-card-foreground rounded-lg shadow overflow-hidden hover:shadow-lg transition group"
 						>
 							<div className="relative aspect-square">
@@ -180,7 +181,7 @@ export default function DiscoverMusicPanel() {
 					{albums.slice(0, 12).map((album) => (
 						<Link
 							key={album.id}
-							href={`/search?type=music&query=${encodeURIComponent(album.title)}`}
+							href={discoverSearchHref(album.title, "music")}
 							className="bg-card text-card-foreground rounded-lg shadow overflow-hidden hover:shadow-lg transition group"
 						>
 							<div className="relative aspect-square">
@@ -251,7 +252,10 @@ export default function DiscoverMusicPanel() {
 						{tracks.slice(0, 10).map((track, index) => (
 							<Link
 								key={track.id}
-								href={`/search?type=music&query=${encodeURIComponent(track.title + " " + track.artist?.name)}`}
+								href={discoverSearchHref(
+									track.title + " " + track.artist?.name,
+									"music",
+								)}
 								className="flex items-center gap-4 p-4 hover:bg-accent/50 transition"
 							>
 								<span className="w-8 text-center text-muted-foreground font-medium">
@@ -373,7 +377,10 @@ export default function DiscoverMusicPanel() {
 								.map((artist: Artist) => (
 									<Link
 										key={artist.id}
-										href={`/search?type=music&query=${encodeURIComponent(artist.name)}`}
+										href={discoverSearchHref(
+											artist.name,
+											"music",
+										)}
 										className="bg-card text-card-foreground rounded-lg shadow overflow-hidden hover:shadow-lg transition group"
 									>
 										<div className="relative aspect-square">

@@ -8,9 +8,9 @@ from typing import List, Dict, Any, Optional
 from pathlib import Path
 import logging
 
+from app.services import extras_detection
 from app.services.metadata_extractor import MetadataExtractor
 from app.services.filename_parser import FilenameParser
-
 
 logger = logging.getLogger(__name__)
 
@@ -18,16 +18,12 @@ logger = logging.getLogger(__name__)
 class LibraryScanner:
     """Scans directories for media files and extracts metadata."""
 
-    def __init__(self, ffprobe_path: str = 'ffprobe'):
+    def __init__(self, ffprobe_path: str = "ffprobe"):
         self.metadata_extractor = MetadataExtractor(ffprobe_path)
         self.filename_parser = FilenameParser()
 
     def scan_directory(
-        self,
-        directory_path: str,
-        media_type: str,
-        recursive: bool = True,
-        skip_samples: bool = True
+        self, directory_path: str, media_type: str, recursive: bool = True, skip_samples: bool = True
     ) -> List[Dict[str, Any]]:
         """
         Scan directory for media files and extract metadata.
@@ -53,7 +49,11 @@ class LibraryScanner:
 
         if recursive:
             for root, dirs, files in os.walk(directory_path):
+                # Extras folders hold featurettes and trailers, never a movie or an episode.
+                dirs[:] = [name for name in dirs if extras_detection.folderKind(name) is None]
                 for file in files:
+                    if extras_detection.isExtraName(file):
+                        continue
                     file_path = os.path.join(root, file)
                     file_metadata = self._scan_file(file_path, media_type, skip_samples)
                     if file_metadata:
@@ -61,7 +61,7 @@ class LibraryScanner:
         else:
             for item in os.listdir(directory_path):
                 file_path = os.path.join(directory_path, item)
-                if os.path.isfile(file_path):
+                if os.path.isfile(file_path) and not extras_detection.isExtraName(item):
                     file_metadata = self._scan_file(file_path, media_type, skip_samples)
                     if file_metadata:
                         scanned_files.append(file_metadata)
@@ -69,12 +69,7 @@ class LibraryScanner:
         logger.info(f"Scan complete. Found {len(scanned_files)} media files")
         return scanned_files
 
-    def _scan_file(
-        self,
-        file_path: str,
-        media_type: str,
-        skip_samples: bool
-    ) -> Optional[Dict[str, Any]]:
+    def _scan_file(self, file_path: str, media_type: str, skip_samples: bool) -> Optional[Dict[str, Any]]:
         """
         Scan individual file and extract metadata.
 
@@ -95,53 +90,55 @@ class LibraryScanner:
 
         # Parse filename as fallback
         filename = os.path.basename(file_path)
-        if media_type == 'movie':
+        if media_type == "movie":
             filename_metadata = self.filename_parser.parse_movie(filename)
-        elif media_type == 'show':
+        elif media_type == "show":
             filename_metadata = self.filename_parser.parse_show(filename)
-        elif media_type == 'anime':
+        elif media_type == "anime":
             filename_metadata = self.filename_parser.parse_anime(filename)
         else:
             filename_metadata = {}
 
         # Merge metadata: prefer file metadata, fallback to filename
         combined_metadata = {
-            'file_path': file_path,
-            'file_name': filename,
-            'media_type': media_type,
+            "file_path": file_path,
+            "file_name": filename,
+            "media_type": media_type,
         }
 
         # Title: prefer embedded title, fallback to filename
-        combined_metadata['title'] = (
-            file_metadata.get('title') if file_metadata else None
-        ) or filename_metadata.get('title')
+        combined_metadata["title"] = (file_metadata.get("title") if file_metadata else None) or filename_metadata.get(
+            "title"
+        )
 
         # Year: prefer embedded year, fallback to filename
-        combined_metadata['year'] = (
-            file_metadata.get('year') if file_metadata else None
-        ) or filename_metadata.get('year')
+        combined_metadata["year"] = (file_metadata.get("year") if file_metadata else None) or filename_metadata.get(
+            "year"
+        )
 
         # For shows/anime, get season/episode from filename (rarely in file metadata)
-        if media_type in ['show', 'anime']:
-            combined_metadata['season'] = filename_metadata.get('season')
-            combined_metadata['episode'] = filename_metadata.get('episode')
-            combined_metadata['episode_title'] = filename_metadata.get('episode_title')
+        if media_type in ["show", "anime"]:
+            combined_metadata["season"] = filename_metadata.get("season")
+            combined_metadata["episode"] = filename_metadata.get("episode")
+            combined_metadata["episode_title"] = filename_metadata.get("episode_title")
 
         # For anime, include release group
-        if media_type == 'anime':
-            combined_metadata['release_group'] = filename_metadata.get('release_group')
+        if media_type == "anime":
+            combined_metadata["release_group"] = filename_metadata.get("release_group")
 
         # Technical metadata from file
         if file_metadata:
-            combined_metadata['file_size'] = file_metadata.get('file_size')
-            combined_metadata['duration'] = file_metadata.get('duration')
-            combined_metadata['quality'] = file_metadata.get('quality')
-            combined_metadata['video'] = file_metadata.get('video')
-            combined_metadata['audio'] = file_metadata.get('audio')
-            combined_metadata['subtitles'] = file_metadata.get('subtitles')
-            combined_metadata['format_name'] = file_metadata.get('format_name')
+            combined_metadata["file_size"] = file_metadata.get("file_size")
+            combined_metadata["duration"] = file_metadata.get("duration")
+            combined_metadata["quality"] = file_metadata.get("quality")
+            combined_metadata["video"] = file_metadata.get("video")
+            combined_metadata["audio"] = file_metadata.get("audio")
+            combined_metadata["subtitles"] = file_metadata.get("subtitles")
+            combined_metadata["format_name"] = file_metadata.get("format_name")
 
-        logger.debug(f"Scanned: {filename} -> Title: {combined_metadata.get('title')}, Year: {combined_metadata.get('year')}")
+        logger.debug(
+            f"Scanned: {filename} -> Title: {combined_metadata.get('title')}, Year: {combined_metadata.get('year')}"
+        )
 
         return combined_metadata
 
@@ -177,7 +174,7 @@ class LibraryScanner:
         grouped = {}
 
         for file_metadata in scanned_files:
-            title = file_metadata.get('title')
+            title = file_metadata.get("title")
             if not title:
                 continue
 
@@ -191,10 +188,7 @@ class LibraryScanner:
 
         # Sort episodes within each series
         for title, episodes in grouped.items():
-            episodes.sort(key=lambda x: (
-                x.get('season') or 0,
-                x.get('episode') or 0
-            ))
+            episodes.sort(key=lambda x: (x.get("season") or 0, x.get("episode") or 0))
 
         return grouped
 
@@ -222,7 +216,7 @@ class LibraryScanner:
         estimated_seconds = video_count * 0.1
 
         return {
-            'video_file_count': video_count,
-            'estimated_seconds': estimated_seconds,
-            'estimated_minutes': round(estimated_seconds / 60, 1)
+            "video_file_count": video_count,
+            "estimated_seconds": estimated_seconds,
+            "estimated_minutes": round(estimated_seconds / 60, 1),
         }

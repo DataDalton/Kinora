@@ -54,4 +54,30 @@ describe("season and episode list", () => {
 			).toHaveLength(2),
 		);
 	});
+
+	test("lists Specials after the regular seasons with the same monitor control", async () => {
+		const specials = {
+			...season(0),
+			title: "Specials",
+			monitored: false,
+		};
+		get.mockResolvedValueOnce({
+			data: {
+				seasons: [specials, season(2), season(1)],
+				total_seasons: 2,
+			},
+		});
+		renderWithClient(<SeasonEpisodeList showId={4} />);
+
+		const headings = await screen.findAllByRole("heading", { level: 3 });
+		expect(headings.map((heading) => heading.textContent)).toEqual([
+			"Season 1",
+			"Season 2",
+			"Specials",
+		]);
+		// The season's own name is not repeated beside the label.
+		expect(screen.queryByText("- Specials")).toBeNull();
+		expect(screen.getAllByTitle("Monitor season")).toHaveLength(1);
+		expect(screen.getAllByTitle("Unmonitor season")).toHaveLength(2);
+	});
 });

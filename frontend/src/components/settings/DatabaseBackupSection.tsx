@@ -315,6 +315,7 @@ export default function DatabaseBackupSection() {
 		return (
 			<div>
 				<PageHeader
+					width="wide"
 					title="Database & Backup"
 					description="Administrator access only"
 				/>
@@ -394,6 +395,7 @@ export default function DatabaseBackupSection() {
 	return (
 		<div>
 			<PageHeader
+				width="wide"
 				title="Database & Backup"
 				description="Server status, migration version, table browser, and full export and restore"
 			/>

@@ -72,6 +72,11 @@ PERMISSIONS: Dict[str, Dict[str, str]] = {
         "description": "Trigger movie downloads and searches",
         "category": "movies",
     },
+    "movies.play": {
+        "displayName": "Play Movies",
+        "description": "Watch movies in the built-in player",
+        "category": "movies",
+    },
     # Shows permissions
     "shows.view": {
         "displayName": "View Shows",
@@ -96,6 +101,11 @@ PERMISSIONS: Dict[str, Dict[str, str]] = {
     "shows.download": {
         "displayName": "Download Shows",
         "description": "Trigger TV show downloads and searches",
+        "category": "shows",
+    },
+    "shows.play": {
+        "displayName": "Play Shows",
+        "description": "Watch TV show episodes in the built-in player",
         "category": "shows",
     },
     # Anime permissions
@@ -124,6 +134,11 @@ PERMISSIONS: Dict[str, Dict[str, str]] = {
         "description": "Trigger anime downloads and searches",
         "category": "anime",
     },
+    "anime.play": {
+        "displayName": "Play Anime",
+        "description": "Watch anime episodes in the built-in player",
+        "category": "anime",
+    },
     # Music permissions
     "music.view": {
         "displayName": "View Music",
@@ -149,6 +164,37 @@ PERMISSIONS: Dict[str, Dict[str, str]] = {
         "displayName": "Download Music",
         "description": "Trigger music downloads and searches",
         "category": "music",
+    },
+    "music.play": {
+        "displayName": "Play Music",
+        "description": "Listen to music in the built-in player",
+        "category": "music",
+    },
+    # Playback permissions
+    "playback.transcode": {
+        "displayName": "Convert While Playing",
+        "description": "Let the server convert a file during playback when the device cannot play it as stored",
+        "category": "playback",
+    },
+    "playback.party_host": {
+        "displayName": "Host Watch Parties",
+        "description": "Start watch parties, invite members and guests, and control the party's playback",
+        "category": "playback",
+    },
+    "playback.download_device": {
+        "displayName": "Download to Devices",
+        "description": "Save movies, episodes and music on a device to watch and listen offline",
+        "category": "playback",
+    },
+    "playback.clips": {
+        "displayName": "Make Clips",
+        "description": "Cut short clips from movies and episodes and share them with other accounts or by link",
+        "category": "playback",
+    },
+    "subtitles.download": {
+        "displayName": "Download Subtitles",
+        "description": "Search for subtitles while playing and save them next to the file",
+        "category": "playback",
     },
     # Request management
     "requests.view": {
@@ -181,19 +227,23 @@ PERMISSION_HIERARCHY: Dict[str, List[str]] = {
     # system.admin grants every other permission.
     "system.admin": [name for name in PERMISSIONS if name != "system.admin"],
     "system.users": ["users.password.reset"],
-    "movies.manage": ["movies.view", "movies.download"],
+    "movies.manage": ["movies.view", "movies.download", "movies.play"],
+    "movies.play": ["movies.view"],
     "movies.approve": ["movies.view", "requests.view"],
     "movies.request": ["movies.view"],
     "movies.download": ["movies.view"],
-    "shows.manage": ["shows.view", "shows.download"],
+    "shows.manage": ["shows.view", "shows.download", "shows.play"],
+    "shows.play": ["shows.view"],
     "shows.approve": ["shows.view", "requests.view"],
     "shows.request": ["shows.view"],
     "shows.download": ["shows.view"],
-    "anime.manage": ["anime.view", "anime.download"],
+    "anime.manage": ["anime.view", "anime.download", "anime.play"],
+    "anime.play": ["anime.view"],
     "anime.approve": ["anime.view", "requests.view"],
     "anime.request": ["anime.view"],
     "anime.download": ["anime.view"],
-    "music.manage": ["music.view", "music.download"],
+    "music.manage": ["music.view", "music.download", "music.play"],
+    "music.play": ["music.view"],
     "music.approve": ["music.view", "requests.view"],
     "music.request": ["music.view"],
     "music.download": ["music.view"],
@@ -203,7 +253,8 @@ PERMISSION_HIERARCHY: Dict[str, List[str]] = {
 # viewing the library they act on. Managing a library does not imply approving, because
 # approving reviews other users' requests and stays a separate grant. Neither managing nor
 # approving implies requesting. A manager adds media directly, and approving is a review role
-# kept apart from submitting requests.
+# kept apart from submitting requests. Playing implies viewing the library the item belongs
+# to, and managing a library implies playing it.
 
 
 # Permission prefix for each media type name a route, request or page can use. Every name and
@@ -278,6 +329,11 @@ DEFAULT_GROUPS: List[Dict[str, Any]] = [
             "music.approve",
             "system.downloads",
             "users.password.self",
+            "playback.transcode",
+            "playback.party_host",
+            "playback.download_device",
+            "playback.clips",
+            "subtitles.download",
         ],
     },
     {
@@ -292,12 +348,21 @@ DEFAULT_GROUPS: List[Dict[str, Any]] = [
             "shows.view",
             "anime.view",
             "music.view",
+            "movies.play",
+            "shows.play",
+            "anime.play",
+            "music.play",
             "movies.approve",
             "shows.approve",
             "anime.approve",
             "music.approve",
             "requests.view",
             "users.password.self",
+            "playback.transcode",
+            "playback.party_host",
+            "playback.download_device",
+            "playback.clips",
+            "subtitles.download",
         ],
     },
     {
@@ -312,11 +377,20 @@ DEFAULT_GROUPS: List[Dict[str, Any]] = [
             "shows.view",
             "anime.view",
             "music.view",
+            "movies.play",
+            "shows.play",
+            "anime.play",
+            "music.play",
             "movies.request",
             "shows.request",
             "anime.request",
             "music.request",
             "users.password.self",
+            "playback.transcode",
+            "playback.party_host",
+            "playback.download_device",
+            "playback.clips",
+            "subtitles.download",
         ],
     },
     {
@@ -331,7 +405,16 @@ DEFAULT_GROUPS: List[Dict[str, Any]] = [
             "shows.view",
             "anime.view",
             "music.view",
+            "movies.play",
+            "shows.play",
+            "anime.play",
+            "music.play",
             "users.password.self",
+            "playback.transcode",
+            "playback.party_host",
+            "playback.download_device",
+            "playback.clips",
+            "subtitles.download",
         ],
     },
 ]

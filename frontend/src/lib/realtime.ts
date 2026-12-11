@@ -8,6 +8,7 @@ export interface RealtimeMessage {
 }
 
 type MessageHandler = (message: RealtimeMessage) => void;
+type OpenHandler = () => void;
 
 const PING_INTERVAL_MS = 25000;
 const MAX_BACKOFF_MS = 30000;
@@ -17,6 +18,7 @@ export class RealtimeClient {
 	private getToken: () => string | null;
 	private ws: WebSocket | null = null;
 	private handlers = new Set<MessageHandler>();
+	private openHandlers = new Set<OpenHandler>();
 	private reconnectAttempts = 0;
 	private pingTimer: ReturnType<typeof setInterval> | null = null;
 	private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -39,6 +41,29 @@ export class RealtimeClient {
 		};
 	}
 
+	// Runs handler every time the socket opens, including after a reconnect.
+	onOpen(handler: OpenHandler): () => void {
+		this.openHandlers.add(handler);
+		return () => {
+			this.openHandlers.delete(handler);
+		};
+	}
+
+	isOpen(): boolean {
+		return this.ws !== null && this.ws.readyState === WebSocket.OPEN;
+	}
+
+	// Sends a JSON message to the server. Returns false while the socket is not open.
+	send(message: object): boolean {
+		if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+		try {
+			this.ws.send(JSON.stringify(message));
+			return true;
+		} catch {
+			return false;
+		}
+	}
+
 	close(): void {
 		this.closed = true;
 		this.clearTimers();
@@ -55,6 +80,7 @@ export class RealtimeClient {
 			this.ws = null;
 		}
 		this.handlers.clear();
+		this.openHandlers.clear();
 	}
 
 	private open(): void {
@@ -80,6 +106,13 @@ export class RealtimeClient {
 		socket.onopen = () => {
 			this.reconnectAttempts = 0;
 			this.startPing();
+			this.openHandlers.forEach((handler) => {
+				try {
+					handler();
+				} catch {
+					// One failing handler must not block the others.
+				}
+			});
 		};
 
 		socket.onmessage = (event) => {

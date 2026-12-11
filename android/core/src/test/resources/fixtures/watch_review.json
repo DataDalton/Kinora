@@ -1,0 +1,41 @@
+{
+	"year": 2026,
+	"hoursWatched": 0.0,
+	"hoursListened": 0.0,
+	"moviesFinished": 0,
+	"episodesFinished": 1,
+	"songsPlayed": 0,
+	"topShows": [
+		{
+			"mediaType": "show",
+			"id": 9100077,
+			"title": "Wtst Show One",
+			"posterPath": "/show.jpg",
+			"hours": 0.0,
+			"episodes": 1
+		}
+	],
+	"topMovies": [],
+	"topGenres": [
+		{
+			"name": "Wtst Drama",
+			"hours": 0.0,
+			"share": 0.0
+		}
+	],
+	"topSongs": [],
+	"topArtists": [],
+	"months": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+	"busiestMonth": null,
+	"hoursByHour": [
+		0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+		0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+	],
+	"hoursByWeekday": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+	"empty": false,
+	"profileId": 9100010,
+	"profileName": "watch-viewer",
+	"shared": false,
+	"final": false,
+	"years": [2026]
+}

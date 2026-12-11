@@ -8,6 +8,7 @@ import {
 	BadgeCheck,
 	Captions,
 	CircleSlash,
+	Clock,
 	Database,
 	Globe,
 	Lightbulb,
@@ -18,6 +19,7 @@ import {
 	Share2,
 	ShieldAlert,
 	ShieldCheck,
+	SkipForward,
 	Timer,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
@@ -241,6 +243,37 @@ const FEATURE_GROUPS: FeatureGroup[] = [
 					label: "Use subtitle facts",
 					description:
 						"Shows the subtitles members matched to a release in manual search.",
+				},
+			},
+			{
+				kind: "media.markers",
+				icon: SkipForward,
+				summary:
+					"Shares where intros, recaps and credits are in each video of a release.",
+				share: {
+					label: "Share skip markers",
+					description:
+						"Sent after media analysis, by hash and file size, with the start and end of each part. Only markers good enough for a skip button go out.",
+				},
+				use: {
+					label: "Use skip markers",
+					description:
+						"Fills skip buttons for the same release before local analysis finds them, a little less trusted. Local analysis replaces them once it finds a part.",
+				},
+			},
+			{
+				kind: "subtitle.offset",
+				icon: Clock,
+				summary: "Shares the subtitle delay a release needed.",
+				share: {
+					label: "Share subtitle delays",
+					description:
+						"Sent when a profile sets a delay, by hash, file size and track. Subtitle files are named by a digest, never by name, and nothing says who watched.",
+				},
+				use: {
+					label: "Use subtitle delays",
+					description:
+						"The player suggests the delay members set for the same track. It changes only when the viewer accepts.",
 				},
 			},
 			{

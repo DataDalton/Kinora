@@ -226,6 +226,27 @@ def test_partition_upkeep_keeps_weeks_ahead_for_both_record_tables(db):
         assert count > 1
 
 
+def test_partition_upkeep_runs_on_a_direct_connection_and_leaves_no_lock_held(db, monkeypatch):
+    from app.db import connection
+
+    opened = []
+    realConnect = connection.connectDirect
+
+    async def recordingConnect(applicationName, statementTimeoutSeconds):
+        conn = await realConnect(applicationName, statementTimeoutSeconds)
+        opened.append(conn)
+        return conn
+
+    monkeypatch.setattr(mesh_partitions, "connectDirect", recordingConnect)
+    first = runTask(mesh_partitions.keep_mesh_partitions)
+    second = runTask(mesh_partitions.keep_mesh_partitions)
+    assert len(opened) == 2 and all(conn.is_closed() for conn in opened)
+    # A lock left held would make the next pass skip both tables.
+    assert not any(entry.get("skipped") for entry in first["tables"] + second["tables"])
+    held = db.execute("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'").fetchone()[0]
+    assert held == 0
+
+
 def test_mesh_peers_pass_does_nothing_while_the_mesh_is_off(fakeClient):
     assert runTask(mesh_peers.run_mesh_peers) == {"status": "off"}
     assert fakeClient.calls == []

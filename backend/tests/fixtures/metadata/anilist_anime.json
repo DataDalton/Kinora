@@ -1,0 +1,120 @@
+{
+	"id": 16498,
+	"idMal": 16498,
+	"title": {
+		"romaji": "Shingeki no Kyojin",
+		"english": "Attack on Titan",
+		"native": "進撃の巨人"
+	},
+	"coverImage": {
+		"large": "https://s4.anilist.co/cover/medium.jpg",
+		"extraLarge": "https://s4.anilist.co/cover/large.jpg"
+	},
+	"bannerImage": "https://s4.anilist.co/banner.jpg",
+	"startDate": { "year": 2013, "month": 4, "day": 7 },
+	"endDate": { "year": 2013, "month": 9, "day": 28 },
+	"description": "Several hundred years ago, humans were nearly exterminated by <i>Titans</i>.",
+	"episodes": 25,
+	"duration": 24,
+	"genres": ["Action", "Drama", "Fantasy"],
+	"averageScore": 85,
+	"popularity": 900000,
+	"seasonYear": 2013,
+	"season": "SPRING",
+	"format": "TV",
+	"source": "MANGA",
+	"status": "FINISHED",
+	"studios": {
+		"nodes": [{ "name": "Wit Studio" }, { "name": "Production I.G" }]
+	},
+	"isAdult": false,
+	"tags": [
+		{
+			"name": "Military",
+			"rank": 90,
+			"isMediaSpoiler": false,
+			"isGeneralSpoiler": false,
+			"isAdult": false
+		},
+		{
+			"name": "Survival",
+			"rank": 88,
+			"isMediaSpoiler": false,
+			"isGeneralSpoiler": false,
+			"isAdult": false
+		},
+		{
+			"name": "Twist Ending",
+			"rank": 80,
+			"isMediaSpoiler": true,
+			"isGeneralSpoiler": false,
+			"isAdult": false
+		},
+		{
+			"name": "Gore",
+			"rank": 95,
+			"isMediaSpoiler": false,
+			"isGeneralSpoiler": false,
+			"isAdult": false
+		},
+		{
+			"name": "Tragedy",
+			"rank": 60,
+			"isMediaSpoiler": false,
+			"isGeneralSpoiler": false,
+			"isAdult": false
+		},
+		{
+			"name": "Cannibalism",
+			"rank": 59,
+			"isMediaSpoiler": false,
+			"isGeneralSpoiler": false,
+			"isAdult": false
+		}
+	],
+	"trailer": { "id": "LHtdKWJdif4", "site": "youtube" },
+	"directorStaff": {
+		"edges": [
+			{
+				"role": "Original Creator",
+				"node": { "id": 96879, "name": { "full": "Hajime Isayama" } }
+			},
+			{
+				"role": "Director",
+				"node": { "id": 100994, "name": { "full": "Tetsurou Araki" } }
+			},
+			{
+				"role": "Storyboard (eps 1, 25)",
+				"node": { "id": 100994, "name": { "full": "Tetsurou Araki" } }
+			}
+		]
+	},
+	"castCharacters": {
+		"edges": [
+			{
+				"role": "MAIN",
+				"node": {
+					"id": 40882,
+					"name": { "full": "Eren Yeager" },
+					"image": { "large": "https://s4.anilist.co/eren.jpg" }
+				},
+				"voiceActors": [
+					{
+						"id": 95672,
+						"name": { "full": "Yuki Kaji" },
+						"image": { "large": "https://s4.anilist.co/kaji.jpg" }
+					}
+				]
+			},
+			{
+				"role": "SUPPORTING",
+				"node": {
+					"id": 46494,
+					"name": { "full": "Titan" },
+					"image": { "large": "https://s4.anilist.co/titan.jpg" }
+				},
+				"voiceActors": []
+			}
+		]
+	}
+}

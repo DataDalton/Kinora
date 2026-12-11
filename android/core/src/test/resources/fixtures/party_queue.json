@@ -1,0 +1,53 @@
+{
+	"partyId": 1,
+	"approvalRequired": false,
+	"nowPlaying": null,
+	"queue": [
+		{
+			"id": 1,
+			"status": "queued",
+			"position": 0,
+			"memberId": 1,
+			"addedBy": "watch-viewer",
+			"addedAt": "2026-12-06T07:04:42.155619+00:00",
+			"mediaType": "episode",
+			"mediaId": 9100902,
+			"track": null,
+			"item": {
+				"mediaType": "episode",
+				"mediaId": 9100902,
+				"title": "Wtst Episode 2",
+				"subtitle": "Wtst Show One S1E2",
+				"imageUrl": "https://image.tmdb.org/t/p/w1280/still2.jpg"
+			}
+		},
+		{
+			"id": 2,
+			"status": "queued",
+			"position": 1,
+			"memberId": 1,
+			"addedBy": "watch-viewer",
+			"addedAt": "2026-12-06T07:04:42.155619+00:00",
+			"mediaType": "episode",
+			"mediaId": 9100903,
+			"track": null,
+			"item": {
+				"mediaType": "episode",
+				"mediaId": 9100903,
+				"title": "Wtst Episode 3",
+				"subtitle": "Wtst Show One S1E3",
+				"imageUrl": "https://image.tmdb.org/t/p/w1280/still3.jpg"
+			}
+		}
+	],
+	"pending": [],
+	"pendingCount": 0,
+	"isHost": true,
+	"upNext": {
+		"mediaType": "episode",
+		"mediaId": 9100902,
+		"title": "Wtst Episode 2",
+		"subtitle": "Wtst Show One S1E2",
+		"imageUrl": "https://image.tmdb.org/t/p/w1280/still2.jpg"
+	}
+}

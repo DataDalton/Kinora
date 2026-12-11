@@ -4,6 +4,7 @@ import type { LucideIcon } from "lucide-react";
 import SelectDropdown from "@/components/SelectDropdown";
 import { formatKilobytes } from "@/lib/format";
 import { apiErrorMessage } from "@/lib/apiError";
+import type { MeshOverview } from "@/types/mesh";
 
 export const MESH_QUERY_KEY = ["mesh"];
 
@@ -508,4 +509,43 @@ export function StopSlider({
 			</span>
 		</div>
 	);
+}
+
+export interface MeshPortProblem {
+	title: string;
+	text: string;
+}
+
+// What stops this instance from taking part in a mesh until the mesh port works, or null when
+// nothing does. A VPN that forwards ports automatically supplies one, so only a manual setup
+// needs a port entered. A set port must be reachable from outside, since other nodes connect
+// to it.
+export function meshPortProblem(
+	overview: MeshOverview,
+): MeshPortProblem | null {
+	const { port } = overview;
+	if (!port.configured) {
+		if (port.mode === "automatic") return null;
+		return {
+			title: "Set the mesh port first",
+			text: "The mesh needs a forwarded port before this instance can join. Enter it here, then try again.",
+		};
+	}
+	switch (port.state) {
+		case "not_forwarded":
+		case "blocked":
+			return {
+				title: "The mesh port isn't reachable",
+				text:
+					port.error ??
+					"Other nodes can't connect to this instance until the port is reachable.",
+			};
+		case "checking":
+			return {
+				title: "The mesh port is still being checked",
+				text: "Kinora tests the port from outside within a minute of saving it. Try again once it shows Reachable.",
+			};
+		default:
+			return null;
+	}
 }

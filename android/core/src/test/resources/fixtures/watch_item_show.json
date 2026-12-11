@@ -1,0 +1,208 @@
+{
+	"mediaType": "show",
+	"id": 9100077,
+	"title": "Wtst Show One",
+	"overview": "A drama.",
+	"year": 2020,
+	"backdropPath": "/showb.jpg",
+	"posterPath": "/show.jpg",
+	"logoPath": null,
+	"runtime": 45,
+	"genres": ["Wtst Drama"],
+	"keywords": [],
+	"certification": "TV-PG",
+	"rating": 7.5,
+	"trailerKey": null,
+	"topCast": [],
+	"directors": [],
+	"writers": [],
+	"studios": [],
+	"seasons": [
+		{
+			"seasonNumber": 1,
+			"title": "Season 1",
+			"episodes": [
+				{
+					"id": 9100901,
+					"mediaType": "episode",
+					"seasonNumber": 1,
+					"episodeNumber": 1,
+					"title": "Wtst Episode 1",
+					"overview": null,
+					"stillPath": "/still1.jpg",
+					"frameUrl": null,
+					"runtime": 45,
+					"airDate": "2020-01-01",
+					"progress": {
+						"position": 2700.0,
+						"duration": 2700.0,
+						"watched": true
+					},
+					"playable": true,
+					"versions": [],
+					"extras": []
+				},
+				{
+					"id": 9100902,
+					"mediaType": "episode",
+					"seasonNumber": 1,
+					"episodeNumber": 2,
+					"title": "Wtst Episode 2",
+					"overview": "The second one.",
+					"stillPath": "/still2.jpg",
+					"frameUrl": null,
+					"runtime": 45,
+					"airDate": "2020-01-08",
+					"progress": null,
+					"playable": true,
+					"versions": [
+						{
+							"fileId": 9100800,
+							"label": "SD · AAC Stereo · 6 MB",
+							"resolution": "SD",
+							"hdr": null,
+							"audio": "AAC Stereo",
+							"edition": null,
+							"sizeBytes": 6761620,
+							"recorded": true
+						},
+						{
+							"fileId": 9100806,
+							"label": "SD · AAC Stereo · 1 MB",
+							"resolution": "SD",
+							"hdr": null,
+							"audio": "AAC Stereo",
+							"edition": null,
+							"sizeBytes": 4096,
+							"recorded": false
+						}
+					],
+					"extras": [
+						{
+							"id": 3,
+							"kind": "featurette",
+							"title": "Inside Wtst Episode 2",
+							"seasonNumber": null,
+							"group": "Wtst Recon",
+							"episodeId": 9100902,
+							"durationSeconds": null,
+							"thumbnailUrl": null
+						}
+					]
+				},
+				{
+					"id": 9100903,
+					"mediaType": "episode",
+					"seasonNumber": 1,
+					"episodeNumber": 3,
+					"title": "Wtst Episode 3",
+					"overview": null,
+					"stillPath": "/still3.jpg",
+					"frameUrl": null,
+					"runtime": 45,
+					"airDate": "2020-01-15",
+					"progress": null,
+					"playable": true,
+					"versions": [],
+					"extras": []
+				},
+				{
+					"id": 9100904,
+					"mediaType": "episode",
+					"seasonNumber": 1,
+					"episodeNumber": 4,
+					"title": "Wtst Episode 4",
+					"overview": null,
+					"stillPath": "/still4.jpg",
+					"frameUrl": null,
+					"runtime": 45,
+					"airDate": "2026-12-08",
+					"progress": null,
+					"playable": false,
+					"versions": [],
+					"extras": []
+				}
+			],
+			"extras": [
+				{
+					"id": 4,
+					"kind": "deletedScene",
+					"title": "Wtst Show One S01E02",
+					"seasonNumber": 1,
+					"group": null,
+					"episodeId": null,
+					"durationSeconds": null,
+					"thumbnailUrl": null
+				}
+			]
+		},
+		{
+			"seasonNumber": 0,
+			"title": "Specials",
+			"episodes": [
+				{
+					"id": 9100950,
+					"mediaType": "episode",
+					"seasonNumber": 0,
+					"episodeNumber": 1,
+					"title": "Episode 1",
+					"overview": null,
+					"stillPath": null,
+					"frameUrl": null,
+					"runtime": null,
+					"airDate": null,
+					"progress": null,
+					"playable": false,
+					"versions": [],
+					"extras": []
+				}
+			],
+			"extras": []
+		}
+	],
+	"tracks": [],
+	"artist": null,
+	"progress": null,
+	"next": {
+		"mediaType": "episode",
+		"id": 9100902,
+		"title": "S1E2 Wtst Episode 2",
+		"resumePosition": 0.0
+	},
+	"collections": [],
+	"playable": true,
+	"inLibrary": true,
+	"tagline": null,
+	"badges": ["SD", "Stereo"],
+	"duration": 60.021,
+	"actions": {
+		"canDelete": false,
+		"canDownload": true,
+		"canAnalyze": false,
+		"canEditCollections": false
+	},
+	"versions": [],
+	"extras": [
+		{
+			"id": 3,
+			"kind": "featurette",
+			"title": "Inside Wtst Episode 2",
+			"seasonNumber": null,
+			"group": "Wtst Recon",
+			"episodeId": 9100902,
+			"durationSeconds": null,
+			"thumbnailUrl": null
+		},
+		{
+			"id": 4,
+			"kind": "deletedScene",
+			"title": "Wtst Show One S01E02",
+			"seasonNumber": 1,
+			"group": null,
+			"episodeId": null,
+			"durationSeconds": null,
+			"thumbnailUrl": null
+		}
+	],
+	"trailerExtraId": null
+}

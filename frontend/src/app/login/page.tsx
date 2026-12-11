@@ -1,9 +1,9 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
-import { LogIn, Loader2, Film, Globe } from "lucide-react";
+import { LogIn, Loader2, Film, Globe, Smartphone } from "lucide-react";
 import { api, storeTokens } from "@/lib/api";
 import { apiErrorMessage } from "@/lib/apiError";
 import {
@@ -13,6 +13,7 @@ import {
 } from "@/lib/webauthn";
 import { cn } from "@/lib/utils";
 import HolographicGrid from "@/components/HolographicGrid";
+import PhoneSignIn from "./PhoneSignIn";
 import {
 	isCompleteTwoFactorCode,
 	normalizeTwoFactorInput,
@@ -26,6 +27,14 @@ interface OIDCProvider {
 	button_text?: string;
 }
 
+// A path on this site to open after sign-in. Anything else, including addresses on other
+// sites written as //host or with a scheme, falls back to the home page.
+export function safeNextPath(value: string | null): string {
+	if (!value || !value.startsWith("/") || value.startsWith("//")) return "/";
+	if (value.includes("\\") || value.startsWith("/login")) return "/";
+	return value;
+}
+
 export default function LoginPage() {
 	const router = useRouter();
 	const searchParams = useSearchParams();
@@ -34,6 +43,9 @@ export default function LoginPage() {
 	// would not match the prerendered HTML.
 	const registrationDisabled =
 		searchParams.get("error") === "registration_disabled";
+	// Where the visitor was going before the sign-in redirect, such as a /link page
+	// opened from a TV's QR code.
+	const afterSignIn = safeNextPath(searchParams.get("next"));
 
 	const [username, setUsername] = useState("");
 	const [password, setPassword] = useState("");
@@ -49,6 +61,11 @@ export default function LoginPage() {
 	const [registrationEnabled, setRegistrationEnabled] = useState(true);
 	const [oidcProviders, setOidcProviders] = useState<OIDCProvider[]>([]);
 	const [checkingForwardAuth, setCheckingForwardAuth] = useState(true);
+	// Shows the QR code a signed-in phone approves in place of the password form.
+	// ?method=phone opens it directly, so a TV can be pointed straight at it.
+	const [phoneSignIn, setPhoneSignIn] = useState(
+		searchParams.get("method") === "phone",
+	);
 
 	const [requires2FA, setRequires2FA] = useState(false);
 	const [totpEnabled, setTotpEnabled] = useState(false);
@@ -72,7 +89,7 @@ export default function LoginPage() {
 				storeTokens(access_token, refresh_token);
 
 				window.dispatchEvent(new Event("auth:login"));
-				router.push("/");
+				router.push(afterSignIn);
 				return true;
 			} catch (error) {
 				return false;
@@ -109,7 +126,7 @@ export default function LoginPage() {
 		};
 
 		initialize();
-	}, [router]);
+	}, [router, afterSignIn]);
 
 	const handleSubmit = async (e: React.FormEvent) => {
 		e.preventDefault();
@@ -146,7 +163,7 @@ export default function LoginPage() {
 			if (data.access_token && data.refresh_token) {
 				storeTokens(data.access_token, data.refresh_token);
 				window.dispatchEvent(new Event("auth:login"));
-				router.push("/");
+				router.push(afterSignIn);
 			}
 		} catch (err: any) {
 			setError(apiErrorMessage(err, "Login failed. Please try again."));
@@ -172,7 +189,7 @@ export default function LoginPage() {
 			storeTokens(access_token, refresh_token);
 
 			window.dispatchEvent(new Event("auth:login"));
-			router.push("/");
+			router.push(afterSignIn);
 		} catch (err: any) {
 			setError(apiErrorMessage(err, "2FA verification failed."));
 			setErrorTrigger((prev) => prev + 1);
@@ -213,7 +230,7 @@ export default function LoginPage() {
 			storeTokens(access_token, refresh_token);
 
 			window.dispatchEvent(new Event("auth:login"));
-			router.push("/");
+			router.push(afterSignIn);
 		} catch (err: any) {
 			setError(
 				apiErrorMessage(
@@ -226,6 +243,15 @@ export default function LoginPage() {
 			setLoading(false);
 		}
 	};
+
+	const handlePhoneSignedIn = useCallback(
+		(accessToken: string, refreshToken: string) => {
+			storeTokens(accessToken, refreshToken);
+			window.dispatchEvent(new Event("auth:login"));
+			router.push(afterSignIn);
+		},
+		[router, afterSignIn],
+	);
 
 	const handleOIDCLogin = async (providerId: number) => {
 		try {
@@ -276,10 +302,17 @@ export default function LoginPage() {
 					<h2 className="text-2xl font-bold text-foreground mb-6 text-center">
 						{requires2FA
 							? "Two-Factor Authentication"
-							: "Welcome Back"}
+							: phoneSignIn
+								? "Sign in with your phone"
+								: "Welcome Back"}
 					</h2>
 
-					{!requires2FA ? (
+					{phoneSignIn && !requires2FA ? (
+						<PhoneSignIn
+							onSignedIn={handlePhoneSignedIn}
+							onCancel={() => setPhoneSignIn(false)}
+						/>
+					) : !requires2FA ? (
 						<form className="space-y-6" onSubmit={handleSubmit}>
 							{error && (
 								<div
@@ -371,6 +404,25 @@ export default function LoginPage() {
 										Sign in
 									</>
 								)}
+							</button>
+
+							<button
+								type="button"
+								onClick={() => {
+									setError("");
+									setPhoneSignIn(true);
+								}}
+								className={cn(
+									"w-full flex items-center justify-center gap-2 py-3 px-4 rounded-lg",
+									"bg-background border-2 border-input",
+									"text-foreground font-medium text-base",
+									"hover:bg-accent hover:border-primary",
+									"focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2",
+									"transition-all",
+								)}
+							>
+								<Smartphone className="w-5 h-5" />
+								Sign in with your phone
 							</button>
 
 							{oidcProviders.length > 0 && (

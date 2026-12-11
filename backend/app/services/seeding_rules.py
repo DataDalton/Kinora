@@ -21,7 +21,7 @@ download history row.
 import os
 import shutil
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Dict, Any, List, Optional, Tuple
 
 from app.services import media_status, media_types, notifications
@@ -53,6 +53,23 @@ logger = logging.getLogger(__name__)
 
 AUTOPAUSE_TAG = "kinora-autopause"
 VPNKILL_TAG = "kinora-vpnkill"
+
+# A torrent paused for having no leechers stops announcing, so its leecher count never updates.
+# It resumes for PEER_CHECK_MINUTES once every PEER_CHECK_INTERVAL_MINUTES to announce and
+# learn whether anyone wants it, and pauses again when no leecher shows up.
+PEER_CHECK_INTERVAL_MINUTES = 6 * 60
+PEER_CHECK_MINUTES = 15
+
+
+def isRare(torrent, automation: Dict[str, Any]) -> bool:
+    """Whether rare-torrent preservation covers a torrent, with fewer seeds than the threshold.
+    Zero seeds means the tracker has not answered, so it does not count as rare."""
+    return automation["rare_seed_preserve_enabled"] and 0 < torrent.num_complete < automation["rare_seed_threshold"]
+
+
+def rareHoldEnds(torrent, automation: Dict[str, Any]) -> bool:
+    """Whether a rare torrent's hold may end. An unknown seed count of zero keeps it."""
+    return not automation["rare_seed_preserve_enabled"] or torrent.num_complete >= automation["rare_seed_threshold"]
 
 
 def hour_in_window(hour: int, start: int, end: int) -> bool:
@@ -237,6 +254,7 @@ class SeedingRulesEngine:
                 get_gluetun_client,
                 get_kinora_public_ip,
                 qbittorrentPort,
+                testReachability,
             )
 
             gluetun = await get_gluetun_client()
@@ -259,6 +277,16 @@ class SeedingRulesEngine:
                 await self._enforce_kill_switch(client, leak)
         except Exception as e:
             logger.warning(f"VPN safety check failed: {e}")
+            return
+
+        # Whether the provider really forwards the open ports, for the settings pages. Runs after
+        # the safety checks and on its own, so a failed test never holds them back.
+        try:
+            await testReachability(
+                gluetun, openPorts if openPorts is not None else await gluetun.get_forwarded_ports()
+            )
+        except Exception as e:
+            logger.warning(f"Testing whether the forwarded ports are reachable failed: {e}")
 
     async def _sync_forwarded_port(self, client, gluetun, staticPort: Optional[int]) -> None:
         """Match qBittorrent's listen port to the VPN forwarded port, notify on drift."""
@@ -498,14 +526,16 @@ class SeedingRulesEngine:
             hr_met = torrent.ratio >= hr["min_ratio"] and torrent.seeding_time >= hr["min_seed_seconds"]
 
         is_complete = torrent.progress >= 1.0 or torrent.state == TorrentState.SEEDING
+        hr_unmet = bool(hr) and not hr_met
+        rare = is_complete and isRare(torrent, automation)
 
-        # Share limit hold. While the indexer's minimum is unmet, qBittorrent's own limits
-        # stay unlimited so it cannot pause or remove the torrent early. Once the minimum
-        # is met, or the indexer no longer has one, the normal limits apply again.
+        # Share limit hold. While the indexer's minimum is unmet, or a finished torrent is rare,
+        # qBittorrent's own limits stay unlimited so it cannot pause or remove the torrent. Once
+        # neither applies, the normal limits apply again.
         held = SEED_HOLD_TAG in tags
-        if hr and not hr_met and not held:
+        if (hr_unmet or rare) and not held:
             await hold_share_limits(client, torrent.hash)
-        elif held and (not hr or hr_met):
+        elif held and not hr_unmet and not rare and rareHoldEnds(torrent, automation):
             await self._release_seed_hold(conn, client, torrent, ctx)
 
         # ---- Downloading torrents: auto-recovery + disk-aware pause ----
@@ -528,12 +558,7 @@ class SeedingRulesEngine:
             return
 
         # ---- Complete torrents: preservation, cleanup, pause/resume ----
-        protected = not hr_met
-        if automation["rare_seed_preserve_enabled"]:
-            if 0 < torrent.num_complete < automation["rare_seed_threshold"]:
-                protected = True
-
-        if protected:
+        if not hr_met or rare:
             # Never stop a protected torrent. Resume it if a rule paused it.
             if torrent.state == TorrentState.PAUSED and rule_paused:
                 await client.resume_torrent(torrent.hash)
@@ -574,7 +599,14 @@ class SeedingRulesEngine:
                     await self._set_timer(conn, torrent.hash, "no_peers_since", now_dt)
                     since = now_dt
                 elapsed_min = (now_dt - since).total_seconds() / 60.0
-                if elapsed_min >= automation["active_peer_pause_minutes"]:
+                pauseAfter = automation["active_peer_pause_minutes"]
+                if rule_paused and elapsed_min >= pauseAfter + PEER_CHECK_INTERVAL_MINUTES:
+                    # Moves the timer back so the torrent runs for the check window before the
+                    # no-leecher limit is reached again.
+                    since = now_dt - timedelta(minutes=pauseAfter - PEER_CHECK_MINUTES)
+                    await self._set_timer(conn, torrent.hash, "no_peers_since", since)
+                    elapsed_min = pauseAfter - PEER_CHECK_MINUTES
+                if elapsed_min >= pauseAfter:
                     wants_pause = True
             elif state.get("no_peers_since") is not None:
                 await self._set_timer(conn, torrent.hash, "no_peers_since", None)
@@ -684,7 +716,7 @@ class SeedingRulesEngine:
                 await conn.execute(
                     """
                     INSERT INTO blocklist (media_type, media_id, release_title, reason)
-                    SELECT $1, $2, $3, $4
+                    SELECT $1::varchar, $2::integer, $3::varchar, $4::varchar
                     WHERE NOT EXISTS (
                         SELECT 1 FROM blocklist
                         WHERE media_type = $1 AND media_id = $2 AND release_title = $3
@@ -696,7 +728,7 @@ class SeedingRulesEngine:
                     "Auto-recovery: download stalled",
                 )
             except Exception as e:
-                logger.debug(f"Blocklist insert failed: {e}")
+                logger.warning(f"Could not blocklist the stalled release {title}. {e}")
 
         await client.delete_torrent(torrent.hash, delete_files=True)
         await conn.execute(

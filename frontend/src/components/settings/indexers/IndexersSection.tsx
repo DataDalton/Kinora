@@ -150,6 +150,7 @@ export default function IndexersSection({
 		<div>
 			{showHeader && (
 				<PageHeader
+					width="wide"
 					title="Indexers"
 					description="Private trackers and other sites Kinora searches directly, alongside the built-in indexers. New indexers are in the Open trust tier, so only profiles on the Open safety template download from them until the tier is changed."
 					gradientFrom="teal-600/10"
@@ -157,8 +158,8 @@ export default function IndexersSection({
 					gradientTo="blue-600/10"
 				/>
 			)}
-			<div className="p-8">
-				<div className="max-w-6xl mx-auto space-y-6">
+			<div className="px-6 py-8">
+				<div className="space-y-6">
 					<ProactiveIndexingCard />
 
 					{/* Controls */}

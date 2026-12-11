@@ -1,0 +1,16 @@
+{
+	"genres": [
+		{
+			"name": "Wtst Action",
+			"count": 2
+		}
+	],
+	"decades": [1990],
+	"ageRatings": [
+		{
+			"age": 10,
+			"label": "PG",
+			"count": 2
+		}
+	]
+}

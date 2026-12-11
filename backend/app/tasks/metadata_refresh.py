@@ -4,6 +4,7 @@ from app.tasks.celery_app import celery_app, runAsync
 from app.tasks.jobs import recordTaskRun
 from app.db import get_pool
 from app.services.metadata.tmdb import tmdb_service
+from app.services.metadata.extras import parseMovieExtras, parseTvExtras, storeExtras
 from app.core.clock import utcNowIso
 
 # Movies released within this many days, and not yet in the library, have their digital
@@ -155,6 +156,7 @@ async def asyncRefreshAllMetadata():
                             parsedData.get("physical_release_date"),
                             parsedData.get("theatrical_release_date"),
                         )
+                        await storeExtras(conn, "movies", movie["id"], parseMovieExtras(tmdbData))
                         updatedCount += 1
 
                     await asyncio.sleep(0.5)  # Rate limiting
@@ -218,6 +220,7 @@ async def asyncRefreshAllMetadata():
                             parsedData.get("number_of_seasons"),
                             parsedData.get("number_of_episodes"),
                         )
+                        await storeExtras(conn, "shows", show["id"], parseTvExtras(tmdbData))
                         updatedCount += 1
 
                     await asyncio.sleep(0.5)

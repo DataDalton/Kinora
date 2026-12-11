@@ -25,23 +25,7 @@ from app.services.file_types import (
     VIDEO_EXTENSIONS,
     isSampleName,
 )
-
-# Folder names media servers treat as extras. A video inside one keeps the folder name.
-EXTRAS_FOLDER_NAMES = {
-    "extras": "Extras",
-    "extra": "Extras",
-    "featurettes": "Featurettes",
-    "featurette": "Featurettes",
-    "behind the scenes": "Behind The Scenes",
-    "deleted scenes": "Deleted Scenes",
-    "interviews": "Interviews",
-    "scenes": "Scenes",
-    "shorts": "Shorts",
-    "trailers": "Trailers",
-    "other": "Other",
-    "bonus": "Extras",
-    "special features": "Extras",
-}
+from app.services.extras_detection import EXTRAS_FOLDER_NAMES, KIND_FOLDERS, folderNameFor, suffixKind
 
 # Image names Kinora writes itself. A torrent image with one of these names is renamed so
 # it never takes the place of, or gets written through by, Kinora's own artwork.
@@ -210,11 +194,36 @@ def sortContents(files: List[TorrentFile], neverImport: set) -> SortedContents:
 
 
 def extrasFolderFor(torrentFile: TorrentFile) -> Optional[str]:
-    """The extras folder name a video sits in inside the torrent, or None."""
+    """
+    The extras folder a video goes to in the library, or None when it is no extra. A video inside
+    an extras folder of the torrent keeps that folder's name, and one with a Plex extras suffix
+    goes to the folder of its kind.
+    """
     for name in reversed(torrentFile.parentNames):
-        if name in EXTRAS_FOLDER_NAMES:
-            return EXTRAS_FOLDER_NAMES[name]
-    return None
+        folder = folderNameFor(name)
+        if folder is not None:
+            return folder
+    kind = suffixKind(PurePosixPath(torrentFile.relativePath).name)
+    return KIND_FOLDERS[kind] if kind is not None else None
+
+
+def extrasPathFor(torrentFile: TorrentFile) -> Optional[str]:
+    """
+    The path of an extra inside the item folder, its extras folder from extrasFolderFor and the
+    folders below that one in the torrent, such as "Featurettes/Animated Shorts/Entanglement.mkv",
+    or None when it is no extra.
+    """
+    folder = extrasFolderFor(torrentFile)
+    if folder is None:
+        return None
+    parts = PurePosixPath(torrentFile.relativePath).parts
+    folders, name = parts[:-1], parts[-1]
+    below: tuple = ()
+    for index in range(len(folders) - 1, -1, -1):
+        if folderNameFor(folders[index]) is not None:
+            below = folders[index + 1 :]
+            break
+    return "/".join((folder, *below, name))
 
 
 def subtitleTag(subtitle: TorrentFile, videoStem: str) -> str:

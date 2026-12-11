@@ -223,7 +223,7 @@ async def ensure_qbittorrent_hardened() -> bool:
                 await conn.execute("SELECT pg_advisory_xact_lock(4915624)")
                 row = await conn.fetchrow(
                     "SELECT id, encrypted_password FROM download_clients "
-                    "WHERE client_type = 'qbittorrent' AND host = $1 AND port = $2 LIMIT 1",
+                    "WHERE client_type = 'qbittorrent' AND host = $1 AND port = $2 ORDER BY is_default DESC, id LIMIT 1",
                     settings.QBITTORRENT_HOST,
                     settings.QBITTORRENT_PORT,
                 )
@@ -242,10 +242,14 @@ async def ensure_qbittorrent_hardened() -> bool:
 
                 await client.set_preferences(changes)
                 if rotate:
+                    # Every client entry for the bundled qBittorrent takes the new password, so
+                    # none of them is left signing in with the one it replaced.
                     await conn.execute(
-                        "UPDATE download_clients SET encrypted_password = $1, updated_at = NOW() WHERE id = $2",
+                        "UPDATE download_clients SET encrypted_password = $1, updated_at = NOW() "
+                        "WHERE client_type = 'qbittorrent' AND host = $2 AND port = $3",
                         encrypt_value(secret),
-                        row["id"],
+                        settings.QBITTORRENT_HOST,
+                        settings.QBITTORRENT_PORT,
                     )
                     client.password = secret
         applied = sorted(k for k in changes if k != "web_ui_password")
@@ -420,30 +424,60 @@ async def setup_qbittorrent(
     # Encrypt password
     encrypted_password = encrypt_value(config.password)
 
-    # Save to database (mark any existing default as non-default)
-    await conn.execute("UPDATE download_clients SET is_default = FALSE WHERE is_default = TRUE")
-
-    await conn.execute(
-        """
-        INSERT INTO download_clients (
-            name, client_type, host, port, username, encrypted_password,
-            use_ssl, is_enabled, is_default, test_status, last_tested
-        )
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NOW())
-        """,
-        config.name,
-        "qbittorrent",
-        config.host,
-        config.port,
-        config.username,
-        encrypted_password,
-        config.use_ssl,
-        True,
-        True,
-        "success",
-    )
-
+    await saveQbittorrentClient(conn, config, encrypted_password)
     return {"status": "success", "message": "qBittorrent configured successfully"}
+
+
+async def saveQbittorrentClient(
+    conn: asyncpg.Connection, config: QBittorrentSetupRequest, encryptedPassword: str
+) -> int:
+    """
+    Store the qBittorrent login from setup as the default download client. A client already
+    registered for the same host and port, such as the bundled one, takes the new login and
+    keeps its name, so one qBittorrent never shows as two clients with different passwords.
+    Returns the client's id.
+    """
+    async with conn.transaction():
+        existingId = await conn.fetchval(
+            "SELECT id FROM download_clients WHERE client_type = 'qbittorrent' AND host = $1 AND port = $2 "
+            "ORDER BY is_default DESC, id LIMIT 1",
+            config.host,
+            config.port,
+        )
+        await conn.execute(
+            "UPDATE download_clients SET is_default = FALSE WHERE is_default = TRUE AND id IS DISTINCT FROM $1",
+            existingId,
+        )
+        if existingId is not None:
+            await conn.execute(
+                """
+                UPDATE download_clients
+                SET username = $2, encrypted_password = $3, use_ssl = $4, is_enabled = TRUE, is_default = TRUE,
+                    test_status = 'success', last_tested = NOW(), updated_at = NOW()
+                WHERE id = $1
+                """,
+                existingId,
+                config.username,
+                encryptedPassword,
+                config.use_ssl,
+            )
+            return existingId
+        return await conn.fetchval(
+            """
+            INSERT INTO download_clients (
+                name, client_type, host, port, username, encrypted_password,
+                use_ssl, is_enabled, is_default, test_status, last_tested
+            )
+            VALUES ($1, 'qbittorrent', $2, $3, $4, $5, $6, TRUE, TRUE, 'success', NOW())
+            RETURNING id
+            """,
+            config.name,
+            config.host,
+            config.port,
+            config.username,
+            encryptedPassword,
+            config.use_ssl,
+        )
 
 
 @router.post("/tmdb")

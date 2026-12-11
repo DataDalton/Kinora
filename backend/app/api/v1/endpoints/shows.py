@@ -9,14 +9,17 @@ import json
 from app.services.jellyfin import queueLibraryUpdate, UPDATE_DELETED
 from app.db import get_db
 from app.db.listing import MAX_PAGE, containsPattern
-from app.services import file_types
+from app.services import extras_detection, file_types, media_extras
 from app.db.repositories import ShowRepository, SeasonRepository, EpisodeRepository
 from app.api.v1.endpoints.auth import get_current_user, require_permission
 from app.schemas.user import UserWithPermissions
 from app.services.metadata.tmdb import tmdb_service
+from app.services.metadata.extras import withDetailExtras
+from app.services.library_genres import addGenreConditions, libraryGenres
 from app.services.folder_selector import resolve_media_folder
-from app.services import library_paths
+from app.services import library_paths, show_health, show_sync
 from app.core.permissions import userHasPermission
+from app.services.playback.active_streams import removePath
 
 router = APIRouter()
 
@@ -50,6 +53,7 @@ async def get_shows(
     status: Optional[str] = None,
     search: Optional[str] = Query(None, description="Case-insensitive title match"),
     monitored: Optional[bool] = None,
+    genre: Optional[List[str]] = Query(None, description="Genre the show must have. Repeat to require several."),
     conn: asyncpg.Connection = Depends(get_db),
     current_user: UserWithPermissions = Depends(require_permission("shows.view")),
 ):
@@ -76,6 +80,10 @@ async def get_shows(
         params.append(containsPattern(search))
         paramCount += 1
 
+    genreFilterStart = len(params)
+    addGenreConditions(conditions, params, "s.genres", genre)
+    paramCount += len(params) - genreFilterStart
+
     whereClause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
 
     # Count query for total
@@ -87,16 +95,13 @@ async def get_shows(
     query = f"""
         SELECT s.*,
                COALESCE(
-                   json_agg(
-                       json_build_object('id', t.id, 'name', t.name, 'color', t.color)
-                   ) FILTER (WHERE t.id IS NOT NULL),
+                   (SELECT json_agg(json_build_object('id', t.id, 'name', t.name, 'color', t.color))
+                    FROM media_tags mt JOIN tags t ON t.id = mt.tag_id
+                    WHERE mt.media_id = s.id AND mt.media_type = 'show'),
                    '[]'::json
                ) as tags
         FROM shows s
-        LEFT JOIN media_tags mt ON s.id = mt.media_id AND mt.media_type = 'show'
-        LEFT JOIN tags t ON mt.tag_id = t.id
         {whereClause}
-        GROUP BY s.id
         ORDER BY s.title
         LIMIT ${paramCount} OFFSET ${paramCount + 1}
     """
@@ -106,6 +111,15 @@ async def get_shows(
     shows = [dict(row) for row in rows]
 
     return {"shows": shows, "page": page, "limit": limit, "total": total}
+
+
+@router.get("/genres")
+async def get_show_genres(
+    conn: asyncpg.Connection = Depends(get_db),
+    current_user: UserWithPermissions = Depends(require_permission("shows.view")),
+):
+    """Every genre of the library's shows with how many shows carry it, for the genre filter."""
+    return {"genres": await libraryGenres(conn, ["shows"])}
 
 
 @router.get("/{show_id}")
@@ -124,7 +138,7 @@ async def get_show(
             detail=f"Show with id {show_id} not found",
         )
 
-    return show
+    return withDetailExtras(show)
 
 
 @router.post("/", status_code=status.HTTP_201_CREATED)
@@ -165,7 +179,9 @@ async def add_show(
             "season_monitoring": show_data.season_monitoring,
         }
 
-        return await repo.create(showData)
+        created = await repo.create(showData)
+        await show_sync.syncShowQuietly(conn, created["id"])
+        return await repo.getById(created["id"]) or created
     else:
         # User needs to create a request for approval
         existingRequest = await conn.fetchrow(
@@ -326,7 +342,7 @@ async def delete_show_with_files(
         folderPath = await resolve_media_folder(conn, show.get("root_folder_id"), show.get("file_path"))
         if folderPath and os.path.isdir(folderPath):
             try:
-                shutil.rmtree(folderPath)
+                await removePath(folderPath)
                 filesDeleted.append(folderPath)
             except Exception as e:
                 errors.append(f"Failed to delete {folderPath}: {str(e)}")
@@ -370,7 +386,9 @@ async def refresh_show_metadata(
     try:
         tmdbData = await tmdb_service.get_tv(show["tmdb_id"])
         parsedData = tmdb_service.parse_tv_data(tmdbData)
-        return await repo.update(show_id, parsedData)
+        await repo.update(show_id, parsedData)
+        await show_sync.syncShow(conn, show_id)
+        return await repo.getById(show_id)
 
     except Exception as e:
         raise HTTPException(
@@ -401,9 +419,10 @@ async def rescan_show_files(
     if folderPath and os.path.isdir(folderPath):
         for root, dirs, files in os.walk(folderPath):
             for f in files:
-                if file_types.isVideo(f):
+                if file_types.isVideo(f) and not extras_detection.isExtraUnder(os.path.join(root, f), folderPath):
                     fileCount += 1
 
+    await media_extras.indexQuietly(conn, "show", show_id)
     return {**show, "files_found": fileCount}
 
 
@@ -466,7 +485,11 @@ async def get_show_seasons(
     conn: asyncpg.Connection = Depends(get_db),
     current_user: UserWithPermissions = Depends(require_permission("shows.view")),
 ):
-    """Get seasons for a show."""
+    """
+    The seasons of a show, specials included, as stored. A show that was never synced from
+    TMDB is synced once here, so a show the episode sync job has not reached yet still lists
+    its seasons.
+    """
     showRepo = ShowRepository(conn)
     seasonRepo = SeasonRepository(conn)
 
@@ -477,34 +500,27 @@ async def get_show_seasons(
             detail="Show not found",
         )
 
+    if show.get("episodes_synced_at") is None and show.get("tmdb_id"):
+        await show_sync.syncShowQuietly(conn, show_id)
+
     seasons = await seasonRepo.getByShowId(show_id)
-
-    # Fetch from TMDB if no seasons in DB
-    if not seasons and show.get("tmdb_id"):
-        try:
-            tmdbData = await tmdb_service.get_tv(show["tmdb_id"])
-            tmdbSeasons = tmdbData.get("seasons", [])
-
-            for s in tmdbSeasons:
-                if s.get("season_number", 0) > 0:
-                    await seasonRepo.upsert(
-                        show_id,
-                        s.get("season_number"),
-                        {
-                            "title": s.get("name"),
-                            "overview": s.get("overview"),
-                            "poster_path": s.get("poster_path"),
-                            "air_date": tmdb_service._parse_date(s.get("air_date")),
-                            "episode_count": s.get("episode_count"),
-                            "monitored": True,
-                        },
-                    )
-
-            seasons = await seasonRepo.getByShowId(show_id)
-        except Exception:
-            pass
-
     return {"seasons": seasons, "total_seasons": show.get("number_of_seasons", 0)}
+
+
+@router.get("/{show_id}/health")
+async def get_show_health(
+    show_id: int,
+    conn: asyncpg.Connection = Depends(get_db),
+    current_user: UserWithPermissions = Depends(require_permission("shows.view")),
+):
+    """
+    Files in the show's folder no episode holds, and episodes whose file was found by title or
+    as a part. Reads only, and changes nothing.
+    """
+    report = await show_health.showHealth(conn, show_id)
+    if report is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Show not found")
+    return report
 
 
 @router.get("/{show_id}/seasons/{season_number}/episodes")
@@ -514,9 +530,8 @@ async def get_season_episodes(
     conn: asyncpg.Connection = Depends(get_db),
     current_user: UserWithPermissions = Depends(require_permission("shows.view")),
 ):
-    """Get episodes for a specific season."""
+    """The episodes of one season as stored. Season 0 holds the specials."""
     showRepo = ShowRepository(conn)
-    episodeRepo = EpisodeRepository(conn)
 
     show = await showRepo.getById(show_id)
     if not show:
@@ -525,38 +540,12 @@ async def get_season_episodes(
             detail="Show not found",
         )
 
-    # Get episodes for this season from our DB
-    allEpisodes = await episodeRepo.getByShowId(show_id)
-    episodes = [ep for ep in allEpisodes if ep.get("season_number") == season_number]
-
-    # Fetch from TMDB if no episodes in DB
-    if not episodes and show.get("tmdb_id"):
-        try:
-            seasonData = await tmdb_service.get_tv_season(show["tmdb_id"], season_number)
-            tmdbEpisodes = seasonData.get("episodes", [])
-
-            for ep in tmdbEpisodes:
-                await episodeRepo.upsert(
-                    show_id,
-                    season_number,
-                    ep.get("episode_number"),
-                    {
-                        "title": ep.get("name"),
-                        "overview": ep.get("overview"),
-                        "still_path": ep.get("still_path"),
-                        "air_date": tmdb_service._parse_date(ep.get("air_date")),
-                        "runtime": ep.get("runtime"),
-                        "monitored": True,
-                        "has_file": False,
-                    },
-                )
-
-            allEpisodes = await episodeRepo.getByShowId(show_id)
-            episodes = [ep for ep in allEpisodes if ep.get("season_number") == season_number]
-        except Exception as e:
-            print(f"Error fetching episodes from TMDB: {e}")
-
-    return {"episodes": episodes, "season_number": season_number}
+    rows = await conn.fetch(
+        "SELECT * FROM episodes WHERE show_id = $1 AND season_number = $2 ORDER BY episode_number",
+        show_id,
+        season_number,
+    )
+    return {"episodes": [dict(row) for row in rows], "season_number": season_number}
 
 
 @router.put("/{show_id}/seasons/{season_number}")

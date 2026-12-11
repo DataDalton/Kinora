@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Optional, Dict, Any
 
 from app.services.file_manager import FileManager
-from app.services import media_status, media_types, naming_tokens
+from app.services import media_files, media_status, media_types, naming_tokens
 from app.services.metadata_extractor import MetadataExtractor
 from app.services.folder_selector import folderSelector
 
@@ -145,6 +145,7 @@ async def resolve_import_item(
             root_folder_id,
             media_id,
         )
+        media_files.queueFileProbe(destination, media_type, media_id)
         return destination
 
     if media_type in ("show", "anime"):
@@ -157,7 +158,12 @@ async def resolve_import_item(
         # The episode row is checked before any file is placed, so a file never lands in
         # the library for an episode the library does not have.
         episodeTable = media_types.episodeRow(media_type)
-        season = season_number or 1
+        # Season 0 holds a show's specials. Anime keeps no specials season, so 0 also means 1.
+        if media_type == "show" and season_number is not None:
+            season = season_number
+        else:
+            season = season_number or 1
+        await media_status.ensureEpisodeRows(conn, episodeTable, media_id, [(season, episode_number)])
         if await media_status.findEpisodeRowId(conn, episodeTable, media_id, season, episode_number) is None:
             raise ValueError(f"No season {season} episode {episode_number} in the library for this {media_type}")
 
@@ -213,6 +219,7 @@ async def resolve_import_item(
                 media_id,
                 list(media_status.ACTIVE_DOWNLOAD_STATUSES),
             )
+        media_files.queueFileProbe(destination, media_type, media_id)
         return destination
 
     raise ValueError(f"Unsupported media type for import: {media_type}")

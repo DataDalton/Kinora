@@ -1,7 +1,7 @@
 "use client";
 
 import Image from "next/image";
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { getRootFolders } from "@/lib/api/root-folders";
@@ -101,19 +101,17 @@ export default function LibraryImportModal({
 
 	// Start the destination at the library's default root folder, or its first active one.
 	// It is filled once, so clearing the field to type another path keeps it empty.
-	const destinationFilled = useRef(false);
-	useEffect(() => {
-		if (destinationFilled.current || rootFolderPath || !rootFolders?.length)
-			return;
+	const [destinationFilled, setDestinationFilled] = useState(false);
+	if (!destinationFilled && !rootFolderPath && rootFolders?.length) {
 		const active = rootFolders.filter((folder) => folder.isActive);
 		const preferred =
 			active.find((folder) => folder.isDefault) ??
 			[...active].sort((a, b) => a.priority - b.priority)[0];
 		if (preferred) {
-			destinationFilled.current = true;
+			setDestinationFilled(true);
 			setRootFolderPath(preferred.rootPath);
 		}
-	}, [rootFolders, rootFolderPath]);
+	}
 
 	const { data: profiles } = useQuery({
 		queryKey: ["media-profiles"],

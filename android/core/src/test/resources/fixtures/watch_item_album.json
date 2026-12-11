@@ -1,0 +1,61 @@
+{
+	"mediaType": "album",
+	"id": 9100012,
+	"title": "Wtst Album Clean",
+	"overview": null,
+	"year": 2018,
+	"backdropPath": null,
+	"posterPath": "https://cdn.example/clean.jpg",
+	"logoPath": null,
+	"runtime": 10,
+	"genres": ["Wtst Rock"],
+	"keywords": [],
+	"certification": null,
+	"rating": null,
+	"trailerKey": null,
+	"topCast": [],
+	"directors": [],
+	"writers": [],
+	"studios": [],
+	"seasons": [],
+	"tracks": [
+		{
+			"id": 9100501,
+			"title": "Wtst Track 1",
+			"trackNumber": 1,
+			"discNumber": 1,
+			"duration": 300,
+			"artist": "Wtst Artist",
+			"explicit": false,
+			"playable": true
+		},
+		{
+			"id": 9100502,
+			"title": "Wtst Track 2",
+			"trackNumber": 2,
+			"discNumber": 1,
+			"duration": 300,
+			"artist": "Wtst Artist",
+			"explicit": false,
+			"playable": true
+		}
+	],
+	"artist": "Wtst Artist",
+	"progress": null,
+	"next": null,
+	"collections": [],
+	"playable": true,
+	"inLibrary": true,
+	"tagline": null,
+	"badges": [],
+	"duration": null,
+	"actions": {
+		"canDelete": false,
+		"canDownload": true,
+		"canAnalyze": false,
+		"canEditCollections": false
+	},
+	"versions": [],
+	"extras": [],
+	"trailerExtraId": null
+}

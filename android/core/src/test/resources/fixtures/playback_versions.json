@@ -1,0 +1,29 @@
+{
+	"mediaType": "movie",
+	"mediaId": 9100040,
+	"versions": [
+		{
+			"fileId": 9100801,
+			"label": "720p · AAC Stereo · 1 MB",
+			"resolution": "720p",
+			"hdr": null,
+			"audio": "AAC Stereo",
+			"edition": null,
+			"sizeBytes": 8192,
+			"recorded": true
+		},
+		{
+			"fileId": 9100805,
+			"label": "1080p · AAC Stereo · Extended · 1 MB",
+			"resolution": "1080p",
+			"hdr": null,
+			"audio": "AAC Stereo",
+			"edition": "Extended",
+			"sizeBytes": 16384,
+			"recorded": false
+		}
+	],
+	"defaultFileId": 9100805,
+	"rememberedFileId": null,
+	"remembered": null
+}

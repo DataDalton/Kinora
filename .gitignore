@@ -15,9 +15,9 @@ venv/
 .env.*
 !.env*.example
 
-# Secret keys the backend generates when it runs outside Docker
-/backend/.secret_key
-/backend/.jwt_secret_key
+# Secret keys the backend generates in the folder it runs from when it runs outside Docker
+.secret_key
+.jwt_secret_key
 
 # Celery beat state
 celerybeat-schedule*

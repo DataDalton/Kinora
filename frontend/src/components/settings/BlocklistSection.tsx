@@ -127,6 +127,7 @@ export default function BlocklistSection() {
 	return (
 		<div>
 			<PageHeader
+				width="wide"
 				title="Blocklist"
 				description="Releases that search and RSS skip. Torrents that failed validation are blocked for every item by their hash. Releases blocklisted by hand apply to one item."
 				gradientFrom="red-600/10"
@@ -134,8 +135,8 @@ export default function BlocklistSection() {
 				gradientTo="amber-600/10"
 			/>
 
-			<div className="p-8">
-				<div className="max-w-6xl mx-auto">
+			<div className="px-6 py-8">
+				<div>
 					{/* Overview Cards */}
 					<div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
 						<div className="bg-card border border-border rounded-lg p-4">

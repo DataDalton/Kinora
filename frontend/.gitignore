@@ -10,3 +10,6 @@ next-env.d.ts
 
 # Local certificates
 *.pem
+
+# Subtitle renderer files prepared from node_modules by scripts/buildSubtitleAssets.mjs
+/public/subtitle-renderers/

@@ -14,6 +14,10 @@ import BulkSelectionToolbar, {
 } from "@/components/BulkSelectionToolbar";
 import { formatClock } from "@/lib/format";
 import { pageWidthClass, posterGridStyle } from "@/lib/pageLayout";
+import GenreFilter, { useGenreFilter } from "@/components/GenreFilter";
+import { REPEATED_PARAMS } from "@/lib/genres";
+import { useAddressSearch } from "@/lib/useAddressSearch";
+import { MusicNav } from "@/components/music/MusicNav";
 
 interface Tag {
 	id: number;
@@ -98,10 +102,21 @@ const TRACK_HIDDEN_ACTIONS: BulkAction[] = [
 ];
 
 export default function MusicPage() {
-	const [view, setView] = useState<MusicView>("artists");
+	// The view picked on this page. Until one is picked, a genre link from an album page,
+	// which carries ?view=albums, opens the albums view.
+	const [pickedView, setView] = useState<MusicView | null>(null);
+	const addressSearch = useAddressSearch();
+	const view: MusicView =
+		pickedView ??
+		(new URLSearchParams(addressSearch).get("view") === "albums"
+			? "albums"
+			: "artists");
 	const [page, setPage] = useState(1);
 	const [searchQuery, setSearchQuery] = useState("");
 	const [statusFilter, setStatusFilter] = useState<string>("all");
+	// Chosen genres, all of which must match. They filter artists and albums, tracks carry none.
+	const [genreFilter, changeGenreFilter] = useGenreFilter(() => setPage(1));
+	const genreView = view !== "tracks";
 	const [isSelectionMode, setIsSelectionMode] = useState(false);
 	const [showImportModal, setShowImportModal] = useState(false);
 	const { isAdmin, canManage } = usePermissions();
@@ -118,6 +133,9 @@ export default function MusicPage() {
 				: { page: 1, limit: 1 };
 		if (statusFilter !== "all") params.status = statusFilter;
 		if (searchQuery.trim()) params.search = searchQuery.trim();
+		if (forView !== "tracks" && genreFilter.length > 0) {
+			return { ...params, genre: genreFilter };
+		}
 		return params;
 	};
 	const useMusicList = (forView: MusicView) => {
@@ -125,7 +143,10 @@ export default function MusicPage() {
 		return useQuery({
 			queryKey: [forView, params],
 			queryFn: async () => {
-				const response = await api.get(`/music/${forView}`, { params });
+				const response = await api.get(`/music/${forView}`, {
+					params,
+					paramsSerializer: REPEATED_PARAMS,
+				});
 				return response.data as MusicListPage;
 			},
 		});
@@ -298,6 +319,9 @@ export default function MusicPage() {
 
 			{/* Content Section */}
 			<div className={`${pageWidthClass("wide")} py-8`}>
+				{/* Playlists, liked songs, recently played and folders */}
+				<MusicNav />
+
 				{/* Search and Actions Bar */}
 				<div className="flex flex-col md:flex-row gap-4 mb-6">
 					<div className="flex-1 relative">
@@ -414,6 +438,13 @@ export default function MusicPage() {
 						>
 							Downloading
 						</button>
+						{genreView && (
+							<GenreFilter
+								library="music"
+								selected={genreFilter}
+								onChange={changeGenreFilter}
+							/>
+						)}
 					</div>
 				</div>
 

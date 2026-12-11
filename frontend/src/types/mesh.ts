@@ -1,3 +1,5 @@
+import type { PortState } from "@/types/downloads";
+
 export interface MeshNodeStatus {
 	running: boolean;
 	host: string | null;
@@ -9,6 +11,9 @@ export interface MeshPortStatus {
 	configured: number | null;
 	open: boolean;
 	mode: "automatic" | "manual" | null;
+	// Whether the port works from outside, and the reason when it does not.
+	state?: PortState | null;
+	error?: string | null;
 }
 
 export interface MeshSummary {
@@ -396,6 +401,9 @@ export interface MeshInsightPreview {
 	truth: MeshInsightKindPreview;
 	title_matches: MeshInsightKindPreview;
 	subtitles: MeshInsightKindPreview;
+	// Absent from servers without skip markers and subtitle delays.
+	markers?: MeshInsightKindPreview;
+	subtitle_offsets?: MeshInsightKindPreview;
 	reputation: { use: boolean };
 	hints: { use: boolean };
 }

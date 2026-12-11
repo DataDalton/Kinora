@@ -1,0 +1,217 @@
+{
+	"id": 603,
+	"imdb_id": "tt0133093",
+	"title": "The Matrix",
+	"original_title": "The Matrix",
+	"overview": "Set in the 22nd century, The Matrix tells the story of a computer hacker who joins a group of underground insurgents.",
+	"poster_path": "/f89U3ADr1oiB1s9GkdPOEpXUk5H.jpg",
+	"backdrop_path": "/fNG7i7RqMErkcqhohV2a6cV1Ehy.jpg",
+	"release_date": "1999-03-30",
+	"runtime": 136,
+	"status": "Released",
+	"tagline": "Welcome to the Real World.",
+	"vote_average": 8.2,
+	"vote_count": 25000,
+	"popularity": 80.5,
+	"genres": [
+		{ "id": 28, "name": "Action" },
+		{ "id": 878, "name": "Science Fiction" }
+	],
+	"production_companies": [
+		{
+			"id": 79,
+			"name": "Village Roadshow Pictures",
+			"origin_country": "US"
+		},
+		{
+			"id": 372,
+			"name": "Groucho II Film Partnership",
+			"origin_country": ""
+		},
+		{ "id": 174, "name": "Warner Bros. Pictures", "origin_country": "US" }
+	],
+	"production_countries": [
+		{ "iso_3166_1": "US", "name": "United States of America" }
+	],
+	"spoken_languages": [{ "iso_639_1": "en", "name": "English" }],
+	"belongs_to_collection": { "id": 2344, "name": "The Matrix Collection" },
+	"credits": {
+		"cast": [
+			{
+				"id": 2975,
+				"name": "Laurence Fishburne",
+				"character": "Morpheus",
+				"profile_path": "/l5.jpg",
+				"order": 1
+			},
+			{
+				"id": 6384,
+				"name": "Keanu Reeves",
+				"character": "Thomas A. Anderson / Neo",
+				"profile_path": "/4D.jpg",
+				"order": 0
+			},
+			{
+				"id": 530,
+				"name": "Carrie-Anne Moss",
+				"character": "Trinity",
+				"profile_path": null,
+				"order": 2
+			}
+		],
+		"crew": [
+			{
+				"id": 9339,
+				"name": "Lilly Wachowski",
+				"job": "Director",
+				"department": "Directing"
+			},
+			{
+				"id": 9340,
+				"name": "Lana Wachowski",
+				"job": "Director",
+				"department": "Directing"
+			},
+			{
+				"id": 9340,
+				"name": "Lana Wachowski",
+				"job": "Screenplay",
+				"department": "Writing"
+			},
+			{
+				"id": 1091,
+				"name": "Joel Silver",
+				"job": "Producer",
+				"department": "Production"
+			}
+		]
+	},
+	"recommendations": { "results": [] },
+	"release_dates": {
+		"results": [
+			{
+				"iso_3166_1": "US",
+				"release_dates": [
+					{
+						"certification": "",
+						"type": 1,
+						"release_date": "1999-03-24T00:00:00.000Z"
+					},
+					{
+						"certification": "R",
+						"type": 3,
+						"release_date": "1999-03-31T00:00:00.000Z"
+					},
+					{
+						"certification": "R",
+						"type": 5,
+						"release_date": "1999-09-21T00:00:00.000Z"
+					}
+				]
+			},
+			{
+				"iso_3166_1": "GB",
+				"release_dates": [
+					{
+						"certification": "15",
+						"type": 3,
+						"release_date": "1999-06-11T00:00:00.000Z"
+					}
+				]
+			},
+			{
+				"iso_3166_1": "DE",
+				"release_dates": [
+					{
+						"certification": "16",
+						"type": 5,
+						"release_date": "1999-11-01T00:00:00.000Z"
+					},
+					{
+						"certification": "FSK 16",
+						"type": 3,
+						"release_date": "1999-06-17T00:00:00.000Z"
+					}
+				]
+			},
+			{
+				"iso_3166_1": "FR",
+				"release_dates": [
+					{
+						"certification": "",
+						"type": 3,
+						"release_date": "1999-06-23T00:00:00.000Z"
+					}
+				]
+			}
+		]
+	},
+	"keywords": {
+		"keywords": [
+			{ "id": 83, "name": "saving the world" },
+			{ "id": 310, "name": "artificial intelligence (a.i.)" },
+			{ "id": 4565, "name": "dystopia" },
+			{ "id": 4565, "name": "dystopia" }
+		]
+	},
+	"videos": {
+		"results": [
+			{
+				"key": "teaserKey01",
+				"site": "YouTube",
+				"type": "Teaser",
+				"official": true,
+				"size": 1080,
+				"published_at": "1998-12-01T00:00:00.000Z"
+			},
+			{
+				"key": "fanTrailer1",
+				"site": "YouTube",
+				"type": "Trailer",
+				"official": false,
+				"size": 1080,
+				"published_at": "2010-01-01T00:00:00.000Z"
+			},
+			{
+				"key": "vimeoTrail1",
+				"site": "Vimeo",
+				"type": "Trailer",
+				"official": true,
+				"size": 1080,
+				"published_at": "1999-01-01T00:00:00.000Z"
+			},
+			{
+				"key": "officialSD1",
+				"site": "YouTube",
+				"type": "Trailer",
+				"official": true,
+				"size": 480,
+				"published_at": "1999-01-05T00:00:00.000Z"
+			},
+			{
+				"key": "officialHD1",
+				"site": "YouTube",
+				"type": "Trailer",
+				"official": true,
+				"size": 1080,
+				"published_at": "2021-05-01T00:00:00.000Z"
+			},
+			{
+				"key": "officialHD0",
+				"site": "YouTube",
+				"type": "Trailer",
+				"official": true,
+				"size": 1080,
+				"published_at": "2019-05-01T00:00:00.000Z"
+			},
+			{
+				"key": "featurette1",
+				"site": "YouTube",
+				"type": "Featurette",
+				"official": true,
+				"size": 2160,
+				"published_at": "1999-01-01T00:00:00.000Z"
+			}
+		]
+	}
+}

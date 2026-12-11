@@ -6,8 +6,9 @@ controls (pause/resume/delete/recheck/reannounce/force-start/super-seed/sequenti
 share- and speed-limit management, and global transfer stats.
 """
 
+import asyncio
 import logging
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, Set
 from dataclasses import asdict
 
 from fastapi import APIRouter, Depends, HTTPException, status, Query
@@ -779,19 +780,46 @@ async def applyVpnPortsNow(automation: Dict[str, Any]) -> None:
     save, rather than waiting for the next seeding-rules cycle. Best effort, since that
     cycle applies it again every minute.
     """
-    from app.services.gluetun import applyConfiguredPorts, get_gluetun_client, qbittorrentPort
+    from app.services.gluetun import (
+        applyConfiguredPorts,
+        configuredPorts,
+        forgetReachability,
+        get_gluetun_client,
+        qbittorrentPort,
+    )
 
     try:
         gluetun = await get_gluetun_client()
         if not gluetun:
             return
-        port = qbittorrentPort(await applyConfiguredPorts(gluetun, automation), automation)
+        await forgetReachability(configuredPorts(automation))
+        openPorts = await applyConfiguredPorts(gluetun, automation)
+        port = qbittorrentPort(openPorts, automation)
         if port and automation["vpn_port_sync_enabled"]:
             client = await get_qbittorrent_client()
             if client:
                 await client.set_preferences({"listen_port": port})
+        if openPorts:
+            task = asyncio.create_task(testReachabilitySoon(gluetun, openPorts))
+            reachabilityTests.add(task)
+            task.add_done_callback(reachabilityTests.discard)
     except Exception as exc:
         logger.warning("Failed to apply the VPN forwarded port: %s", exc)
+
+
+# Tests started after a save, held so they finish after the request returns.
+reachabilityTests: Set[asyncio.Task] = set()
+
+
+async def testReachabilitySoon(gluetun, ports: List[int]) -> None:
+    """Test the saved ports once the mesh node had time to listen on a new one."""
+    from app.services.gluetun import REACH_AFTER_SAVE_SECONDS, testReachability
+
+    try:
+        await asyncio.sleep(REACH_AFTER_SAVE_SECONDS)
+        await testReachability(gluetun, ports)
+    except Exception as exc:
+        logger.warning("Failed to test whether the forwarded ports are reachable: %s", exc)
 
 
 # ---------------------------------------------------------------------------
@@ -1195,7 +1223,9 @@ async def gluetun_status(
     current_user: User = Depends(get_current_user),
 ):
     """Return gluetun tunnel status, public IP/location, forwarded port, and version."""
-    from app.services.gluetun import get_gluetun_client
+    from app.db import get_pool
+    from app.services.automation_settings import loadAutomation
+    from app.services.gluetun import get_gluetun_client, portStatus
 
     gluetun = await get_gluetun_client()
     if not gluetun:
@@ -1206,6 +1236,13 @@ async def gluetun_status(
     forwarded_ports = await gluetun.get_forwarded_ports()
     port_forwarding_mode = await gluetun.get_port_forwarding_mode()
     version = await gluetun.get_version()
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        automation = await loadAutomation(conn)
+    # qBittorrent's port is the one entered here, or the first one the provider assigned.
+    qbittorrent_port = (
+        forwarded_ports[0] if port_forwarding_mode == "automatic" and forwarded_ports else None
+    ) or automation["vpn_forwarded_port"]
 
     return {
         "configured": True,
@@ -1223,6 +1260,11 @@ async def gluetun_status(
         # "automatic" when gluetun gets the port from the provider, "manual" when the port
         # is entered in Kinora, None when gluetun did not answer.
         "port_forwarding_mode": port_forwarding_mode,
+        # Whether qBittorrent's port works from outside, with the reason when it does not.
+        "qbittorrent_port": {
+            "port": qbittorrent_port,
+            **await portStatus(qbittorrent_port, forwarded_ports, gluetun, port_forwarding_mode),
+        },
         "version": version,
     }
 

@@ -1,7 +1,8 @@
 #!/bin/sh
 # Recaptures the README gallery into docs/screenshots. Builds the images from this checkout,
-# starts a throwaway stack, signs up an admin, adds the sample films and torrents, captures
-# every page, then removes the stack and its volumes.
+# starts a throwaway stack, signs up an admin, adds the sample films and torrents, writes
+# synthetic video files for the Watch pages, captures every page, then removes the stack and
+# its volumes.
 #
 # Needs Docker and a TMDB API key, read from TMDB_API_KEY or from the .env at the repository root.
 # Run from anywhere with:  sh scripts/screenshots/run.sh
@@ -14,8 +15,8 @@ here=$(hostPath "$(dirname "$0")")
 repo=$(hostPath "$here/../..")
 work="$here/.work"
 project=kinora-shots
-playwrightVersion=1.65.2
-playwrightImage=mcr.microsoft.com/playwright/python:v$playwrightVersion-noble
+playwrightVersion=1.65.3
+playwrightImage=mcr.microsoft.com/playwright/python:v$playwrightVersion-resolute
 
 tmdbKey=${TMDB_API_KEY:-}
 if [ -z "$tmdbKey" ] && [ -f "$repo/.env" ]; then
@@ -46,15 +47,21 @@ trap cleanup EXIT INT TERM
 # capture.py waits for the API and qBittorrent, so up returns once the containers start.
 compose up -d --build
 
+# The sample files the Watch pages play, written with the backend image's ffmpeg as the app user.
+MSYS_NO_PATHCONV=1 docker run --rm --name "$project-media" --cpus 2 --entrypoint timeout --user 1000:1000 \
+    -v "$here:/shots:ro" -v "$work/data:/kinora" kinora-shots-backend 900 sh /shots/media.sh
+
 adminPassword=$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')
 caddy=$(compose ps -q caddy)
 
 # Playwright runs inside caddy's network namespace and opens the stack at https://localhost.
 # The image ships the browsers, and the Python package of the same version is installed first.
-MSYS_NO_PATHCONV=1 docker run --rm --network "container:$caddy" --ipc=host \
-    -v "$here:/shots:ro" -v "$work/gallery:/gallery" \
+# The data folder is mounted where the backend sees it, so capture.py can place a second version
+# of a film and the extras beside the imported files.
+MSYS_NO_PATHCONV=1 docker run --rm --name "$project-capture" --cpus 4 --network "container:$caddy" --ipc=host \
+    -v "$here:/shots:ro" -v "$work/gallery:/gallery" -v "$work/data:/kinora" \
     -e SHOTS_PASSWORD="$adminPassword" \
-    "$playwrightImage" sh -c "pip install -q --target /tmp/pylib playwright==$playwrightVersion \
+    "$playwrightImage" timeout 3600 sh -c "pip install -q --target /tmp/pylib playwright==$playwrightVersion \
         && PYTHONPATH=/tmp/pylib python3 /shots/capture.py"
 
 cp "$work/gallery"/*.png "$repo/docs/screenshots/"

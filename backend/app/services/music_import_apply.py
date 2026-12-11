@@ -410,6 +410,7 @@ async def importTrackFile(
         )
         attrs = await asyncio.to_thread(media_files.attrs_from_metadata, destination, metadata, True)
         await media_files.store(conn, "album", albumId, destination, attrs)
+        media_files.queueFileProbe(destination, "album", albumId)
     except Exception as e:
         # The savepoint rolls back this file's rows, so the file goes back as well.
         raise RuntimeError(await rollbackMessage(e, placement)) from e

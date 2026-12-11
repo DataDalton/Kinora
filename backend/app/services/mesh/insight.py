@@ -1,10 +1,12 @@
 """
 What members learned about the releases they imported, shared through invite meshes.
 
-Three record kinds carry it, each in a module of its own:
+Five record kinds carry it, each in a module of its own:
 - release.truth, what an imported release really holds, see truth
 - title.match, the library title an unusual release name was matched to by hand, see titles
 - subtitle.fact, which subtitle went with a release, see subtitles
+- media.markers, the intro, recap and credits of a file of a release, see markers
+- subtitle.offset, the delay a subtitle track of a file of a release needed, see offsets
 
 Two features use what members published without a record kind of their own:
 - uploader and release group reputation, see reputation
@@ -39,6 +41,8 @@ TABLES = {
     "release.truth": "mesh_release_truth",
     "title.match": "mesh_title_matches",
     "subtitle.fact": "mesh_subtitle_facts",
+    "media.markers": "mesh_marker_facts",
+    "subtitle.offset": "mesh_subtitle_offsets",
 }
 
 # Joins a received row aliased r to the meshes and members that still let it count.
@@ -64,6 +68,8 @@ RENEW_SUBJECTS = {
     "release.truth": "b->>'info_hash'",
     "title.match": "b->>'info_hash'",
     "subtitle.fact": "concat_ws('|', b->>'info_hash', b->>'provider', COALESCE(b->>'sub', b->>'digest'))",
+    "media.markers": "concat_ws('|', b->>'info_hash', b->>'size')",
+    "subtitle.offset": "concat_ws('|', b->>'info_hash', b->>'size', b->>'track')",
 }
 
 # Rows of due records read per page, and pages read per kind and renewal run at most.
@@ -350,7 +356,7 @@ async def loadIdentity() -> Any:
 
 async def applyRecord(conn: asyncpg.Connection, meshId: int, record: Record) -> None:
     """Store a record of one of the insight kinds that membership.storeRecord accepted, inside its transaction."""
-    from app.services.mesh import subtitles, titles, truth
+    from app.services.mesh import markers, offsets, subtitles, titles, truth
 
     if record.kind == "release.truth":
         await truth.applyRecord(conn, meshId, record)
@@ -358,22 +364,47 @@ async def applyRecord(conn: asyncpg.Connection, meshId: int, record: Record) -> 
         await titles.applyRecord(conn, meshId, record)
     elif record.kind == "subtitle.fact":
         await subtitles.applyRecord(conn, meshId, record)
+    elif record.kind == "media.markers":
+        await markers.applyRecord(conn, meshId, record)
+    elif record.kind == "subtitle.offset":
+        await offsets.applyRecord(conn, meshId, record)
 
 
 async def removeAuthor(conn: asyncpg.Connection, meshId: int, authorKey: str) -> None:
-    """Delete a member's rows of every insight kind in a mesh, after a removal, a self-revoke or a forget request."""
+    """
+    Delete a member's rows of every insight kind in a mesh, after a removal, a self-revoke or a
+    forget request. The skip markers filled from its marker facts are filled again without them.
+    """
+    files = await conn.fetch(
+        "SELECT DISTINCT info_hash, file_size FROM mesh_marker_facts WHERE mesh_id = $1 AND author_key = $2",
+        meshId,
+        authorKey,
+    )
     for table in TABLES.values():
         await conn.execute(f"DELETE FROM {table} WHERE mesh_id = $1 AND author_key = $2", meshId, authorKey)
+    await _refillMarkers(conn, files)
 
 
 async def removeExpired(conn: asyncpg.Connection) -> None:
+    files = await conn.fetch(
+        "SELECT DISTINCT info_hash, file_size FROM mesh_marker_facts WHERE expires_at <= (NOW() AT TIME ZONE 'UTC')"
+    )
     for table in TABLES.values():
         await conn.execute(f"DELETE FROM {table} WHERE expires_at <= (NOW() AT TIME ZONE 'UTC')")
+    await _refillMarkers(conn, files)
+
+
+async def _refillMarkers(conn: asyncpg.Connection, files: List[Any]) -> None:
+    """Fill the skip markers of local files again from the marker facts that are left."""
+    from app.services.mesh import markers
+
+    for row in files:
+        await markers.fillRelease(conn, row["info_hash"], row["file_size"])
 
 
 def describe(record: Record, received: bool) -> Optional[str]:
     """The activity log text for an insight record received from a member or shared by this instance."""
-    from app.services.mesh import subtitles, titles, truth
+    from app.services.mesh import markers, offsets, subtitles, titles, truth
 
     if record.kind == "release.truth":
         return truth.describe(record, received)
@@ -381,6 +412,10 @@ def describe(record: Record, received: bool) -> Optional[str]:
         return titles.describe(record, received)
     if record.kind == "subtitle.fact":
         return subtitles.describe(record, received)
+    if record.kind == "media.markers":
+        return markers.describe(record, received)
+    if record.kind == "subtitle.offset":
+        return offsets.describe(record, received)
     return None
 
 
@@ -439,7 +474,13 @@ async def preview(
         kinds,
     )
     sent = {r["kind"]: r["n"] for r in logged}
-    names = {"release.truth": "truth", "title.match": "title_matches", "subtitle.fact": "subtitles"}
+    names = {
+        "release.truth": "truth",
+        "title.match": "title_matches",
+        "subtitle.fact": "subtitles",
+        "media.markers": "markers",
+        "subtitle.offset": "subtitle_offsets",
+    }
     result: Dict[str, Any] = {}
     for kind in kinds:
         result[names[kind]] = {

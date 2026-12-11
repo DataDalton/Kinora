@@ -35,6 +35,7 @@ import {
 	SpacePreset,
 	SpacePresetPicker,
 	StatusBadge,
+	MeshPortProblem,
 	SwitchRow,
 	cardClass,
 	errorDetail,
@@ -212,8 +213,12 @@ function FeatureTiles({
 // gives, its status and the technical figures behind it.
 export default function MeshGlobalCard({
 	meshEnabled,
+	portProblem,
+	onNeedPort,
 }: {
 	meshEnabled: boolean;
+	portProblem: MeshPortProblem | null;
+	onNeedPort: () => void;
 }) {
 	const queryClient = useQueryClient();
 	const toast = useToast();
@@ -267,12 +272,20 @@ export default function MeshGlobalCard({
 				<SwitchRow
 					checked={state.enabled}
 					disabled={saveMutation.isPending}
-					onToggle={() =>
+					onToggle={() => {
+						// Other nodes connect to the mesh port, so joining waits until it works.
+						if (!state.enabled && portProblem) {
+							toast.error(portProblem.title, {
+								description: portProblem.text,
+							});
+							onNeedPort();
+							return;
+						}
 						saveMutation.mutate({
 							enabled: !state.enabled,
 							store_cap_mb: state.store_cap_mb,
-						})
-					}
+						});
+					}}
 					label="Join the global mesh"
 					labelClassName="font-semibold"
 					summary="Connects to other Kinora users without an invite, to find more releases and peers."

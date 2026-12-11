@@ -1,0 +1,17 @@
+{
+	"bookmarks": [
+		{
+			"id": 1,
+			"mediaType": "movie",
+			"mediaId": 9100040,
+			"position": 42.0,
+			"note": "Wtst moment",
+			"createdAt": "2026-12-06T07:04:41.385825+00:00",
+			"title": "Wtst Alpha Action",
+			"showTitle": null,
+			"episodeCode": null,
+			"imagePath": "/newb.jpg"
+		}
+	],
+	"more": false
+}

@@ -5,7 +5,7 @@ import os
 import shutil
 
 from app.db import get_db
-from app.services import media_types, rename_plan
+from app.services import media_extras, media_types, rename_plan
 from app.services import jellyfin
 from app.db.repositories import MediaTagRepository, MediaProfileRepository
 from app.schemas.bulk import (
@@ -27,6 +27,7 @@ from app.schemas.bulk import (
 from app.api.v1.endpoints.auth import check_media_permission, get_current_user, require_media_permission
 from app.schemas.user import User
 from app.services import episode_files, library_paths
+from app.services.playback.active_streams import removePath
 
 router = APIRouter()
 
@@ -81,6 +82,11 @@ def _entryModel(entry) -> RenamePreviewEntry:
 async def applyRenameEntries(conn, entries) -> RenameApplyResult:
     """Apply previewed change entries through rename_plan and summarise the outcome."""
     results = await rename_plan.applyEntries(conn, [entry.model_dump() for entry in entries])
+    # Renamed files move the folder extras are read from, so the renamed titles are read again.
+    renamed = {(result.mediaType, result.itemId) for result in results if result.status == rename_plan.STATUS_APPLIED}
+    for mediaType, itemId in sorted(renamed):
+        if mediaType in media_extras.OWNERS:
+            await media_extras.indexQuietly(conn, mediaType, itemId)
     counts = Counter(result.status for result in results)
     applied = counts.get(rename_plan.STATUS_APPLIED, 0)
     failed = counts.get(rename_plan.STATUS_ERROR, 0)
@@ -104,6 +110,8 @@ async def applyRenameEntries(conn, entries) -> RenameApplyResult:
 
 async def _refresh_metadata_item(conn, media_type: str, row: dict) -> bool:
     """Re-fetch metadata from the source provider and update display fields."""
+    from app.services.metadata.extras import parseAnimeExtras, parseMovieExtras, parseTvExtras, storeExtras
+
     if media_type == "movie":
         if not row.get("tmdb_id"):
             return False
@@ -123,6 +131,7 @@ async def _refresh_metadata_item(conn, media_type: str, row: dict) -> bool:
             data.get("popularity"),
             row["id"],
         )
+        await storeExtras(conn, "movies", row["id"], parseMovieExtras(data))
         return True
 
     if media_type == "show":
@@ -142,6 +151,10 @@ async def _refresh_metadata_item(conn, media_type: str, row: dict) -> bool:
             data.get("backdrop_path"),
             row["id"],
         )
+        await storeExtras(conn, "shows", row["id"], parseTvExtras(data))
+        from app.services import show_sync
+
+        await show_sync.syncShow(conn, row["id"])
         return True
 
     if media_type == "anime":
@@ -164,6 +177,10 @@ async def _refresh_metadata_item(conn, media_type: str, row: dict) -> bool:
             data.get("bannerImage"),
             row["id"],
         )
+        await storeExtras(conn, "anime", row["id"], parseAnimeExtras(data))
+        from app.services import anime_sync
+
+        await anime_sync.syncAnime(conn, row["id"])
         return True
 
     if media_type == "album":
@@ -296,11 +313,8 @@ async def bulk_delete(
                     continue
                 filePath = library_paths.resolvePath(filePath)
                 try:
-                    if os.path.isfile(filePath):
-                        os.remove(filePath)
-                        deletedPaths.append(filePath)
-                    elif os.path.isdir(filePath):
-                        shutil.rmtree(filePath)
+                    if os.path.isfile(filePath) or os.path.isdir(filePath):
+                        await removePath(filePath)
                         deletedPaths.append(filePath)
                 except Exception as e:
                     errors.append(f"File deletion for {row['id']}: {str(e)}")
@@ -416,6 +430,10 @@ async def bulk_rescan(
     notFound = len(request.ids) - len(foundIds)
     if notFound > 0:
         errors.append(f"{notFound} items not found")
+
+    if media_type in media_extras.OWNERS:
+        for itemId in sorted(foundIds):
+            await media_extras.indexQuietly(conn, media_type, itemId)
 
     if series:
         for row in rows:

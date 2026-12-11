@@ -1,0 +1,222 @@
+{
+	"playSessionId": "d523b514-e861-4972-bb96-9cc72f99ee1e",
+	"fileId": 9100800,
+	"versions": [
+		{
+			"fileId": 9100800,
+			"label": "SD · AAC Stereo · 6 MB",
+			"resolution": "SD",
+			"hdr": null,
+			"audio": "AAC Stereo",
+			"edition": null,
+			"sizeBytes": 6761620,
+			"recorded": true
+		},
+		{
+			"fileId": 9100806,
+			"label": "SD · AAC Stereo · 1 MB",
+			"resolution": "SD",
+			"hdr": null,
+			"audio": "AAC Stereo",
+			"edition": null,
+			"sizeBytes": 4096,
+			"recorded": false
+		}
+	],
+	"nextPartFileId": null,
+	"method": "direct",
+	"reasons": ["This device plays the file as it is."],
+	"streamType": "file",
+	"streamUrl": "/stream/d523b514-e861-4972-bb96-9cc72f99ee1e/file?t=eyJleHAiOjE3OTY3MTM0ODEsImYiOjkxMDA4MDAsInMiOiJkNTIzYjUxNC1lODYxLTQ5NzItYmI5Ni05Y2M3MmY5OWVlMWUiLCJ1Ijo5MTAwMDA3fQ.erCcrLeFykivWR63zqJFGnQcXFBCsc_a6NW2yCop-J8",
+	"duration": 60.021,
+	"startPosition": 12.5,
+	"media": {
+		"mediaType": "episode",
+		"mediaId": 9100902,
+		"title": "Wtst Episode 2",
+		"subtitle": "Wtst Show One S1E2",
+		"posterUrl": "https://image.tmdb.org/t/p/w500/show.jpg",
+		"backdropUrl": "https://image.tmdb.org/t/p/w1280/still2.jpg"
+	},
+	"video": {
+		"codec": "h264",
+		"width": 320,
+		"height": 240,
+		"hdrType": "SDR"
+	},
+	"audioTracks": [
+		{
+			"index": 1,
+			"language": "en",
+			"title": null,
+			"codec": "aac",
+			"channels": 2,
+			"default": false
+		}
+	],
+	"subtitleTracks": [
+		{
+			"index": 2,
+			"language": "en",
+			"title": null,
+			"codec": "subrip",
+			"forced": false,
+			"hearingImpaired": false,
+			"default": false,
+			"external": false,
+			"format": "text",
+			"trackKey": "s:2",
+			"url": "/stream/d523b514-e861-4972-bb96-9cc72f99ee1e/subs/2.vtt?t=eyJleHAiOjE3OTY3MTM0ODEsImYiOjkxMDA4MDAsInMiOiJkNTIzYjUxNC1lODYxLTQ5NzItYmI5Ni05Y2M3MmY5OWVlMWUiLCJ1Ijo5MTAwMDA3fQ.erCcrLeFykivWR63zqJFGnQcXFBCsc_a6NW2yCop-J8",
+			"vttUrl": "/stream/d523b514-e861-4972-bb96-9cc72f99ee1e/subs/2.vtt?t=eyJleHAiOjE3OTY3MTM0ODEsImYiOjkxMDA4MDAsInMiOiJkNTIzYjUxNC1lODYxLTQ5NzItYmI5Ni05Y2M3MmY5OWVlMWUiLCJ1Ijo5MTAwMDA3fQ.erCcrLeFykivWR63zqJFGnQcXFBCsc_a6NW2yCop-J8",
+			"assUrl": null,
+			"supUrl": null,
+			"offsetMs": 0
+		},
+		{
+			"index": 3,
+			"language": "ja",
+			"title": "Signs",
+			"codec": "ass",
+			"forced": true,
+			"hearingImpaired": false,
+			"default": false,
+			"external": false,
+			"format": "ass",
+			"trackKey": "s:3",
+			"url": "/stream/d523b514-e861-4972-bb96-9cc72f99ee1e/subs/3.vtt?t=eyJleHAiOjE3OTY3MTM0ODEsImYiOjkxMDA4MDAsInMiOiJkNTIzYjUxNC1lODYxLTQ5NzItYmI5Ni05Y2M3MmY5OWVlMWUiLCJ1Ijo5MTAwMDA3fQ.erCcrLeFykivWR63zqJFGnQcXFBCsc_a6NW2yCop-J8",
+			"vttUrl": "/stream/d523b514-e861-4972-bb96-9cc72f99ee1e/subs/3.vtt?t=eyJleHAiOjE3OTY3MTM0ODEsImYiOjkxMDA4MDAsInMiOiJkNTIzYjUxNC1lODYxLTQ5NzItYmI5Ni05Y2M3MmY5OWVlMWUiLCJ1Ijo5MTAwMDA3fQ.erCcrLeFykivWR63zqJFGnQcXFBCsc_a6NW2yCop-J8",
+			"assUrl": "/stream/d523b514-e861-4972-bb96-9cc72f99ee1e/subs/3.ass?t=eyJleHAiOjE3OTY3MTM0ODEsImYiOjkxMDA4MDAsInMiOiJkNTIzYjUxNC1lODYxLTQ5NzItYmI5Ni05Y2M3MmY5OWVlMWUiLCJ1Ijo5MTAwMDA3fQ.erCcrLeFykivWR63zqJFGnQcXFBCsc_a6NW2yCop-J8",
+			"supUrl": null,
+			"offsetMs": 250
+		},
+		{
+			"index": 4,
+			"language": "en",
+			"title": null,
+			"codec": "hdmv_pgs_subtitle",
+			"forced": false,
+			"hearingImpaired": true,
+			"default": false,
+			"external": false,
+			"format": "pgs",
+			"trackKey": "s:4",
+			"url": null,
+			"vttUrl": null,
+			"assUrl": null,
+			"supUrl": "/stream/d523b514-e861-4972-bb96-9cc72f99ee1e/subs/4.sup?t=eyJleHAiOjE3OTY3MTM0ODEsImYiOjkxMDA4MDAsInMiOiJkNTIzYjUxNC1lODYxLTQ5NzItYmI5Ni05Y2M3MmY5OWVlMWUiLCJ1Ijo5MTAwMDA3fQ.erCcrLeFykivWR63zqJFGnQcXFBCsc_a6NW2yCop-J8",
+			"offsetMs": 0
+		},
+		{
+			"index": 10000,
+			"language": "en",
+			"title": null,
+			"codec": "subrip",
+			"forced": false,
+			"hearingImpaired": false,
+			"default": false,
+			"external": true,
+			"format": "text",
+			"trackKey": "f:Wtst Show One S01E02.en.srt",
+			"url": "/stream/d523b514-e861-4972-bb96-9cc72f99ee1e/subs/10000.vtt?t=eyJleHAiOjE3OTY3MTM0ODEsImYiOjkxMDA4MDAsInMiOiJkNTIzYjUxNC1lODYxLTQ5NzItYmI5Ni05Y2M3MmY5OWVlMWUiLCJ1Ijo5MTAwMDA3fQ.erCcrLeFykivWR63zqJFGnQcXFBCsc_a6NW2yCop-J8",
+			"vttUrl": "/stream/d523b514-e861-4972-bb96-9cc72f99ee1e/subs/10000.vtt?t=eyJleHAiOjE3OTY3MTM0ODEsImYiOjkxMDA4MDAsInMiOiJkNTIzYjUxNC1lODYxLTQ5NzItYmI5Ni05Y2M3MmY5OWVlMWUiLCJ1Ijo5MTAwMDA3fQ.erCcrLeFykivWR63zqJFGnQcXFBCsc_a6NW2yCop-J8",
+			"assUrl": null,
+			"supUrl": null,
+			"offsetMs": 0
+		}
+	],
+	"fontsUrl": "/stream/d523b514-e861-4972-bb96-9cc72f99ee1e/fonts?t=eyJleHAiOjE3OTY3MTM0ODEsImYiOjkxMDA4MDAsInMiOiJkNTIzYjUxNC1lODYxLTQ5NzItYmI5Ni05Y2M3MmY5OWVlMWUiLCJ1Ijo5MTAwMDA3fQ.erCcrLeFykivWR63zqJFGnQcXFBCsc_a6NW2yCop-J8",
+	"fonts": [
+		{
+			"name": "Body.ttf",
+			"mimetype": "font/ttf",
+			"url": "/stream/fonts/9100800/5?v=f2cae60c107d54a0&t=eyJleHAiOjE3OTY2ODgwMDAsImYiOjkxMDA4MDAsImsiOiJmb250IiwidSI6OTEwMDAwN30.R0Sbn_TYB_qR_2o8nUkq5OKAICv5YHlQiGMmcgKbNpk"
+		}
+	],
+	"subtitleStyle": {
+		"size": "medium",
+		"color": "#ffffff",
+		"background": "shadow",
+		"position": "bottom"
+	},
+	"chapters": [
+		{
+			"start": 0.0,
+			"end": 20.0,
+			"title": "Opening"
+		},
+		{
+			"start": 20.0,
+			"end": 50.0,
+			"title": "Part one"
+		},
+		{
+			"start": 50.0,
+			"end": 60.0,
+			"title": "Credits"
+		}
+	],
+	"selectedAudioIndex": 1,
+	"selectedSubtitleIndex": 10000,
+	"next": {
+		"mediaType": "episode",
+		"mediaId": 9100903,
+		"title": "S1E3 Wtst Episode 3",
+		"imageUrl": "https://image.tmdb.org/t/p/w1280/still3.jpg"
+	},
+	"quality": {
+		"source": {
+			"width": 320,
+			"height": 240,
+			"bitrate": 901233,
+			"hdrType": "SDR",
+			"dolbyVisionProfile": null
+		},
+		"cap": null,
+		"remote": false,
+		"rungs": [
+			{
+				"name": "v",
+				"height": 240,
+				"bitrate": 901233
+			}
+		],
+		"toneMap": false,
+		"toneMapMethod": null,
+		"dolbyVisionReshape": false
+	},
+	"autoplayNext": true,
+	"showPreferences": {
+		"showType": "show",
+		"showId": 9100077,
+		"autoplayNext": null,
+		"profileAutoplayNext": true,
+		"effectiveAutoplayNext": true,
+		"audioLanguage": null,
+		"subtitle": null
+	},
+	"listen": false,
+	"ambientMode": false,
+	"spoilerFree": false,
+	"markers": [
+		{
+			"kind": "intro",
+			"start": 5.0,
+			"end": 20.0
+		},
+		{
+			"kind": "credits",
+			"start": 50.0,
+			"end": 60.0
+		}
+	],
+	"thumbnails": {
+		"interval": 2,
+		"columns": 10,
+		"rows": 10,
+		"tileWidth": 320,
+		"tileHeight": 240,
+		"sheets": [
+			"/stream/d523b514-e861-4972-bb96-9cc72f99ee1e/thumbs/0.webp?t=eyJleHAiOjE3OTY3MTM0ODEsImYiOjkxMDA4MDAsInMiOiJkNTIzYjUxNC1lODYxLTQ5NzItYmI5Ni05Y2M3MmY5OWVlMWUiLCJ1Ijo5MTAwMDA3fQ.erCcrLeFykivWR63zqJFGnQcXFBCsc_a6NW2yCop-J8"
+		]
+	}
+}

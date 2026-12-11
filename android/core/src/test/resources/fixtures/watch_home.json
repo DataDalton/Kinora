@@ -1,0 +1,436 @@
+{
+	"rows": [
+		{
+			"id": "continue",
+			"title": "Continue Watching",
+			"kind": "continue",
+			"items": [
+				{
+					"mediaType": "movie",
+					"id": 9100040,
+					"title": "Wtst Alpha Action",
+					"subtitle": null,
+					"year": 1995,
+					"posterPath": "/new.jpg",
+					"backdropPath": "/newb.jpg",
+					"stillPath": null,
+					"frameUrl": null,
+					"progress": {
+						"position": 600.0,
+						"duration": 6000.0,
+						"watched": false
+					},
+					"playable": true,
+					"badge": null
+				}
+			],
+			"more": false
+		},
+		{
+			"id": "nextup",
+			"title": "Next Up",
+			"kind": "nextup",
+			"items": [
+				{
+					"mediaType": "episode",
+					"id": 9100902,
+					"title": "Wtst Show One",
+					"subtitle": "S1E2 Wtst Episode 2",
+					"year": 2020,
+					"posterPath": "/show.jpg",
+					"backdropPath": "/showb.jpg",
+					"stillPath": "/still2.jpg",
+					"frameUrl": null,
+					"progress": null,
+					"playable": true,
+					"badge": null,
+					"show": {
+						"type": "show",
+						"id": 9100077,
+						"title": "Wtst Show One"
+					}
+				}
+			],
+			"more": false
+		},
+		{
+			"id": "coming",
+			"title": "Coming This Week",
+			"kind": "coming",
+			"items": [
+				{
+					"mediaType": "episode",
+					"id": 9100904,
+					"title": "Wtst Show One",
+					"subtitle": "S1E4 Wtst Episode 4",
+					"year": 2026,
+					"posterPath": "/show.jpg",
+					"backdropPath": "/showb.jpg",
+					"stillPath": "/still4.jpg",
+					"frameUrl": null,
+					"progress": null,
+					"playable": false,
+					"badge": "Tuesday",
+					"show": {
+						"type": "show",
+						"id": 9100077,
+						"title": "Wtst Show One"
+					}
+				}
+			],
+			"more": false
+		},
+		{
+			"id": "recent-movies",
+			"title": "Recently Added Movies",
+			"kind": "recent",
+			"items": [
+				{
+					"mediaType": "movie",
+					"id": 9100040,
+					"title": "Wtst Alpha Action",
+					"subtitle": null,
+					"year": 1995,
+					"posterPath": "/new.jpg",
+					"backdropPath": "/newb.jpg",
+					"stillPath": null,
+					"frameUrl": null,
+					"progress": {
+						"position": 600.0,
+						"duration": 6000.0,
+						"watched": false
+					},
+					"playable": true,
+					"badge": null
+				},
+				{
+					"mediaType": "movie",
+					"id": 9100041,
+					"title": "Wtst Beta Action",
+					"subtitle": null,
+					"year": 1990,
+					"posterPath": "/old.jpg",
+					"backdropPath": "/oldb.jpg",
+					"stillPath": null,
+					"frameUrl": null,
+					"progress": null,
+					"playable": true,
+					"badge": null
+				}
+			],
+			"more": false
+		},
+		{
+			"id": "recent-shows",
+			"title": "Recently Added Shows",
+			"kind": "recent",
+			"items": [
+				{
+					"mediaType": "show",
+					"id": 9100077,
+					"title": "Wtst Show One",
+					"subtitle": null,
+					"year": 2020,
+					"posterPath": "/show.jpg",
+					"backdropPath": "/showb.jpg",
+					"stillPath": null,
+					"frameUrl": null,
+					"progress": null,
+					"playable": true,
+					"badge": null
+				}
+			],
+			"more": false
+		},
+		{
+			"id": "recent-anime",
+			"title": "Recently Added Anime",
+			"kind": "recent",
+			"items": [
+				{
+					"mediaType": "anime",
+					"id": 9100031,
+					"title": "Wtst Anime",
+					"subtitle": null,
+					"year": 2015,
+					"posterPath": "https://s4.anilist.co/file/anime.jpg",
+					"backdropPath": null,
+					"stillPath": null,
+					"frameUrl": null,
+					"progress": null,
+					"playable": true,
+					"badge": null
+				}
+			],
+			"more": false
+		},
+		{
+			"id": "recent-albums",
+			"title": "Recently Added Albums",
+			"kind": "recent",
+			"items": [
+				{
+					"mediaType": "album",
+					"id": 9100012,
+					"title": "Wtst Album Clean",
+					"subtitle": "Wtst Artist",
+					"year": 2018,
+					"posterPath": "https://cdn.example/clean.jpg",
+					"backdropPath": null,
+					"stillPath": null,
+					"frameUrl": null,
+					"progress": null,
+					"playable": true,
+					"badge": null
+				}
+			],
+			"more": false
+		},
+		{
+			"id": "collection:9100005",
+			"title": "Wtst Pinned",
+			"kind": "collection",
+			"items": [
+				{
+					"mediaType": "movie",
+					"id": 9100040,
+					"title": "Wtst Alpha Action",
+					"subtitle": null,
+					"year": 1995,
+					"posterPath": "/new.jpg",
+					"backdropPath": "/newb.jpg",
+					"stillPath": null,
+					"frameUrl": null,
+					"progress": {
+						"position": 600.0,
+						"duration": 6000.0,
+						"watched": false
+					},
+					"playable": true,
+					"badge": null
+				},
+				{
+					"mediaType": "movie",
+					"id": 9100041,
+					"title": "Wtst Beta Action",
+					"subtitle": null,
+					"year": 1990,
+					"posterPath": "/old.jpg",
+					"backdropPath": "/oldb.jpg",
+					"stillPath": null,
+					"frameUrl": null,
+					"progress": null,
+					"playable": true,
+					"badge": null
+				}
+			],
+			"more": false
+		},
+		{
+			"id": "collection:9100006",
+			"title": "Wtst Holidays",
+			"kind": "collection",
+			"items": [
+				{
+					"mediaType": "movie",
+					"id": 9100040,
+					"title": "Wtst Alpha Action",
+					"subtitle": null,
+					"year": 1995,
+					"posterPath": "/new.jpg",
+					"backdropPath": "/newb.jpg",
+					"stillPath": null,
+					"frameUrl": null,
+					"progress": {
+						"position": 600.0,
+						"duration": 6000.0,
+						"watched": false
+					},
+					"playable": true,
+					"badge": null
+				},
+				{
+					"mediaType": "movie",
+					"id": 9100041,
+					"title": "Wtst Beta Action",
+					"subtitle": null,
+					"year": 1990,
+					"posterPath": "/old.jpg",
+					"backdropPath": "/oldb.jpg",
+					"stillPath": null,
+					"frameUrl": null,
+					"progress": null,
+					"playable": true,
+					"badge": null
+				},
+				{
+					"mediaType": "anime",
+					"id": 9100031,
+					"title": "Wtst Anime",
+					"subtitle": null,
+					"year": 2015,
+					"posterPath": "https://s4.anilist.co/file/anime.jpg",
+					"backdropPath": null,
+					"stillPath": null,
+					"frameUrl": null,
+					"progress": null,
+					"playable": true,
+					"badge": null
+				}
+			],
+			"more": false
+		},
+		{
+			"id": "quick:unseen:Wtst Action",
+			"title": "A Wtst Action Title You Have Not Seen",
+			"kind": "pick",
+			"items": [
+				{
+					"mediaType": "movie",
+					"id": 9100040,
+					"title": "Wtst Alpha Action",
+					"subtitle": null,
+					"year": 1995,
+					"posterPath": "/new.jpg",
+					"backdropPath": "/newb.jpg",
+					"stillPath": null,
+					"frameUrl": null,
+					"progress": {
+						"position": 600.0,
+						"duration": 6000.0,
+						"watched": false
+					},
+					"playable": true,
+					"badge": null
+				},
+				{
+					"mediaType": "movie",
+					"id": 9100041,
+					"title": "Wtst Beta Action",
+					"subtitle": null,
+					"year": 1990,
+					"posterPath": "/old.jpg",
+					"backdropPath": "/oldb.jpg",
+					"stillPath": null,
+					"frameUrl": null,
+					"progress": null,
+					"playable": true,
+					"badge": null
+				},
+				{
+					"mediaType": "anime",
+					"id": 9100031,
+					"title": "Wtst Anime",
+					"subtitle": null,
+					"year": 2015,
+					"posterPath": "https://s4.anilist.co/file/anime.jpg",
+					"backdropPath": null,
+					"stillPath": null,
+					"frameUrl": null,
+					"progress": null,
+					"playable": true,
+					"badge": null
+				}
+			],
+			"more": false
+		},
+		{
+			"id": "genre:Wtst Action",
+			"title": "Wtst Action",
+			"kind": "genre",
+			"items": [
+				{
+					"mediaType": "movie",
+					"id": 9100040,
+					"title": "Wtst Alpha Action",
+					"subtitle": null,
+					"year": 1995,
+					"posterPath": "/new.jpg",
+					"backdropPath": "/newb.jpg",
+					"stillPath": null,
+					"frameUrl": null,
+					"progress": {
+						"position": 600.0,
+						"duration": 6000.0,
+						"watched": false
+					},
+					"playable": true,
+					"badge": null
+				},
+				{
+					"mediaType": "movie",
+					"id": 9100041,
+					"title": "Wtst Beta Action",
+					"subtitle": null,
+					"year": 1990,
+					"posterPath": "/old.jpg",
+					"backdropPath": "/oldb.jpg",
+					"stillPath": null,
+					"frameUrl": null,
+					"progress": null,
+					"playable": true,
+					"badge": null
+				},
+				{
+					"mediaType": "anime",
+					"id": 9100031,
+					"title": "Wtst Anime",
+					"subtitle": null,
+					"year": 2015,
+					"posterPath": "https://s4.anilist.co/file/anime.jpg",
+					"backdropPath": null,
+					"stillPath": null,
+					"frameUrl": null,
+					"progress": null,
+					"playable": true,
+					"badge": null
+				}
+			],
+			"more": false
+		},
+		{
+			"id": "genre:Wtst Drama",
+			"title": "Wtst Drama",
+			"kind": "genre",
+			"items": [
+				{
+					"mediaType": "show",
+					"id": 9100077,
+					"title": "Wtst Show One",
+					"subtitle": null,
+					"year": 2020,
+					"posterPath": "/show.jpg",
+					"backdropPath": "/showb.jpg",
+					"stillPath": null,
+					"frameUrl": null,
+					"progress": null,
+					"playable": true,
+					"badge": null
+				}
+			],
+			"more": false
+		},
+		{
+			"id": "genre:Wtst Rock",
+			"title": "Wtst Rock",
+			"kind": "genre",
+			"items": [
+				{
+					"mediaType": "album",
+					"id": 9100012,
+					"title": "Wtst Album Clean",
+					"subtitle": "Wtst Artist",
+					"year": 2018,
+					"posterPath": "https://cdn.example/clean.jpg",
+					"backdropPath": null,
+					"stillPath": null,
+					"frameUrl": null,
+					"progress": null,
+					"playable": true,
+					"badge": null
+				}
+			],
+			"more": false
+		}
+	]
+}

@@ -1,0 +1,57 @@
+{
+	"username": "watch-viewer",
+	"id": 9100007,
+	"isActive": true,
+	"groups": [
+		{
+			"id": 4,
+			"name": "requester",
+			"displayName": "Requester",
+			"description": "Can request new media and view library",
+			"color": "#059669",
+			"priority": 40
+		}
+	],
+	"permissions": [
+		"shows.view",
+		"playback.clips",
+		"shows.request",
+		"music.view",
+		"playback.transcode",
+		"movies.request",
+		"movies.play",
+		"playback.download_device",
+		"subtitles.download",
+		"users.password.self",
+		"anime.view",
+		"anime.request",
+		"music.play",
+		"anime.play",
+		"playback.party_host",
+		"shows.play",
+		"movies.view",
+		"music.request"
+	],
+	"createdAt": "2026-12-01T18:22:41",
+	"updatedAt": "2026-12-01T18:22:41",
+	"sessionId": "091e2647-c9ca-40c6-b689-d3a832270aca",
+	"canApproveRequests": false,
+	"canRequestMedia": true,
+	"mediaPermissionPrefixes": {
+		"movie": "movies",
+		"show": "shows",
+		"anime": "anime",
+		"artist": "music",
+		"album": "music",
+		"track": "music",
+		"movies": "movies",
+		"shows": "shows",
+		"tv": "shows",
+		"episode": "shows",
+		"music": "music",
+		"albums": "music",
+		"artists": "music",
+		"tracks": "music"
+	},
+	"email": null
+}

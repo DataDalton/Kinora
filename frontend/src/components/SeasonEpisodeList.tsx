@@ -21,6 +21,13 @@ import {
 } from "lucide-react";
 import { formatBytes } from "@/lib/format";
 import { seasonEpisodesKey, showSeasonsKey } from "@/lib/mediaQueries";
+import {
+	EpisodePlayControls,
+	useSeriesProgress,
+	WatchProgressBar,
+} from "@/components/player/PlayButtons";
+import { progressKey, type WatchProgress } from "@/lib/api/playback";
+import DeviceDownloadButton from "@/components/offline/DeviceDownloadButton";
 
 interface Episode {
 	id: number;
@@ -55,6 +62,8 @@ interface SeasonEpisodeListProps {
 	tmdbImageBaseUrl?: string;
 	onSearchSeason?: (seasonNumber: number) => void;
 	onSearchEpisode?: (seasonNumber: number, episodeNumber: number) => void;
+	// Shows play buttons, watch progress and the watched toggle on episode rows.
+	canPlay?: boolean;
 }
 
 const TMDB_IMAGE_BASE = "https://image.tmdb.org/t/p";
@@ -69,6 +78,10 @@ const formatDate = (dateStr: string | null): string => {
 	});
 };
 
+// Season 0 holds a show's specials.
+const seasonLabel = (seasonNumber: number): string =>
+	seasonNumber === 0 ? "Specials" : `Season ${seasonNumber}`;
+
 const isAired = (dateStr: string | null): boolean => {
 	if (!dateStr) return false;
 	return new Date(dateStr) <= new Date();
@@ -80,6 +93,7 @@ export default function SeasonEpisodeList({
 	tmdbImageBaseUrl = TMDB_IMAGE_BASE,
 	onSearchSeason,
 	onSearchEpisode,
+	canPlay = false,
 }: SeasonEpisodeListProps) {
 	const [expandedSeasons, setExpandedSeasons] = useState<Set<number>>(
 		new Set(),
@@ -158,6 +172,12 @@ export default function SeasonEpisodeList({
 			enabled: isExpanded,
 		});
 
+		const { data: episodeProgress } = useSeriesProgress(
+			"show",
+			showId,
+			canPlay && isExpanded,
+		);
+
 		const downloadedCount = episodes?.filter((e) => e.has_file).length || 0;
 		const monitoredCount = episodes?.filter((e) => e.monitored).length || 0;
 		const totalEpisodes = episodes?.length || season.episode_count;
@@ -193,15 +213,15 @@ export default function SeasonEpisodeList({
 					<div className="flex-1 min-w-0">
 						<div className="flex items-center gap-2">
 							<h3 className="font-medium">
-								{season.season_number === 0
-									? "Specials"
-									: `Season ${season.season_number}`}
+								{seasonLabel(season.season_number)}
 							</h3>
-							{season.title && (
-								<span className="text-sm text-muted-foreground truncate">
-									- {season.title}
-								</span>
-							)}
+							{season.title &&
+								season.title !==
+									seasonLabel(season.season_number) && (
+									<span className="text-sm text-muted-foreground truncate">
+										- {season.title}
+									</span>
+								)}
 						</div>
 						<div className="flex items-center gap-3 mt-1 text-sm text-muted-foreground">
 							<span className="flex items-center gap-1">
@@ -253,6 +273,19 @@ export default function SeasonEpisodeList({
 							)}
 						</button>
 
+						{canPlay && (
+							<DeviceDownloadButton
+								variant="icon"
+								target={{
+									kind: "season",
+									showType: "show",
+									showId,
+									seasonNumber: season.season_number,
+								}}
+								title={seasonLabel(season.season_number)}
+							/>
+						)}
+
 						{onSearchSeason && (
 							<button
 								onClick={() =>
@@ -295,6 +328,14 @@ export default function SeasonEpisodeList({
 												: undefined
 										}
 										tmdbImageBaseUrl={tmdbImageBaseUrl}
+										progress={
+											episodeProgress?.[
+												progressKey(
+													"episode",
+													episode.id,
+												)
+											]
+										}
 									/>
 								))}
 							</div>
@@ -314,16 +355,24 @@ export default function SeasonEpisodeList({
 		onToggleMonitor,
 		onSearch,
 		tmdbImageBaseUrl,
+		progress,
 	}: {
 		episode: Episode;
 		onToggleMonitor: (monitored: boolean) => void;
 		onSearch?: () => void;
 		tmdbImageBaseUrl: string;
+		progress?: WatchProgress;
 	}) => {
 		const aired = isAired(episode.air_date);
 
 		return (
-			<div className="flex items-center gap-4 p-3 hover:bg-muted/30 transition">
+			<div className="relative flex items-center gap-4 p-3 hover:bg-muted/30 transition">
+				{canPlay && (
+					<WatchProgressBar
+						progress={progress}
+						className="absolute bottom-0 left-0 right-0"
+					/>
+				)}
 				<div className="w-8 text-center">
 					<span className="text-sm font-medium text-muted-foreground">
 						{episode.episode_number}
@@ -381,6 +430,18 @@ export default function SeasonEpisodeList({
 				</div>
 
 				<div className="flex items-center gap-1">
+					{canPlay && (
+						<EpisodePlayControls
+							mediaType="episode"
+							mediaId={episode.id}
+							hasFile={episode.has_file}
+							progress={progress}
+							label={
+								episode.title ||
+								`Episode ${episode.episode_number}`
+							}
+						/>
+					)}
 					<button
 						onClick={() => onToggleMonitor(!episode.monitored)}
 						className={`p-1.5 rounded transition cursor-pointer ${

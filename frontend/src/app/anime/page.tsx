@@ -12,6 +12,8 @@ import PageHeader from "@/components/PageHeader";
 import BulkSelectionToolbar from "@/components/BulkSelectionToolbar";
 import { MediaStatusBadge } from "@/components/StatusBadge";
 import { pageWidthClass, posterGridStyle } from "@/lib/pageLayout";
+import GenreFilter, { useGenreFilter } from "@/components/GenreFilter";
+import { REPEATED_PARAMS } from "@/lib/genres";
 
 interface Tag {
 	id: number;
@@ -40,6 +42,8 @@ export default function AnimePage() {
 	const [page, setPage] = useState(1);
 	const [statusFilter, setStatusFilter] = useState<string>("all");
 	const [searchQuery, setSearchQuery] = useState("");
+	// Chosen genres, all of which must match. A genre link from a detail page fills them.
+	const [genreFilter, changeGenreFilter] = useGenreFilter(() => setPage(1));
 	const [showImportModal, setShowImportModal] = useState(false);
 	// Library import scans server folders, so the backend allows it for admins only.
 	const { isAdmin, canManage } = usePermissions();
@@ -49,7 +53,7 @@ export default function AnimePage() {
 	const queryClient = useQueryClient();
 
 	const { data, isLoading } = useQuery({
-		queryKey: ["anime", page, statusFilter, searchQuery],
+		queryKey: ["anime", page, statusFilter, searchQuery, genreFilter],
 		queryFn: async () => {
 			const params: any = { page, limit: 20 };
 			if (statusFilter !== "all") {
@@ -58,7 +62,13 @@ export default function AnimePage() {
 			if (searchQuery.trim()) {
 				params.search = searchQuery.trim();
 			}
-			const response = await api.get("/anime", { params });
+			if (genreFilter.length > 0) {
+				params.genre = genreFilter;
+			}
+			const response = await api.get("/anime", {
+				params,
+				paramsSerializer: REPEATED_PARAMS,
+			});
 			return response.data;
 		},
 	});
@@ -202,6 +212,11 @@ export default function AnimePage() {
 					>
 						Downloading
 					</button>
+					<GenreFilter
+						library="anime"
+						selected={genreFilter}
+						onChange={changeGenreFilter}
+					/>
 				</div>
 
 				{/* Bulk actions need manage permission for the media type */}

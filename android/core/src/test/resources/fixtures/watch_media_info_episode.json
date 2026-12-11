@@ -1,0 +1,119 @@
+{
+	"mediaType": "episode",
+	"id": 9100902,
+	"files": [
+		{
+			"fileId": 9100800,
+			"fileName": "Wtst Show One S01E02.mkv",
+			"path": null,
+			"container": "MKV",
+			"size": 6761620,
+			"duration": 60.021,
+			"bitrate": 901233,
+			"badges": ["SD", "Stereo"],
+			"video": {
+				"codec": "H264",
+				"profile": "Constrained Baseline",
+				"width": 320,
+				"height": 240,
+				"resolution": "SD",
+				"hdr": null,
+				"dolbyVisionProfile": null,
+				"bitDepth": 8,
+				"frameRate": 24.0,
+				"bitrate": null
+			},
+			"audioTracks": [
+				{
+					"index": 1,
+					"language": "en",
+					"title": null,
+					"codec": "AAC",
+					"profile": "LC",
+					"channels": 2,
+					"channelLayout": "Stereo",
+					"bitrate": null,
+					"default": false
+				}
+			],
+			"subtitleTracks": [
+				{
+					"index": 2,
+					"language": "en",
+					"title": null,
+					"codec": "SUBRIP",
+					"forced": false,
+					"hearingImpaired": false,
+					"default": false,
+					"external": false
+				},
+				{
+					"index": 3,
+					"language": "ja",
+					"title": "Signs",
+					"codec": "ASS",
+					"forced": true,
+					"hearingImpaired": false,
+					"default": false,
+					"external": false
+				},
+				{
+					"index": 4,
+					"language": "en",
+					"title": null,
+					"codec": "HDMV_PGS_SUBTITLE",
+					"forced": false,
+					"hearingImpaired": true,
+					"default": false,
+					"external": false
+				},
+				{
+					"index": null,
+					"language": "en",
+					"title": null,
+					"codec": "SUBRIP",
+					"forced": false,
+					"hearingImpaired": false,
+					"default": false,
+					"external": true
+				}
+			]
+		},
+		{
+			"fileId": 9100806,
+			"fileName": "Wtst Show One S01E02 - v2.mkv",
+			"path": null,
+			"container": "MKV",
+			"size": 4096,
+			"duration": 6060.0,
+			"bitrate": null,
+			"badges": ["SD", "Stereo"],
+			"video": {
+				"codec": "H264",
+				"profile": null,
+				"width": 160,
+				"height": 120,
+				"resolution": "SD",
+				"hdr": null,
+				"dolbyVisionProfile": null,
+				"bitDepth": null,
+				"frameRate": null,
+				"bitrate": null
+			},
+			"audioTracks": [
+				{
+					"index": 1,
+					"language": "en",
+					"title": null,
+					"codec": "AAC",
+					"profile": null,
+					"channels": 2,
+					"channelLayout": "Stereo",
+					"bitrate": null,
+					"default": true
+				}
+			],
+			"subtitleTracks": []
+		}
+	]
+}

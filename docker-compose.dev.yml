@@ -2,15 +2,16 @@
 # this checkout instead of pulling them from GHCR, and mounts the backend source into the
 # containers. Everything else comes from docker-compose.yml.
 #
-# Enable it by adding this line to the .env next to the compose files:
-#   COMPOSE_FILE=docker-compose.yml;docker-compose.dev.yml
+# Enable it by passing it after the main compose file to every docker compose command:
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d --build
 # or, for the stack with Jellyfin:
-#   COMPOSE_FILE=docker-compose.jellyfin.yml;docker-compose.dev.yml
-# Use : instead of ; as the separator on Linux and macOS.
+#   docker compose -f docker-compose.jellyfin.yml -f docker-compose.dev.yml up -d --build
 
 x-backend-build: &backend_build
   context: ./backend
   dockerfile: ../docker/backend.Dockerfile
+  args:
+    INSTALL_TEST_TOOLS: "true"
 
 # Backend source mounted over the image's copy, with the image's virtualenv kept in place.
 x-backend-source: &backend_source
@@ -49,6 +50,27 @@ services:
     build: *backend_build
     pull_policy: never
     volumes: *backend_source
+
+  stream:
+    image: kinora-stream
+    build: *backend_build
+    pull_policy: never
+    volumes: *backend_source
+
+  pool:
+    image: kinora-pool
+    build: *backend_build
+    pull_policy: never
+    volumes: *backend_source
+
+  lan-announcer:
+    image: kinora-lan-announcer
+    build: *backend_build
+    pull_policy: never
+    volumes:
+      - lan-discovery:/lan-discovery
+      - ./backend:/app
+      - /app/.venv
 
   frontend:
     image: kinora-frontend

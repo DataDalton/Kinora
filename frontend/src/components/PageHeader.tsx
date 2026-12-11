@@ -9,6 +9,8 @@ interface PageHeaderProps {
 	children?: React.ReactNode;
 	// Matches the page body below, so the title lines up with the content.
 	width?: PageWidth;
+	// Detail pages pass the item's backdrop, which fills the header behind the title.
+	backdropUrl?: string | null;
 }
 
 const colorMap: Record<string, string> = {
@@ -39,18 +41,28 @@ export default function PageHeader({
 	gradientTo = "zinc-600/10",
 	children,
 	width = "narrow",
+	backdropUrl,
 }: PageHeaderProps) {
 	const fromColor = colorMap[gradientFrom] || colorMap["slate-600/10"];
 	const viaColor = colorMap[gradientVia] || colorMap["gray-600/10"];
 	const toColor = colorMap[gradientTo] || colorMap["zinc-600/10"];
 
+	const tint = `linear-gradient(to right, ${fromColor}, ${viaColor}, ${toColor})`;
+	// The backdrop fades into the page background toward the title side and the bottom
+	// edge, so the title and description stay readable over any image.
 	const gradientStyle = {
-		backgroundImage: `linear-gradient(to right, ${fromColor}, ${viaColor}, ${toColor})`,
+		backgroundImage: backdropUrl
+			? `${tint}, linear-gradient(to right, rgba(10, 10, 10, 0.95), rgba(10, 10, 10, 0.7) 50%, rgba(10, 10, 10, 0.3)), linear-gradient(to top, rgba(10, 10, 10, 0.9), transparent 60%), url("${backdropUrl}")`
+			: tint,
+		backgroundSize: "cover",
+		backgroundPosition: "center 25%",
 	};
 
 	return (
 		<div style={gradientStyle} className="border-b-2 border-border">
-			<div className={`${pageWidthClass(width)} py-8`}>
+			<div
+				className={`${pageWidthClass(width)} ${backdropUrl ? "py-16" : "py-8"}`}
+			>
 				<div
 					className={
 						children ? "flex justify-between items-start" : ""

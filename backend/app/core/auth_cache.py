@@ -14,10 +14,15 @@ seconds, so a request normally performs a single Dragonfly read (the identity),
 not two. The process that performs a bump sees it instantly; other worker
 processes converge within the refresh window. The TTL is only a safety net for
 changes that bypass the API (for example direct database edits).
+
+The state of the session a token names (revoked or not) is cached beside the identity and
+read in the same round trip. Revocation writes the revoked state directly, so a revoked
+token is refused on its next request in every process.
 """
 
+import json
 import time
-from typing import Optional, Dict, Any
+from typing import Any, Dict, Optional, Tuple
 
 from app.core.cache import getCacheClient, cacheGet, cacheSet, cacheIncr
 
@@ -91,3 +96,67 @@ async def setCachedAuthUser(username: str, payload: Dict[str, Any]) -> None:
         {"_ver": version, "user": payload},
         expire=AUTH_CACHE_TTL,
     )
+
+
+# Session states live as long as identities. Revocation overwrites the state at once, so the TTL
+# only bounds how long a revocation made outside the API goes unnoticed.
+SESSION_STATE_TTL = AUTH_CACHE_TTL
+
+
+def sessionStateKey(sessionId: str) -> str:
+    return f"auth:session:{sessionId}"
+
+
+async def getCachedAuthState(
+    username: str, sessionId: Optional[str]
+) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    """
+    The cached identity payload for a username and the cached state of a session, read in one
+    round trip. Either part is None on a miss, and both are None when Dragonfly is unavailable.
+    """
+    if not sessionId:
+        return await getCachedAuthUser(username), None
+    try:
+        client = await getCacheClient()
+        if not client:
+            return None, None
+        rawUser, rawSession = await client.mget(f"auth:user:{username}", sessionStateKey(sessionId))
+    except Exception:
+        return None, None
+
+    payload = None
+    cachedUser = _loadJson(rawUser)
+    if isinstance(cachedUser, dict) and cachedUser.get("_ver") == await _getAuthVersion():
+        user = cachedUser.get("user")
+        payload = user if isinstance(user, dict) else None
+
+    state = _loadJson(rawSession)
+    return payload, state if isinstance(state, dict) else None
+
+
+def _loadJson(raw: Any) -> Any:
+    if not raw:
+        return None
+    try:
+        return json.loads(raw)
+    except TypeError, ValueError:
+        return None
+
+
+async def setCachedSessionState(sessionId: str, userId: int, revoked: bool, onlyIfMissing: bool = False) -> None:
+    """
+    Store whether a session is revoked. onlyIfMissing keeps an existing entry, so a state read
+    from the database just before a revocation cannot overwrite the revoked marker.
+    """
+    try:
+        client = await getCacheClient()
+        if not client:
+            return
+        await client.set(
+            sessionStateKey(sessionId),
+            json.dumps({"userId": userId, "revoked": revoked}),
+            ex=SESSION_STATE_TTL,
+            nx=onlyIfMissing,
+        )
+    except Exception:
+        pass

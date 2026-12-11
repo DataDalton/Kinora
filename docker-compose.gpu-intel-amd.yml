@@ -1,0 +1,29 @@
+# Intel and AMD GPU add-on, merged on top of docker-compose.yml or docker-compose.jellyfin.yml.
+# It passes /dev/dri to the services that convert video, so playback and transcoding rules
+# decode, scale, tone map and encode on the GPU through VAAPI, Quick Sync, OpenCL or Vulkan.
+# Linux hosts only, since Docker Desktop cannot pass these GPUs through.
+#
+#   docker compose -f docker-compose.jellyfin.yml -f docker-compose.gpu-intel-amd.yml up -d
+#
+# Pass the same -f files to every docker compose command for this stack.
+#
+# The host's render group id differs between distributions, so the containers start as root
+# and the image's entrypoint adds the groups that own /dev/dri to the PUID and PGID user,
+# then drops root before Kinora starts.
+
+x-intel-amd-gpu: &intel_amd_gpu
+  user: "0:0"
+  devices:
+    - /dev/dri:/dev/dri
+  group_add:
+    - video
+    - render
+  environment:
+    PUID: ${PUID:-1000}
+    PGID: ${PGID:-1000}
+
+services:
+  backend: *intel_amd_gpu
+  celery-transcode: *intel_amd_gpu
+  stream: *intel_amd_gpu
+  pool: *intel_amd_gpu

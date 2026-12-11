@@ -1,0 +1,78 @@
+{
+	"mediaType": "movie",
+	"id": 9100040,
+	"files": [
+		{
+			"fileId": 9100801,
+			"fileName": "Wtst Alpha Action (1995).mkv",
+			"path": null,
+			"container": "MKV",
+			"size": 8192,
+			"duration": 6060.0,
+			"bitrate": null,
+			"badges": ["720p", "Stereo"],
+			"video": {
+				"codec": "H264",
+				"profile": null,
+				"width": 1280,
+				"height": 720,
+				"resolution": "720p",
+				"hdr": null,
+				"dolbyVisionProfile": null,
+				"bitDepth": null,
+				"frameRate": null,
+				"bitrate": null
+			},
+			"audioTracks": [
+				{
+					"index": 1,
+					"language": "en",
+					"title": null,
+					"codec": "AAC",
+					"profile": null,
+					"channels": 2,
+					"channelLayout": "Stereo",
+					"bitrate": null,
+					"default": true
+				}
+			],
+			"subtitleTracks": []
+		},
+		{
+			"fileId": 9100805,
+			"fileName": "Wtst Alpha Action (1995) - Extended.mkv",
+			"path": null,
+			"container": "MKV",
+			"size": 16384,
+			"duration": 6060.0,
+			"bitrate": null,
+			"badges": ["1080p", "Stereo"],
+			"video": {
+				"codec": "H264",
+				"profile": null,
+				"width": 1920,
+				"height": 1080,
+				"resolution": "1080p",
+				"hdr": null,
+				"dolbyVisionProfile": null,
+				"bitDepth": null,
+				"frameRate": null,
+				"bitrate": null
+			},
+			"audioTracks": [
+				{
+					"index": 1,
+					"language": "en",
+					"title": null,
+					"codec": "AAC",
+					"profile": null,
+					"channels": 2,
+					"channelLayout": "Stereo",
+					"bitrate": null,
+					"default": true
+				}
+			],
+			"subtitleTracks": []
+		}
+	]
+}

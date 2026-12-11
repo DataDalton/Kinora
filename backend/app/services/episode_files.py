@@ -11,6 +11,7 @@ from typing import List, Optional, Tuple
 import asyncpg
 
 from app.services import library_paths, media_types
+from app.services.playback.active_streams import removePath
 
 
 def isSeries(mediaType: str) -> bool:
@@ -132,9 +133,9 @@ async def deleteEpisodeFiles(
         resolved = library_paths.resolvePath(path)
         try:
             if os.path.isfile(resolved):
-                os.remove(resolved)
+                if await removePath(resolved):
+                    _removeEmptyParents(resolved, roots)
                 deleted.append(resolved)
-                _removeEmptyParents(resolved, roots)
         except OSError as e:
             errors.append(f"Failed to delete {path}: {e}")
             continue

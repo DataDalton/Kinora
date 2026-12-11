@@ -83,6 +83,8 @@ SAMPLE_BODIES = {
         "season": None,
         "episode": None,
     },
+    "media.markers": {"info_hash": "c" * 40, "size": 1000, "markers": [{"kind": "intro", "start": 0, "end": 5000}]},
+    "subtitle.offset": {"info_hash": "c" * 40, "size": 1000, "track": "s:2", "lang": "en", "offset": 1200},
     "backup.hold": {"holding": True},
     "key.rotate": {"new": "f" * 64, "proof": "0" * 128},
     "rss.poll": {"ran": int(time.time()), "feeds": []},

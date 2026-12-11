@@ -17,6 +17,7 @@ import MeshDetailPanel from "./MeshDetailPanel";
 import {
 	CardHeader,
 	MESH_QUERY_KEY,
+	MeshPortProblem,
 	MeshStatus,
 	StatusBadge,
 	cardClass,
@@ -43,12 +44,26 @@ function meshStatus(mesh: MeshSummary): { status: MeshStatus; text: string } {
 export default function MeshListCard({
 	meshes,
 	globalOn,
+	portProblem,
+	onNeedPort,
 }: {
 	meshes: MeshSummary[];
 	globalOn: boolean;
+	portProblem: MeshPortProblem | null;
+	onNeedPort: () => void;
 }) {
 	const queryClient = useQueryClient();
 	const toast = useToast();
+	// Other nodes connect to the mesh port, so creating or joining a mesh waits until it works.
+	// Returns whether the action may go ahead.
+	const portReady = () => {
+		if (!portProblem) return true;
+		toast.error(portProblem.title, {
+			description: portProblem.text,
+		});
+		onNeedPort();
+		return false;
+	};
 	const [newName, setNewName] = useState("");
 	const [joinCode, setJoinCode] = useState("");
 	const [expandedId, setExpandedId] = useState<number | null>(null);
@@ -115,7 +130,11 @@ export default function MeshListCard({
 							value={newName}
 							onChange={(e) => setNewName(e.target.value)}
 							onKeyDown={(e) => {
-								if (e.key === "Enter" && newName.trim()) {
+								if (
+									e.key === "Enter" &&
+									newName.trim() &&
+									portReady()
+								) {
 									createMutation.mutate(newName.trim());
 								}
 							}}
@@ -125,6 +144,7 @@ export default function MeshListCard({
 						<button
 							type="button"
 							onClick={() =>
+								portReady() &&
 								createMutation.mutate(newName.trim())
 							}
 							disabled={
@@ -155,7 +175,10 @@ export default function MeshListCard({
 						/>
 						<button
 							type="button"
-							onClick={() => joinMutation.mutate(joinCode.trim())}
+							onClick={() =>
+								portReady() &&
+								joinMutation.mutate(joinCode.trim())
+							}
 							disabled={
 								!joinCode.trim() || joinMutation.isPending
 							}

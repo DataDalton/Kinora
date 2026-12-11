@@ -8,6 +8,7 @@ from app.core.cache import cacheGet, cacheSet, CACHE_TTL_SHORT, CACHE_TTL_LONG
 from app.db import get_pool
 from app.core.http_client import http_get
 from app.services import metadata_cache
+from app.services.metadata.extras import imageLanguages, parseMovieExtras, parseTvExtras
 
 # TMDB release_dates type codes.
 RELEASE_TYPE_THEATRICAL_LIMITED = 2
@@ -21,6 +22,16 @@ DEFAULT_RELEASE_REGION = "US"
 
 # Seconds the release_region setting is kept in memory before it is read again.
 RELEASE_REGION_CACHE_SECONDS = 300
+
+
+# Blocks appended to every movie and show detail request. Keywords, age ratings, videos and
+# images feed the extra columns of app.services.metadata.extras. Images are limited to the
+# release region's language, English and textless ones by include_image_language.
+MOVIE_APPENDS = "credits,recommendations,release_dates,keywords,videos,images"
+TV_APPENDS = "credits,recommendations,keywords,content_ratings,videos,images"
+
+# Most season blocks TMDB appends to one show request.
+SEASONS_PER_REQUEST = 20
 
 
 # app_settings key of the TMDB API key. TMDB_API_KEY in the environment applies when it is empty.
@@ -175,10 +186,9 @@ class TMDBService:
         """
         Get detailed movie information
         """
-        await self.getReleaseRegion()
-        return await self._request(
-            f"movie/{tmdb_id}", {"append_to_response": "credits,recommendations,release_dates"}, ttl=CACHE_TTL_SHORT
-        )
+        region = await self.getReleaseRegion()
+        params = {"append_to_response": MOVIE_APPENDS, "include_image_language": imageLanguages(region)}
+        return await self._request(f"movie/{tmdb_id}", params, ttl=CACHE_TTL_SHORT)
 
     async def search_tv(self, query: str, year: Optional[int] = None) -> List[Dict[str, Any]]:
         """
@@ -195,15 +205,39 @@ class TMDBService:
         """
         Get detailed TV show information
         """
-        return await self._request(
-            f"tv/{tmdb_id}", {"append_to_response": "credits,recommendations"}, ttl=CACHE_TTL_SHORT
-        )
+        region = await self.getReleaseRegion()
+        params = {"append_to_response": TV_APPENDS, "include_image_language": imageLanguages(region)}
+        return await self._request(f"tv/{tmdb_id}", params, ttl=CACHE_TTL_SHORT)
 
     async def get_tv_season(self, tmdb_id: int, season_number: int) -> Dict[str, Any]:
         """
         Get TV show season details including episodes
         """
         return await self._request(f"tv/{tmdb_id}/season/{season_number}", ttl=CACHE_TTL_SHORT)
+
+    async def get_tv_seasons(self, tmdb_id: int, season_numbers: List[int]) -> Dict[int, Dict[str, Any]]:
+        """
+        Several seasons of a show with their episodes, keyed by season number. TMDB appends up to
+        SEASONS_PER_REQUEST seasons to one show request, so a long show costs a few requests
+        instead of one per season. A season TMDB leaves out of its answer is missing from the result.
+        """
+        seasons: Dict[int, Dict[str, Any]] = {}
+        numbers = list(dict.fromkeys(season_numbers))
+        for start in range(0, len(numbers), SEASONS_PER_REQUEST):
+            chunk = numbers[start : start + SEASONS_PER_REQUEST]
+            appends = ",".join(f"season/{number}" for number in chunk)
+            data = await self._request(f"tv/{tmdb_id}", {"append_to_response": appends}, ttl=CACHE_TTL_SHORT)
+            for number in chunk:
+                season = data.get(f"season/{number}")
+                if isinstance(season, dict):
+                    seasons[number] = season
+        return seasons
+
+    async def getPerson(self, personId: int) -> Dict[str, Any]:
+        """
+        A person's details with their movie and TV filmography in combined_credits.
+        """
+        return await self._request(f"person/{int(personId)}", {"append_to_response": "combined_credits"})
 
     async def get_trending(self, media_type: str = "all", time_window: str = "week") -> List[Dict[str, Any]]:
         """
@@ -355,7 +389,9 @@ class TMDBService:
         """
         Parse TMDB movie data into our database format.
         Returns native Python types for JSONB fields (asyncpg handles serialization).
-        Release dates by type are included only when the payload carries release_dates.
+        Release dates by type are included only when the payload carries release_dates, and
+        the keyword, rating, studio, people and trailer columns only when it carries keywords and videos.
+        The title logo column is included only when it carries images.
         """
         parsed = {
             "title": tmdb_data.get("title"),
@@ -390,14 +426,17 @@ class TMDBService:
         }
         if "release_dates" in tmdb_data:
             parsed.update(self.parseReleaseDates(tmdb_data))
+        parsed.update(parseMovieExtras(tmdb_data))
         return parsed
 
     def parse_tv_data(self, tmdb_data: Dict[str, Any]) -> Dict[str, Any]:
         """
         Parse TMDB TV show data into our database format.
         Returns native Python types for JSONB fields (asyncpg handles serialization).
+        The keyword, rating, studio, people and trailer columns are included only when the
+        payload carries keywords and content_ratings, and the title logo only when it carries images.
         """
-        return {
+        parsed = {
             "title": tmdb_data.get("name"),
             "original_title": tmdb_data.get("original_name"),
             "overview": tmdb_data.get("overview"),
@@ -422,6 +461,8 @@ class TMDBService:
             # TMDB's airing status (Returning Series, Ended). Kinora's own state stays in status.
             "metadata_status": tmdb_data.get("status"),
         }
+        parsed.update(parseTvExtras(tmdb_data))
+        return parsed
 
     def _parse_date(self, date_str: Optional[str]) -> Optional[datetime]:
         """

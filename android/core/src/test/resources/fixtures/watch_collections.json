@@ -1,0 +1,45 @@
+{
+	"collections": [
+		{
+			"id": 9100005,
+			"name": "Wtst Pinned",
+			"description": null,
+			"kind": "manual",
+			"itemCount": 2,
+			"pinned": true,
+			"posterPath": "/new.jpg",
+			"backdropPath": "/newb.jpg",
+			"isSystem": false,
+			"sort": "manual",
+			"rules": null,
+			"seasonalStart": null,
+			"seasonalEnd": null,
+			"canEdit": false
+		},
+		{
+			"id": 9100006,
+			"name": "Wtst Holidays",
+			"description": "Seasonal picks",
+			"kind": "seasonal",
+			"itemCount": 2,
+			"pinned": false,
+			"posterPath": "/new.jpg",
+			"backdropPath": "/newb.jpg",
+			"isSystem": false,
+			"sort": "rating",
+			"rules": {
+				"match": "all",
+				"conditions": [
+					{
+						"op": "includes",
+						"field": "genre",
+						"value": ["Wtst Action"]
+					}
+				]
+			},
+			"seasonalStart": "01-01",
+			"seasonalEnd": "12-31",
+			"canEdit": false
+		}
+	]
+}

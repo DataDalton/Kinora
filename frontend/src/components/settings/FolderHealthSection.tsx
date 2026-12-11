@@ -3,6 +3,7 @@
 import { useState, useEffect } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import PageHeader from "@/components/PageHeader";
+import FileHealthCard from "@/components/settings/FileHealthCard";
 import {
 	getRootFolders,
 	getHealthSummary,
@@ -118,6 +119,7 @@ export default function FolderHealthSection() {
 	return (
 		<div>
 			<PageHeader
+				width="wide"
 				title="System Health"
 				description="Monitor storage health, disk space, and folder status"
 				gradientFrom="emerald-600/10"
@@ -125,8 +127,8 @@ export default function FolderHealthSection() {
 				gradientTo="cyan-600/10"
 			/>
 
-			<div className="p-8">
-				<div className="max-w-7xl mx-auto">
+			<div className="px-6 py-8">
+				<div>
 					{/* Controls */}
 					<div className="flex items-center justify-between mb-6">
 						<div className="flex items-center gap-4">
@@ -577,6 +579,8 @@ export default function FolderHealthSection() {
 							</div>
 						)}
 					</div>
+
+					<FileHealthCard />
 				</div>
 			</div>
 		</div>

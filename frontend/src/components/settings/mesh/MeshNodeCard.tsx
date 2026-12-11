@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type ReactNode } from "react";
+import { useCallback, useState, type ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
 	CheckCircle,
@@ -26,6 +26,10 @@ import {
 	smallButtonClass,
 } from "./meshUtils";
 import { usePauseMutation } from "./MeshStateNotice";
+import {
+	PortReachabilityBadge,
+	PortReachabilityReason,
+} from "@/components/PortReachabilityBadge";
 
 interface MeshSettingsBody {
 	display_name: string | null;
@@ -45,7 +49,13 @@ function draftFromOverview(overview: MeshOverview): NodeDraft {
 
 // The node's state with the pause button and the mesh port. The settings endpoint takes the
 // name and the port together, so the saved instance name is sent back unchanged.
-export default function MeshNodeCard({ overview }: { overview: MeshOverview }) {
+export default function MeshNodeCard({
+	overview,
+	portRequested = false,
+}: {
+	overview: MeshOverview;
+	portRequested?: boolean;
+}) {
 	const queryClient = useQueryClient();
 	const toast = useToast();
 
@@ -93,6 +103,16 @@ export default function MeshNodeCard({ overview }: { overview: MeshOverview }) {
 	};
 
 	const { node, port } = overview;
+	// A join tried without a working port lands here, so the field shows why and takes focus.
+	const askingForPort = portRequested && port.state !== "reachable";
+	const focusPortField = useCallback(
+		(input: HTMLInputElement | null) => {
+			if (!input || !askingForPort) return;
+			input.scrollIntoView({ block: "center" });
+			input.focus({ preventScroll: true });
+		},
+		[askingForPort],
+	);
 
 	// The run flag comes first. The node keeps its heartbeat while idle, so a fresh heartbeat
 	// alone does not mean the mesh runs.
@@ -174,25 +194,34 @@ export default function MeshNodeCard({ overview }: { overview: MeshOverview }) {
 				<div>
 					<label className="flex items-center gap-2 text-sm font-medium mb-1">
 						Mesh port
-						{port.configured &&
-							(port.open ? (
-								<StatusBadge status="active" label="Open" />
-							) : (
-								<StatusBadge
-									status="waiting"
-									label="Not open"
-								/>
-							))}
+						<PortReachabilityBadge status={port} />
 					</label>
 					<input
+						ref={focusPortField}
 						type="number"
 						min={1}
 						max={65535}
 						value={form.port}
 						onChange={(e) => updateForm({ port: e.target.value })}
 						placeholder="A forwarded port, such as 51413"
-						className={inputClass}
+						aria-invalid={askingForPort}
+						aria-describedby={
+							askingForPort ? "mesh-port-needed" : undefined
+						}
+						className={`${inputClass} ${askingForPort ? "border-destructive" : ""}`}
 					/>
+					{askingForPort && (
+						<p
+							id="mesh-port-needed"
+							className="flex items-center gap-1 text-xs text-destructive mt-1"
+						>
+							<XCircle className="w-3 h-3 shrink-0" />
+							{port.configured
+								? "Joining waits until this port shows Reachable."
+								: "Enter the mesh port and save it, then join again."}
+						</p>
+					)}
+					<PortReachabilityReason status={port} />
 					<p className="text-xs text-muted-foreground mt-1">
 						{port.mode === "automatic"
 							? "A second port the VPN forwards, apart from qBittorrent's."

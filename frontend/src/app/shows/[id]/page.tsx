@@ -8,15 +8,25 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { invalidateMediaItem, showSeasonsKey } from "@/lib/mediaQueries";
 import PageHeader from "@/components/PageHeader";
+import {
+	DETAIL_LAYOUT_CLASS,
+	DETAIL_PANELS_CLASS,
+	fullRowStyle,
+	pageWidthClass,
+} from "@/lib/pageLayout";
+import { arrangeDetailPanels } from "@/lib/detailPanels";
+import { watchImageUrl } from "@/lib/api/watch";
 import DeleteConfirmModal from "@/components/DeleteConfirmModal";
 import InteractiveSearchModal from "@/components/InteractiveSearchModal";
 import ManualImportModal from "@/components/ManualImportModal";
 import MonitoringOptionsDropdown from "@/components/MonitoringOptionsDropdown";
 import DownloadHistoryPanel from "@/components/DownloadHistoryPanel";
+import { SoundtrackRow } from "@/components/music/Soundtracks";
 import MeshHintsPanel from "@/components/MeshHintsPanel";
 import TagsEditor from "@/components/TagsEditor";
 import CastCrewSection from "@/components/CastCrewSection";
 import SeasonEpisodeList from "@/components/SeasonEpisodeList";
+import ShowHealthNotice from "@/components/ShowHealthNotice";
 import {
 	ArrowLeft,
 	Eye,
@@ -35,10 +45,14 @@ import {
 	Building2,
 } from "lucide-react";
 import Link from "next/link";
+import GenreChips from "@/components/GenreChips";
 import { MediaStatusBadge, StatusBadge } from "@/components/StatusBadge";
+import { ShowPlayButton } from "@/components/player/PlayButtons";
+import MediaAnalysisButton from "@/components/MediaAnalysisButton";
 
 interface Show {
 	id: number;
+	keywords?: string[] | null;
 	title: string;
 	original_title: string;
 	overview: string;
@@ -112,7 +126,7 @@ export default function ShowDetailPage() {
 	// The release title a better-release hint opened the interactive search with.
 	const [hintQuery, setHintQuery] = useState<string | null>(null);
 	const [showManualImport, setShowManualImport] = useState(false);
-	const { canManage: canManageMedia } = usePermissions();
+	const { canManage: canManageMedia, hasPermission } = usePermissions();
 
 	const { data: show, isLoading: showLoading } = useQuery({
 		queryKey: ["show", showId],
@@ -273,8 +287,9 @@ export default function ShowDetailPage() {
 					gradientFrom="green-600/10"
 					gradientVia="teal-600/10"
 					gradientTo="cyan-600/10"
+					width="wide"
 				/>
-				<div className="container mx-auto px-6 py-8">
+				<div className={`${pageWidthClass("wide")} py-8`}>
 					<div className="flex items-center justify-center py-12">
 						<div className="w-8 h-8 border-2 border-primary border-t-transparent rounded-full animate-spin" />
 					</div>
@@ -292,8 +307,9 @@ export default function ShowDetailPage() {
 					gradientFrom="green-600/10"
 					gradientVia="teal-600/10"
 					gradientTo="cyan-600/10"
+					width="wide"
 				/>
-				<div className="container mx-auto px-6 py-8">
+				<div className={`${pageWidthClass("wide")} py-8`}>
 					<div className="text-center py-12">
 						<p className="text-muted-foreground mb-4">
 							Show not found
@@ -324,6 +340,8 @@ export default function ShowDetailPage() {
 					gradientFrom="green-600/10"
 					gradientVia="teal-600/10"
 					gradientTo="cyan-600/10"
+					width="wide"
+					backdropUrl={watchImageUrl(show.backdrop_path, "w1280")}
 				>
 					<Link
 						href="/shows"
@@ -334,10 +352,10 @@ export default function ShowDetailPage() {
 					</Link>
 				</PageHeader>
 
-				<div className="container mx-auto px-6 py-8">
-					<div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+				<div className={`${pageWidthClass("wide")} py-8`}>
+					<div className={DETAIL_LAYOUT_CLASS}>
 						{/* Left Column - Poster & Actions */}
-						<div className="lg:col-span-1 space-y-6">
+						<div className="space-y-6">
 							<div className="bg-card text-card-foreground rounded-lg shadow border-2 border-border overflow-hidden sticky top-8">
 								<div className="relative aspect-[2/3]">
 									<Image
@@ -375,19 +393,12 @@ export default function ShowDetailPage() {
 										)}
 									</div>
 
-									{/* Genres */}
-									{genres.length > 0 && (
-										<div className="flex flex-wrap gap-2">
-											{genres.map((genre, idx) => (
-												<span
-													key={idx}
-													className="px-2 py-1 text-xs rounded bg-accent text-accent-foreground font-medium"
-												>
-													{genre}
-												</span>
-											))}
-										</div>
-									)}
+									{/* Genres link to the filtered library, themes follow below */}
+									<GenreChips
+										library="shows"
+										genres={genres}
+										keywords={show.keywords}
+									/>
 
 									{/* Networks */}
 									{networks.length > 0 && (
@@ -508,6 +519,10 @@ export default function ShowDetailPage() {
 
 									{/* Action Buttons */}
 									<div className="space-y-2">
+										<ShowPlayButton
+											showType="show"
+											showId={show.id}
+										/>
 										<button
 											onClick={() =>
 												setShowInteractiveSearch(true)
@@ -578,6 +593,13 @@ export default function ShowDetailPage() {
 												Rescan
 											</button>
 										</div>
+
+										<MediaAnalysisButton
+											mediaType="show"
+											mediaId={show.id}
+											title={show.title}
+											className="w-full flex items-center justify-center gap-2 px-4 py-3 bg-card text-foreground border-2 border-border rounded-lg hover:bg-accent transition font-medium cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+										/>
 
 										<button
 											onClick={() =>
@@ -659,38 +681,55 @@ export default function ShowDetailPage() {
 							</div>
 						</div>
 
-						{/* Right Column - Details */}
-						<div className="lg:col-span-2 space-y-6">
+						{/* Right Column - Details. Panels flow into as many columns as the width allows. */}
+						<div
+							className={DETAIL_PANELS_CLASS}
+							ref={arrangeDetailPanels}
+						>
 							{/* Overview */}
 							{show.overview && (
-								<div className="bg-card text-card-foreground rounded-lg shadow border-2 border-border p-6">
+								<div
+									className="bg-card text-card-foreground rounded-lg shadow border-2 border-border p-6"
+									style={fullRowStyle}
+								>
 									<h3 className="text-lg font-bold mb-3 flex items-center gap-2">
 										<Tv className="w-5 h-5" />
 										Overview
 									</h3>
-									<p className="text-muted-foreground leading-relaxed">
+									<p className="text-muted-foreground leading-relaxed max-w-5xl">
 										{show.overview}
 									</p>
 								</div>
 							)}
 
+							{/* Files and episodes that need a look, read only */}
+							<ShowHealthNotice
+								showId={show.id}
+								style={fullRowStyle}
+							/>
+
 							{/* Seasons & Episodes */}
 							{seasonsData && seasonsData.seasons.length > 0 && (
-								<SeasonEpisodeList
-									showId={show.id}
-									seasons={seasonsData.seasons}
-								/>
+								<div style={fullRowStyle}>
+									<SeasonEpisodeList
+										showId={show.id}
+										seasons={seasonsData.seasons}
+										canPlay={hasPermission("shows.play")}
+									/>
+								</div>
 							)}
 
 							{/* Cast & Crew */}
 							{credits &&
 								(credits.cast?.length > 0 ||
 									credits.crew?.length > 0) && (
-									<CastCrewSection
-										mediaType="show"
-										cast={credits.cast || []}
-										crew={credits.crew || []}
-									/>
+									<div style={fullRowStyle}>
+										<CastCrewSection
+											mediaType="show"
+											cast={credits.cast || []}
+											crew={credits.crew || []}
+										/>
+									</div>
 								)}
 
 							{/* Tags */}
@@ -706,6 +745,9 @@ export default function ShowDetailPage() {
 								}}
 							/>
 
+							{/* Soundtrack albums in the music library */}
+							<SoundtrackRow mediaType="show" mediaId={show.id} />
+
 							{/* Download History */}
 							<DownloadHistoryPanel
 								mediaType="show"
@@ -718,6 +760,7 @@ export default function ShowDetailPage() {
 
 			{/* Modals */}
 			<DeleteConfirmModal
+				keepsExtras
 				isOpen={showDeleteModal}
 				onCancel={() => setShowDeleteModal(false)}
 				onConfirm={handleDeleteConfirm}

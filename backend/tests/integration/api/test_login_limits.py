@@ -224,6 +224,7 @@ def test_the_default_gateway_is_read_from_the_route_table(tmp_path, monkeypatch)
         "Iface\tDestination\tGateway\tFlags\n" "eth0\t00000000\t010013AC\t0003\n" "eth0\t000013AC\t00000000\t0001\n"
     )
     monkeypatch.setattr(login_limits, "ROUTE_TABLE_PATH", str(table))
+    monkeypatch.setattr(login_limits, "IPV6_ROUTE_TABLE_PATH", str(tmp_path / "missing"))
     login_limits.defaultGateways.cache_clear()
     try:
         assert login_limits.defaultGateways() == frozenset({"172.19.0.1"})

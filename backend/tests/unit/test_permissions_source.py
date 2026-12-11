@@ -121,3 +121,34 @@ def test_backup_codes_have_the_declared_length_and_alphabet():
 
 def test_typed_codes_lose_spaces_and_dashes_and_gain_uppercase():
     assert normalizeCode(" ab12-cd34 ") == "AB12CD34"
+
+
+PLAY_PREFIXES = ("movies", "shows", "anime", "music")
+
+
+@pytest.mark.parametrize("prefix", PLAY_PREFIXES)
+def test_play_implies_view_and_manage_implies_play(prefix):
+    assert f"{prefix}.play" in PERMISSIONS
+    assert impliedPermissions(f"{prefix}.play") == [f"{prefix}.view"]
+    assert f"{prefix}.play" in impliedPermissions(f"{prefix}.manage")
+
+
+@pytest.mark.parametrize("prefix", PLAY_PREFIXES)
+def test_request_download_and_approve_do_not_imply_play(prefix):
+    for action in ("request", "download", "approve"):
+        assert f"{prefix}.play" not in impliedPermissions(f"{prefix}.{action}")
+
+
+def test_transcode_is_defined_and_implied_only_by_the_administrator():
+    assert "playback.transcode" in PERMISSIONS
+    holders = [name for name in PERMISSION_HIERARCHY if "playback.transcode" in expandPermissions({name})]
+    assert holders == ["system.admin"]
+
+
+@pytest.mark.parametrize("group", DEFAULT_GROUPS, ids=lambda group: group["name"])
+def test_default_groups_play_every_library_they_view_and_may_transcode(group):
+    expanded = expandPermissions(set(group["permissions"]))
+    for prefix in PLAY_PREFIXES:
+        if f"{prefix}.view" in expanded:
+            assert f"{prefix}.play" in expanded, (group["name"], prefix)
+    assert "playback.transcode" in expanded

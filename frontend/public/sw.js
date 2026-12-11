@@ -1,4 +1,7 @@
 // Kinora service worker. Shows Web Push notifications and routes clicks back into the app.
+// Device downloads and the offline app shell live in sw-offline.js.
+
+importScripts("/sw-offline.js");
 
 const defaultIcon = "/icons/icon-192.png";
 const badgeIcon = "/icons/badge-96.png";

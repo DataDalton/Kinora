@@ -18,7 +18,22 @@ from app.schemas.user import User
 from app.services.library_scanner import LibraryScanner
 from app.services.media_matcher import MediaMatcher
 from app.services.file_manager import FileManager
-from app.services import library_import_jobs, library_paths, media_status, media_types, music_import, naming_tokens
+from app.services.metadata.tmdb import tmdb_service
+from app.db.repositories.movie import MovieRepository
+from app.db.repositories.show import ShowRepository
+from app.services import (
+    anime_sync,
+    episode_matching,
+    library_import_jobs,
+    library_paths,
+    media_extras,
+    media_files,
+    media_status,
+    media_types,
+    music_import,
+    naming_tokens,
+    show_sync,
+)
 from pathlib import Path
 from app.schemas.movie import Movie
 from app.schemas.show import Show
@@ -100,7 +115,7 @@ async def scan_directory(
         )
 
         # Match files to metadata
-        match_results = matcher.batch_match_files(scanned_files=scanned_files, similarity_threshold=0.7)
+        match_results = await matcher.batch_match_files(scanned_files=scanned_files, similarity_threshold=0.7)
 
         return ScanResponse(
             scanned_count=len(scanned_files),
@@ -173,6 +188,11 @@ async def import_files(
                             monitored=import_request.monitored,
                             media_profile_id=import_request.media_profile_id,
                             file_manager=file_manager,
+                            batchNames=[
+                                (other.get("scanned_file") or {}).get("file_name")
+                                or os.path.basename((other.get("scanned_file") or {}).get("file_path") or "")
+                                for other in import_request.scanned_files
+                            ],
                         )
                     elif import_request.media_type == "anime":
                         result = await _import_anime(
@@ -204,6 +224,10 @@ async def import_files(
                         )
             except Exception as e:
                 print(f"Could not queue transcoding rule check: {e}")
+        for item in imported_items:
+            media_files.queueFileProbe(item.get("file_path"), import_request.media_type, item.get("id"))
+        for itemId in sorted({item.get("id") for item in imported_items if item.get("id")}):
+            media_extras.queueIndex(import_request.media_type, itemId)
 
         return ImportResponse(
             success_count=len(imported_items),
@@ -298,40 +322,23 @@ async def _import_movie(
         )
 
     else:
-        # Insert new movie
-        row = await conn.fetchrow(
-            """
-            INSERT INTO movies (
-                title, original_title, overview, poster_path, backdrop_path,
-                release_date, genres, rating, vote_count, popularity,
-                tmdb_id, imdb_id, monitored, media_profile_id,
-                has_file, file_path, file_size, quality_detected, status
-            )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
-            RETURNING id
-            """,
-            matched_file.get("title"),
-            matched_file.get("original_title"),
-            matched_file.get("overview"),
-            matched_file.get("poster_path"),
-            matched_file.get("backdrop_path"),
-            matched_file.get("release_date"),
-            matched_file.get("genres"),
-            matched_file.get("vote_average"),
-            matched_file.get("vote_count"),
-            matched_file.get("popularity"),
-            tmdb_id,
-            matched_file.get("imdb_id"),
-            monitored,
-            media_profile_id,
-            True,
-            source_path,  # Will be updated after organization
-            scanned_file.get("file_size"),
-            scanned_file.get("quality"),
-            "completed",
+        # The matcher hands back the TMDB payload as it came, so it goes through the same
+        # parser as a movie added from search. The file path is set once the file is organized.
+        row = await MovieRepository(conn).create(
+            {
+                **tmdb_service.parse_movie_data(matched_file),
+                "tmdb_id": tmdb_id,
+                "monitored": monitored,
+                "media_profile_id": media_profile_id,
+                "has_file": True,
+                "file_path": source_path,
+                "file_size": scanned_file.get("file_size"),
+                "quality_detected": scanned_file.get("quality"),
+                "status": "completed",
+            }
         )
 
-        movie_id = row["id"]
+        movie_id = row.id
 
         # Organize file
         destination_path = await _resolve_movie_dest(
@@ -353,12 +360,14 @@ async def _import_movie(
 async def _recordEpisodeFile(conn, mediaType: str, seriesId: int, scannedFile: dict, path: str, rootFolderId):
     """
     Record an imported episode file on its episode row, the way the download import does.
-    A series added by the import has no episode rows yet, so a missing row is created. The
-    series row takes only its status and root folder, and anime also its has_file flag.
+    recordEpisodeFiles syncs the series from its metadata provider when the row is missing, so
+    a special named S00Exx lands on its special. A file the provider does not list either gets
+    a row of its own, titled from the file name. The series row takes only its status and root
+    folder, and anime also its has_file flag.
     """
     episodeTable = media_types.episodeRow(mediaType)
     table, parentColumn = episodeTable
-    season = scannedFile.get("season") or 1
+    season = _fileSeason(mediaType, scannedFile)
     episode = scannedFile.get("episode")
     size = scannedFile.get("file_size")
     quality = scannedFile.get("quality")
@@ -368,13 +377,14 @@ async def _recordEpisodeFile(conn, mediaType: str, seriesId: int, scannedFile: d
     if unmatched:
         await conn.execute(
             f"""
-            INSERT INTO {table} ({parentColumn}, season_number, episode_number, monitored,
+            INSERT INTO {table} ({parentColumn}, season_number, episode_number, title, monitored,
                                  has_file, file_path, file_size, quality_detected)
-            VALUES ($1, $2, $3, TRUE, TRUE, $4, $5, $6)
+            VALUES ($1, $2, $3, $4, TRUE, TRUE, $5, $6, $7)
             """,
             seriesId,
             season,
             episode,
+            scannedFile.get("episode_title") or None,
             path,
             size,
             quality,
@@ -387,6 +397,17 @@ async def _recordEpisodeFile(conn, mediaType: str, seriesId: int, scannedFile: d
         rootFolderId,
         seriesId,
     )
+
+
+def _fileSeason(mediaType: str, scannedFile: dict) -> int:
+    """
+    The season a scanned file belongs to. A show file keeps season 0, its specials, and a file
+    with no season is placed in season 1. Anime keeps no specials season, so 0 also means 1.
+    """
+    season = scannedFile.get("season")
+    if mediaType == "show" and season is not None:
+        return season
+    return season or 1
 
 
 async def _resolve_root_folder_id(conn, root_folder_path: str) -> Optional[int]:
@@ -407,10 +428,12 @@ async def _resolve_show_dest(conn, show_row, scanned_file, media_profile_id, sou
     folder = naming_tokens.namingFormat(prof, "show_folder_format")
     illegal = naming_tokens.namingFormat(prof, "illegal_char_replacement")
     colon = naming_tokens.namingFormat(prof, "colon_replacement")
-    season_number = scanned_file.get("season") or 1
+    season_number = _fileSeason("show", scanned_file)
     episode_info = {
         "season_number": season_number,
         "episode_number": scanned_file.get("episode"),
+        # A multi-episode file is named with its whole range.
+        "episode_numbers": scanned_file.get("episodes"),
         "episode_title": scanned_file.get("episode_title") or "",
         "air_date": await naming_tokens.episodeAirDate(
             conn, show_row["id"], season_number, scanned_file.get("episode")
@@ -434,11 +457,14 @@ async def _import_show(
     monitored: bool,
     media_profile_id: Optional[int],
     file_manager: FileManager,
+    batchNames: Optional[List[str]] = None,
 ) -> dict:
     """
     Import a single show episode file. Find-or-create the show by TMDB id, organize
     the episode with the naming engine, and point the show at the organized file.
     This mirrors how the download organizer handles a completed show download.
+    batchNames are the file names imported in the same request, which tell an episode split
+    over two numbers from a stray number at the end of a title.
     """
     scanned_file = matched_file.get("scanned_file", {})
     source_path = scanned_file.get("file_path")
@@ -454,50 +480,48 @@ async def _import_show(
     if existing:
         show_id = existing["id"]
     else:
-        row = await conn.fetchrow(
-            """
-            INSERT INTO shows (
-                title, original_title, overview, poster_path, backdrop_path,
-                first_air_date, release_date, genres, rating, vote_count, popularity,
-                tmdb_id, imdb_id, tvdb_id, monitored, media_profile_id, root_folder_id,
-                number_of_seasons, number_of_episodes, status
-            )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
-            RETURNING id
-            """,
-            matched_file.get("title"),
-            matched_file.get("original_title"),
-            matched_file.get("overview"),
-            matched_file.get("poster_path"),
-            matched_file.get("backdrop_path"),
-            matched_file.get("first_air_date"),
-            matched_file.get("release_date"),
-            matched_file.get("genres"),
-            matched_file.get("rating"),
-            matched_file.get("vote_count"),
-            matched_file.get("popularity"),
-            tmdb_id,
-            matched_file.get("imdb_id"),
-            matched_file.get("tvdb_id"),
-            monitored,
-            media_profile_id,
-            root_folder_id,
-            matched_file.get("number_of_seasons"),
-            matched_file.get("number_of_episodes"),
-            "completed",
+        # The matcher hands back the TMDB payload as it came, so it goes through the same
+        # parser as a show added from search.
+        parsed = tmdb_service.parse_tv_data(matched_file)
+        created = await ShowRepository(conn).create(
+            {
+                **parsed,
+                "title": parsed.get("title") or matched_file.get("title"),
+                "tmdb_id": tmdb_id,
+                "status": "completed",
+                "monitored": monitored,
+                "media_profile_id": media_profile_id,
+                "root_folder_id": root_folder_id,
+            }
         )
-        show_id = row["id"]
+        show_id = created["id"]
+        await show_sync.syncShowQuietly(conn, show_id)
 
-    show_row = {
-        "id": show_id,
-        "title": matched_file.get("title"),
-        "first_air_date": matched_file.get("first_air_date"),
-        "release_date": matched_file.get("release_date"),
-        "tmdb_id": tmdb_id,
-        "tvdb_id": matched_file.get("tvdb_id"),
+    show_row = dict(
+        await conn.fetchrow(
+            "SELECT id, title, first_air_date, release_date, tmdb_id, tvdb_id FROM shows WHERE id = $1", show_id
+        )
+    )
+    # The numbers in the name decide, and the title breaks a tie where they and TMDB disagree,
+    # such as a special released as S01E01 or one episode split over two numbers. A part keeps
+    # its part number in the library file name, and a multi-episode file covers each episode.
+    placement = await episode_matching.placeFile(
+        conn,
+        show_id,
+        Path(source_path).name,
+        batchNames,
+        season=_fileSeason("show", scanned_file),
+        episode=scanned_file.get("episode"),
+    )
+    scanned_file = {
+        **scanned_file,
+        "season": placement.season,
+        "episode": placement.episodes[0],
+        "episodes": placement.episodes,
     }
-    destination_path = await _resolve_show_dest(
-        conn, show_row, scanned_file, media_profile_id, source_path, root_folder_path
+    destination_path = episode_matching.withPart(
+        await _resolve_show_dest(conn, show_row, scanned_file, media_profile_id, source_path, root_folder_path),
+        placement.part,
     )
 
     file_manager.organize_file(
@@ -506,9 +530,14 @@ async def _import_show(
         operation="move" if copy_mode == "move" else "copy",
     )
 
-    await _recordEpisodeFile(conn, "show", show_id, scanned_file, destination_path, root_folder_id)
+    for episodeNumber in placement.episodes:
+        await _recordEpisodeFile(
+            conn, "show", show_id, {**scanned_file, "episode": episodeNumber}, destination_path, root_folder_id
+        )
+    if placement.how:
+        await episode_matching.noteMatch(conn, show_id, placement)
 
-    return {"id": show_id, "title": matched_file.get("title"), "file_path": destination_path}
+    return {"id": show_id, "title": show_row["title"], "file_path": destination_path}
 
 
 async def _resolve_anime_dest(conn, anime_row, scanned_file, media_profile_id, source_path, root_folder_path):
@@ -604,6 +633,7 @@ async def _import_anime(
             "completed",
         )
         anime_id = row["id"]
+        await anime_sync.syncAnimeQuietly(conn, anime_id)
 
     anime_row = {
         "title": matched_file.get("title"),

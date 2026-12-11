@@ -63,12 +63,14 @@ DOWNLOAD_FEATURES = {
     "release.speed": ("share_speed", "use_speed"),
 }
 
-# Switch columns for release truth, shared title matches and subtitle facts, see truth,
-# titles and subtitles.
+# Switch columns for release truth, shared title matches, subtitle facts, skip markers and
+# subtitle delays, see truth, titles, subtitles, markers and offsets.
 INSIGHT_FEATURES = {
     "release.truth": ("share_truth", "use_truth"),
     "title.match": ("share_title_matches", "use_title_matches"),
     "subtitle.fact": ("share_subtitles", "use_subtitles"),
+    "media.markers": ("share_markers", "use_markers"),
+    "subtitle.offset": ("share_subtitle_offsets", "use_subtitle_offsets"),
 }
 
 # Every record kind with switches, by kind.
@@ -168,6 +170,8 @@ KIND_LABELS = {
     "release.truth": "Release truth",
     "title.match": "Title matches",
     "subtitle.fact": "Subtitle facts",
+    "media.markers": "Skip markers",
+    "subtitle.offset": "Subtitle delays",
     "reputation": "Uploader reputation",
     "hints": "Better-release hints",
     "have": "Have list and qBittorrent address",

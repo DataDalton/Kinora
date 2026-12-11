@@ -1,6 +1,7 @@
 from curl_cffi.requests import AsyncSession, Response
 from typing import Optional, Any, Callable, TypeVar
 from functools import wraps
+from time import monotonic
 import asyncio
 
 # Type variable for generic return types
@@ -17,6 +18,40 @@ RETRY_MAX_BACKOFF = 8.0
 RETRY_STATUS_CODES = {408, 429, 500, 502, 503, 504}
 
 
+def isConnectionFailure(error: BaseException) -> bool:
+    """True for an error that means the host was not reached or did not answer in time."""
+    if isinstance(error, (ConnectionError, TimeoutError, OSError)):
+        return True
+    # curl_cffi raises its own error types, named by their message.
+    text = str(error).lower()
+    return "timeout" in text or "connection" in text or "refused" in text
+
+
+# How long requests to a service fail at once after one could not reach it through all its retries.
+# A monitor pass makes its calls one after another, so while a service is down, during a VPN
+# reconnect or a restart, the pass ends after one retry chain instead of one per call. Passes run
+# further apart than this, so each one tries again.
+UNREACHABLE_HOLD_SECONDS = 5.0
+
+
+class UnreachableHold:
+    """Sends requests to one service, failing them at once for a while after one could not reach it."""
+
+    def __init__(self, service: str):
+        self.service = service
+        self.until = 0.0
+
+    async def send(self, request: Callable[..., Any], url: str, **kwargs: Any) -> Any:
+        if monotonic() < self.until:
+            raise ConnectionError(f"{self.service} could not be reached moments ago")
+        try:
+            return await request(url, **kwargs)
+        except Exception as e:
+            if isConnectionFailure(e):
+                self.until = monotonic() + UNREACHABLE_HOLD_SECONDS
+            raise
+
+
 def retryWithBackoff(func: Callable[..., T]) -> Callable[..., T]:
     """
     Decorator that adds retry logic with exponential backoff.
@@ -25,54 +60,25 @@ def retryWithBackoff(func: Callable[..., T]) -> Callable[..., T]:
 
     @wraps(func)
     async def wrapper(*args: Any, **kwargs: Any) -> T:
-        lastException = None
         backoff = RETRY_INITIAL_BACKOFF
 
         for attempt in range(RETRY_MAX_ATTEMPTS):
+            lastAttempt = attempt == RETRY_MAX_ATTEMPTS - 1
             try:
                 response = await func(*args, **kwargs)
-
-                # Check if response status code should trigger retry
-                if hasattr(response, "status_code") and response.status_code in RETRY_STATUS_CODES:
-                    if attempt < RETRY_MAX_ATTEMPTS - 1:
-                        print(
-                            f"HTTP {response.status_code} - retrying in {backoff}s (attempt {attempt + 1}/{RETRY_MAX_ATTEMPTS})"
-                        )
-                        await asyncio.sleep(backoff)
-                        backoff = min(backoff * RETRY_BACKOFF_MULTIPLIER, RETRY_MAX_BACKOFF)
-                        continue
-
-                return response
-
-            except (ConnectionError, TimeoutError, OSError) as e:
-                lastException = e
-                if attempt < RETRY_MAX_ATTEMPTS - 1:
-                    print(
-                        f"Connection error: {e} - retrying in {backoff}s (attempt {attempt + 1}/{RETRY_MAX_ATTEMPTS})"
-                    )
-                    await asyncio.sleep(backoff)
-                    backoff = min(backoff * RETRY_BACKOFF_MULTIPLIER, RETRY_MAX_BACKOFF)
-                else:
-                    raise
-
             except Exception as e:
-                # Check for curl_cffi specific timeout/connection errors
-                errorStr = str(e).lower()
-                if "timeout" in errorStr or "connection" in errorStr or "refused" in errorStr:
-                    lastException = e
-                    if attempt < RETRY_MAX_ATTEMPTS - 1:
-                        print(
-                            f"Request error: {e} - retrying in {backoff}s (attempt {attempt + 1}/{RETRY_MAX_ATTEMPTS})"
-                        )
-                        await asyncio.sleep(backoff)
-                        backoff = min(backoff * RETRY_BACKOFF_MULTIPLIER, RETRY_MAX_BACKOFF)
-                    else:
-                        raise
-                else:
+                if lastAttempt or not isConnectionFailure(e):
                     raise
-
-        if lastException:
-            raise lastException
+                print(f"Connection error: {e} - retrying in {backoff}s (attempt {attempt + 1}/{RETRY_MAX_ATTEMPTS})")
+            else:
+                # Check if response status code should trigger retry
+                if lastAttempt or getattr(response, "status_code", None) not in RETRY_STATUS_CODES:
+                    return response
+                print(
+                    f"HTTP {response.status_code} - retrying in {backoff}s (attempt {attempt + 1}/{RETRY_MAX_ATTEMPTS})"
+                )
+            await asyncio.sleep(backoff)
+            backoff = min(backoff * RETRY_BACKOFF_MULTIPLIER, RETRY_MAX_BACKOFF)
 
     return wrapper
 

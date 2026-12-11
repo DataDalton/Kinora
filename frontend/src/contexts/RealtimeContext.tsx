@@ -4,6 +4,8 @@ import {
 	createContext,
 	useContext,
 	useEffect,
+	useMemo,
+	useRef,
 	useState,
 	ReactNode,
 } from "react";
@@ -16,6 +18,12 @@ import {
 	showNotificationToast,
 } from "@/lib/notificationToasts";
 import type { AppNotification } from "@/types/notifications";
+import { RemotePresence } from "@/lib/remote/presence";
+import { notifySessionStopped } from "@/lib/playback/stopNotices";
+import {
+	RemotePresenceProvider,
+	type RemotePresenceValue,
+} from "@/lib/remote/RemotePresenceContext";
 
 // Resolve the realtime WebSocket URL. An explicit NEXT_PUBLIC_WS_URL wins, otherwise it
 // is derived from the current page origin so it works on any domain served by the proxy
@@ -47,6 +55,24 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
 			? new RealtimeClient(resolveWsUrl(), readToken)
 			: null,
 	);
+	// Registers this tab as a play-on device while a player or Watch mode is open.
+	const [presence] = useState<RemotePresence | null>(() =>
+		typeof window !== "undefined" ? new RemotePresence() : null,
+	);
+	const routerRef = useRef(router);
+	useEffect(() => {
+		routerRef.current = router;
+	});
+	const presenceValue = useMemo<RemotePresenceValue | null>(
+		() =>
+			presence
+				? {
+						presence,
+						navigate: (path) => routerRef.current.push(path),
+					}
+				: null,
+		[presence],
+	);
 
 	useEffect(() => {
 		if (!client) return;
@@ -54,6 +80,18 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
 		// Refresh notification badge and lists the moment a notification arrives, and
 		// raise a toast for the kinds that need attention, in one tab only.
 		const unsubscribe = client.subscribe((message) => {
+			// An administrator stopped one of this account's play sessions.
+			if (
+				message.type === "playback_stopped" &&
+				typeof message.playSessionId === "string"
+			) {
+				notifySessionStopped(
+					message.playSessionId,
+					typeof message.reason === "string"
+						? message.reason
+						: "An administrator stopped this playback.",
+				);
+			}
 			if (message.type === "notification") {
 				queryClient.invalidateQueries({ queryKey: ["notif-unread"] });
 				queryClient.invalidateQueries({ queryKey: ["notif-list"] });
@@ -75,16 +113,20 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
 			}
 		});
 
+		presence?.start(client);
 		client.connect();
 		return () => {
 			unsubscribe();
+			presence?.stop();
 			client.close();
 		};
-	}, [client, queryClient, toast, router]);
+	}, [client, presence, queryClient, toast, router]);
 
 	return (
 		<RealtimeContext.Provider value={client}>
-			{children}
+			<RemotePresenceProvider value={presenceValue}>
+				{children}
+			</RemotePresenceProvider>
 		</RealtimeContext.Provider>
 	);
 }

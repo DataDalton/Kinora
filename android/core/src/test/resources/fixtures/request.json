@@ -1,0 +1,19 @@
+{
+	"id": 2,
+	"userId": 9100007,
+	"username": "watch-viewer",
+	"mediaType": "movie",
+	"externalId": 880003,
+	"title": "Wtst Brand New",
+	"posterPath": null,
+	"year": 2024,
+	"overview": "New one",
+	"status": "pending",
+	"requestNotes": null,
+	"requestedAt": "2026-12-06T07:04:41.144544",
+	"reviewedAt": null,
+	"reviewedBy": null,
+	"reviewerUsername": null,
+	"reviewNotes": null,
+	"createdMediaId": null
+}

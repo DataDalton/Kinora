@@ -1,17 +1,28 @@
 "use client";
 
 import Image from "next/image";
-import { useState, useRef, useEffect } from "react";
+import { useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import PageHeader from "@/components/PageHeader";
+import {
+	DETAIL_LAYOUT_CLASS,
+	DETAIL_PANELS_CLASS,
+	pageWidthClass,
+} from "@/lib/pageLayout";
+import { arrangeDetailPanels } from "@/lib/detailPanels";
 import DeleteConfirmModal from "@/components/DeleteConfirmModal";
 import InteractiveSearchModal from "@/components/InteractiveSearchModal";
 import MonitoringOptionsDropdown from "@/components/MonitoringOptionsDropdown";
 import DownloadHistoryPanel from "@/components/DownloadHistoryPanel";
 import FileQualityInfo from "@/components/FileQualityInfo";
 import { usePermissions } from "@/contexts/PermissionContext";
+import {
+	useMusicPlayer,
+	type MusicTrack,
+} from "@/components/player/MusicPlayerContext";
+import { usePreviewAudio } from "@/components/player/usePreviewAudio";
 import {
 	Play,
 	Pause,
@@ -30,6 +41,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { formatClock } from "@/lib/format";
+import { ListeningPanel } from "@/components/music/ItemListening";
 
 interface Track {
 	id: number;
@@ -75,7 +87,10 @@ interface FileInfo {
 
 export default function TrackDetailPage() {
 	// Library changes need music.manage, and searching or downloading releases needs music.download.
-	const { canManage, canDownload } = usePermissions();
+	const { canManage, canDownload, hasPermission } = usePermissions();
+	const canPlayMusic = hasPermission("music.play");
+	const musicPlayer = useMusicPlayer();
+	const [queueLoading, setQueueLoading] = useState(false);
 	const canManageMusic = canManage("music");
 	const canDownloadMusic = canDownload("music");
 	const params = useParams();
@@ -83,13 +98,11 @@ export default function TrackDetailPage() {
 	const trackId = parseInt(params.id as string);
 	const queryClient = useQueryClient();
 
-	const [isPlaying, setIsPlaying] = useState(false);
 	const [showDeleteModal, setShowDeleteModal] = useState(false);
 	const [showInteractiveSearch, setShowInteractiveSearch] = useState(false);
-	const [volume, setVolume] = useState(0.7);
-	const [currentTime, setCurrentTime] = useState(0);
-	const [duration, setDuration] = useState(0);
-	const audioRef = useRef<HTMLAudioElement | null>(null);
+	const preview = usePreviewAudio();
+	const isPlaying = preview.playingId !== null;
+	const { volume, currentTime, duration } = preview;
 
 	const { data: track, isLoading: trackLoading } = useQuery({
 		queryKey: ["track", trackId],
@@ -185,70 +198,70 @@ export default function TrackDetailPage() {
 		);
 	};
 
-	const resetPlayback = () => {
-		setCurrentTime(0);
-		setDuration(0);
-	};
-
-	const handlePlayPreview = async () => {
+	const handlePlayPreview = () => {
 		if (!track?.preview) return;
-
-		if (isPlaying) {
-			audioRef.current?.pause();
-			resetPlayback();
-			setIsPlaying(false);
-		} else {
-			if (audioRef.current) {
-				audioRef.current.pause();
-			}
-			resetPlayback();
-
-			const audio = new Audio(track.preview);
-			audio.volume = volume;
-
-			// Track time updates for progress bar
-			audio.addEventListener("timeupdate", () => {
-				setCurrentTime(audio.currentTime);
-				setDuration(audio.duration || 30);
-			});
-			audio.addEventListener("loadedmetadata", () => {
-				setDuration(audio.duration || 30);
-			});
-			audio.addEventListener("ended", () => {
-				resetPlayback();
-				setIsPlaying(false);
-			});
-			audio.addEventListener("error", () => {
-				resetPlayback();
-				setIsPlaying(false);
-				console.error("Failed to load audio preview");
-			});
-
-			try {
-				await audio.play();
-				audioRef.current = audio;
-				setIsPlaying(true);
-			} catch (err) {
-				console.error("Failed to play preview:", err);
-				resetPlayback();
-				setIsPlaying(false);
-			}
-		}
+		void preview.toggle(track.id, track.preview);
 	};
 
-	// Cleanup on unmount
-	useEffect(() => {
-		return () => {
-			if (audioRef.current) {
-				audioRef.current.pause();
-			}
-		};
-	}, []);
+	const handleVolumeChange = preview.setVolume;
 
-	const handleVolumeChange = (newVolume: number) => {
-		setVolume(newVolume);
-		if (audioRef.current) {
-			audioRef.current.volume = newVolume;
+	const isCurrentTrack = musicPlayer.current?.id === trackId;
+
+	// Plays the track in the music bar with the rest of the album's downloaded tracks
+	// queued after it.
+	const handlePlayTrack = async () => {
+		if (!track) return;
+		if (isCurrentTrack) {
+			musicPlayer.toggle();
+			return;
+		}
+		const artworkUrl =
+			track.album_cover_xl ||
+			track.album_cover_big ||
+			track.album_cover_medium ||
+			track.album_cover;
+		const single: MusicTrack = {
+			id: track.id,
+			title: track.title,
+			artist: track.artist_name,
+			album: track.album_title,
+			artworkUrl,
+			duration: track.duration,
+		};
+		preview.stop();
+		setQueueLoading(true);
+		try {
+			const response = await api.get(
+				`/music/albums/${track.album_id}/tracks`,
+			);
+			const albumTracks = (response.data ?? []) as Array<{
+				id: number;
+				title: string;
+				duration: number;
+				has_file: boolean;
+				artist_name: string;
+			}>;
+			const owned = albumTracks.filter((item) => item.has_file);
+			const start = owned.findIndex((item) => item.id === track.id);
+			if (start < 0) {
+				musicPlayer.playQueue([single]);
+				return;
+			}
+			musicPlayer.playQueue(
+				owned.map((item) => ({
+					id: item.id,
+					title: item.title,
+					artist: item.artist_name || track.artist_name,
+					album: track.album_title,
+					artworkUrl,
+					duration: item.duration,
+				})),
+				start,
+			);
+		} catch {
+			musicPlayer.playQueue([single]);
+		} finally {
+			setQueueLoading(false);
 		}
 	};
 
@@ -266,8 +279,9 @@ export default function TrackDetailPage() {
 					gradientFrom="purple-600/10"
 					gradientVia="pink-600/10"
 					gradientTo="rose-600/10"
+					width="wide"
 				/>
-				<div className="container mx-auto px-6 py-8">
+				<div className={`${pageWidthClass("wide")} py-8`}>
 					<div className="flex items-center justify-center py-12">
 						<div className="w-8 h-8 border-2 border-primary border-t-transparent rounded-full animate-spin" />
 					</div>
@@ -285,8 +299,9 @@ export default function TrackDetailPage() {
 					gradientFrom="purple-600/10"
 					gradientVia="pink-600/10"
 					gradientTo="rose-600/10"
+					width="wide"
 				/>
-				<div className="container mx-auto px-6 py-8">
+				<div className={`${pageWidthClass("wide")} py-8`}>
 					<div className="text-center py-12">
 						<p className="text-muted-foreground mb-4">
 							Track not found
@@ -319,6 +334,7 @@ export default function TrackDetailPage() {
 				gradientFrom="purple-600/10"
 				gradientVia="pink-600/10"
 				gradientTo="rose-600/10"
+				width="wide"
 			>
 				<Link
 					href={backLink}
@@ -329,10 +345,10 @@ export default function TrackDetailPage() {
 				</Link>
 			</PageHeader>
 
-			<div className="container mx-auto px-6 py-8">
-				<div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+			<div className={`${pageWidthClass("wide")} py-8`}>
+				<div className={DETAIL_LAYOUT_CLASS}>
 					{/* Track Info Card */}
-					<div className="lg:col-span-1 space-y-6">
+					<div className="space-y-6">
 						<div className="bg-card text-card-foreground rounded-lg shadow border-2 border-border overflow-hidden sticky top-8">
 							<div className="relative aspect-square">
 								{getCoverUrl() ? (
@@ -375,6 +391,15 @@ export default function TrackDetailPage() {
 										</Link>
 									)}
 								</div>
+
+								{track.has_file && (
+									<ListeningPanel
+										kind="track"
+										id={track.id}
+										title={track.title}
+										albumId={track.album_id}
+									/>
+								)}
 
 								<div className="space-y-2 text-sm">
 									{track.album_release_date && (
@@ -456,6 +481,32 @@ export default function TrackDetailPage() {
 										/>
 									</div>
 								</div>
+
+								{/* Full track playback in the music bar */}
+								{canPlayMusic && track.has_file && (
+									<div className="pt-4 border-t border-border">
+										<button
+											onClick={() =>
+												void handlePlayTrack()
+											}
+											disabled={queueLoading}
+											className="w-full flex items-center justify-center gap-2 px-4 py-3 bg-primary text-primary-foreground rounded-lg hover:opacity-90 transition font-medium cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+										>
+											{isCurrentTrack &&
+											musicPlayer.playing ? (
+												<>
+													<Pause className="w-5 h-5" />
+													Pause
+												</>
+											) : (
+												<>
+													<Play className="w-5 h-5" />
+													Play
+												</>
+											)}
+										</button>
+									</div>
+								)}
 
 								{/* Preview Player */}
 								{track.preview && (
@@ -614,8 +665,11 @@ export default function TrackDetailPage() {
 						</div>
 					</div>
 
-					{/* Right Column - File Info & History */}
-					<div className="lg:col-span-2 space-y-6">
+					{/* Right Column - File Info & History. Panels flow into as many columns as the width allows. */}
+					<div
+						className={DETAIL_PANELS_CLASS}
+						ref={arrangeDetailPanels}
+					>
 						{/* File Quality Info */}
 						{track.has_file && (
 							<FileQualityInfo

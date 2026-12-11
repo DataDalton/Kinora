@@ -1,0 +1,13 @@
+{
+	"detail": [
+		{
+			"type": "string_too_long",
+			"loc": ["query", "q"],
+			"msg": "String should have at most 100 characters",
+			"input": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+			"ctx": {
+				"max_length": 100
+			}
+		}
+	]
+}

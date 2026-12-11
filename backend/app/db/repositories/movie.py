@@ -7,6 +7,7 @@ import asyncpg
 
 from app.db.listing import containsPattern
 from app.db.repositories.base import BaseRepository
+from app.services.library_genres import addGenreConditions
 from app.schemas.movie import Movie
 
 
@@ -23,11 +24,12 @@ class MovieRepository(BaseRepository[Movie]):
         monitoredOnly: bool = False,
         status: Optional[str] = None,
         search: Optional[str] = None,
+        genres: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """
         Fetch movies with their tags in a single query using JSON aggregation. search matches
-        the title without regard to case. The total counts every movie matching the same
-        filters, so pagination spans the filtered set.
+        the title without regard to case, and every genre in genres must be among the movie's.
+        The total counts every movie matching the same filters, so pagination spans the filtered set.
         """
         conditions = []
         filterParams: List[Any] = []
@@ -39,22 +41,20 @@ class MovieRepository(BaseRepository[Movie]):
         if search:
             filterParams.append(containsPattern(search))
             conditions.append(f"m.title ILIKE ${len(filterParams)}")
+        addGenreConditions(conditions, filterParams, "m.genres", genres)
         whereClause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
         limitParam = len(filterParams) + 1
 
         query = f"""
             SELECT m.*,
                    COALESCE(
-                       json_agg(
-                           json_build_object('id', t.id, 'name', t.name, 'color', t.color)
-                       ) FILTER (WHERE t.id IS NOT NULL),
-                       '[]'::json
-                   ) as tags
+                   (SELECT json_agg(json_build_object('id', t.id, 'name', t.name, 'color', t.color))
+                    FROM media_tags mt JOIN tags t ON t.id = mt.tag_id
+                    WHERE mt.media_id = m.id AND mt.media_type = 'movie'),
+                   '[]'::json
+               ) as tags
             FROM movies m
-            LEFT JOIN media_tags mt ON m.id = mt.media_id AND mt.media_type = 'movie'
-            LEFT JOIN tags t ON mt.tag_id = t.id
             {whereClause}
-            GROUP BY m.id
             ORDER BY m.created_at DESC
             LIMIT ${limitParam} OFFSET ${limitParam + 1}
         """
@@ -70,16 +70,13 @@ class MovieRepository(BaseRepository[Movie]):
         query = """
             SELECT m.*,
                    COALESCE(
-                       json_agg(
-                           json_build_object('id', t.id, 'name', t.name, 'color', t.color)
-                       ) FILTER (WHERE t.id IS NOT NULL),
-                       '[]'::json
-                   ) as tags
+                   (SELECT json_agg(json_build_object('id', t.id, 'name', t.name, 'color', t.color))
+                    FROM media_tags mt JOIN tags t ON t.id = mt.tag_id
+                    WHERE mt.media_id = m.id AND mt.media_type = 'movie'),
+                   '[]'::json
+               ) as tags
             FROM movies m
-            LEFT JOIN media_tags mt ON m.id = mt.media_id AND mt.media_type = 'movie'
-            LEFT JOIN tags t ON mt.tag_id = t.id
             WHERE m.id = $1
-            GROUP BY m.id
         """
         row = await self.conn.fetchrow(query, movieId)
         return dict(row) if row else None

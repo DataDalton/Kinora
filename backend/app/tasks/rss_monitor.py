@@ -510,10 +510,12 @@ async def _episodeDownloadMode(conn, release, mediaType: str, seriesId: int, pro
     """
     How an episode release is downloaded: auto for an episode without a file, upgrade for a
     REPACK or PROPER of the file it has when the profile replaces files with them, or None
-    when the episode already has a file the release does not fix or an active download
-    already covers it.
+    when the episode is unmonitored, already has a file the release does not fix, or an active
+    download already covers it. An episode the library has no row for yet counts as wanted.
     """
     row = await repacks.episodeFile(conn, mediaType, seriesId, season, episode)
+    if row is not None and not row["monitored"]:
+        return None
     if row is not None and await _episodeDownloadActive(conn, mediaType, seriesId, row["id"]):
         return None
     if row is None or not row["has_file"]:

@@ -69,7 +69,7 @@ async def test_overview_of_a_fresh_install_is_off_with_no_meshes(apiClient):
     assert body["global_enabled"] is False
     assert body["meshes"] == []
     assert body["node"]["running"] is False
-    assert body["port"] == {"configured": None, "open": False, "mode": None}
+    assert body["port"] == {"configured": None, "open": False, "state": None, "error": None, "mode": None}
     assert set(body["features"]) == set(meshApi.FEATURE_COLUMNS)
     assert set(body["serve"]) == set(meshApi.SERVE_COLUMNS)
 

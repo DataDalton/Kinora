@@ -1,0 +1,11 @@
+{
+	"status": "expired",
+	"interval": 5,
+	"accessToken": null,
+	"refreshToken": null,
+	"serverId": null,
+	"localAddresses": null,
+	"publicAddress": null,
+	"rootCertificate": null,
+	"rootCertificateSha256": null
+}

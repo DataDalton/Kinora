@@ -1,10 +1,11 @@
 import json
 from typing import Any, Dict, List, Optional
-from ipaddress import ip_address, ip_network
+from ipaddress import ip_network
 
 import asyncpg
 from fastapi import Request
 
+from app.core.client_addresses import addressInRanges, normalizeAddress
 from app.core.config import settings
 
 # app_settings keys for forward auth. The enable switch holds "true" or "false" and the
@@ -31,25 +32,15 @@ FORWARD_AUTH_SETTINGS: Dict[str, Dict[str, Any]] = {
 
 def is_ip_in_trusted_range(ip: str, trusted_ranges: List[str]) -> bool:
     """
-    Check if an IP address is within any of the trusted IP ranges
+    Check if an IP address is within any of the trusted IP ranges. IPv4 addresses mapped into IPv6,
+    as a dual stack socket reports them, match the IPv4 ranges.
     """
-    try:
-        client_ip = ip_address(ip)
-        for range_str in trusted_ranges:
-            if "/" in range_str:
-                if client_ip in ip_network(range_str, strict=False):
-                    return True
-            else:
-                if client_ip == ip_address(range_str):
-                    return True
-        return False
-    except ValueError:
-        return False
+    return addressInRanges(ip, trusted_ranges)
 
 
 def peerAddress(request: Request) -> Optional[str]:
     """The address of the host that opened the connection to the backend."""
-    return request.client.host if request.client else None
+    return normalizeAddress(request.client.host) if request.client else None
 
 
 def get_client_ip(request: Request, trusted_ranges: List[str]) -> Optional[str]:
@@ -66,8 +57,8 @@ def get_client_ip(request: Request, trusted_ranges: List[str]) -> Optional[str]:
     hops = [hop.strip() for hop in forwardedFor.split(",") if hop.strip()]
     for hop in reversed(hops):
         if not is_ip_in_trusted_range(hop, trusted_ranges):
-            return hop
-    return hops[0] if hops else peer
+            return normalizeAddress(hop)
+    return normalizeAddress(hops[0]) if hops else peer
 
 
 async def loadForwardAuthConfig(conn: asyncpg.Connection) -> tuple[bool, List[str]]:

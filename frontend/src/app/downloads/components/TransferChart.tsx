@@ -11,6 +11,7 @@ import {
 } from "recharts";
 import type { TransferHistoryPoint } from "../../../types/downloads";
 import { formatSpeed, speedAxis } from "@/lib/format";
+import { TRANSFER_CHART_HEIGHT } from "./transferChartHeight";
 
 const DL_COLOR = "#3b82f6"; // blue-500
 const UL_COLOR = "#10b981"; // emerald-500
@@ -109,7 +110,7 @@ function ChartTooltip({
 
 export default function TransferChart({
 	data,
-	height = 220,
+	height = TRANSFER_CHART_HEIGHT,
 	rangeHours,
 }: TransferChartProps) {
 	if (!data || data.length === 0) {

@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useState } from "react";
+import { Suspense, useRef, useState } from "react";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { useRouter, useSearchParams } from "next/navigation";
 import { api } from "@/lib/api";
@@ -11,8 +11,13 @@ import PageHeader from "@/components/PageHeader";
 import PosterPlaceholder from "@/components/PosterPlaceholder";
 import PreviewGrid from "@/components/PreviewGrid";
 import DiscoverMusicPanel from "./DiscoverMusicPanel";
+import DiscoverSearchResults from "./DiscoverSearchResults";
 import { DiscoverGenre, useDiscoverGenres } from "./genres";
+import { withSearch } from "./searchLink";
 import { pageWidthClass, posterGridStyle } from "@/lib/pageLayout";
+import SelectDropdown from "@/components/SelectDropdown";
+import { SCOPE_ICONS, useMediaTypes } from "@/lib/mediaTypes";
+import { Layers, Search, X } from "lucide-react";
 
 interface Media {
 	id: number;
@@ -37,11 +42,81 @@ const TABS = [
 
 type TabKey = (typeof TABS)[number]["key"];
 
+// Typing pauses this long before the search runs and the URL takes the query.
+const SEARCH_DELAY_MS = 500;
+
+const SEARCH_FIELD_CLASS =
+	"w-full flex items-center justify-between gap-2 px-4 py-3 bg-card border-2 border-border rounded-lg hover:border-primary/50 focus:outline-none focus:border-primary transition-colors font-medium cursor-pointer";
+
 function DiscoverPageContent() {
 	const router = useRouter();
 	const searchParams = useSearchParams();
 	const [selectedMedia, setSelectedMedia] = useState<Media | null>(null);
 	const [showModal, setShowModal] = useState(false);
+
+	// The search lives in the URL as q and type. The field shows what is typed, and the
+	// search runs on searchTerm once typing pauses or the form is sent.
+	const urlQuery = searchParams.get("q") || searchParams.get("query") || "";
+	const mediaType = searchParams.get("type") || "all";
+	const [query, setQuery] = useState(urlQuery);
+	const [searchTerm, setSearchTerm] = useState(urlQuery.trim());
+	// The URL query last seen and the one this page last wrote, so a link that changes the
+	// URL, such as the top bar's search, fills the field while the page's own writes do not.
+	const [seenUrlQuery, setSeenUrlQuery] = useState(urlQuery);
+	const [writtenQuery, setWrittenQuery] = useState(urlQuery);
+	if (urlQuery !== seenUrlQuery) {
+		setSeenUrlQuery(urlQuery);
+		if (urlQuery !== writtenQuery) {
+			setQuery(urlQuery);
+			setSearchTerm(urlQuery.trim());
+			setWrittenQuery(urlQuery);
+		}
+	}
+	const searchTimer = useRef<number | null>(null);
+	const searching = query.trim().length > 0;
+
+	const commitSearch = (value: string, type: string = mediaType) => {
+		if (searchTimer.current !== null) {
+			window.clearTimeout(searchTimer.current);
+			searchTimer.current = null;
+		}
+		const term = value.trim();
+		setSearchTerm(term);
+		setWrittenQuery(term);
+		router.replace(
+			withSearch(
+				new URLSearchParams(searchParams.toString()),
+				term,
+				type,
+			),
+			{ scroll: false },
+		);
+	};
+
+	const changeQuery = (value: string) => {
+		setQuery(value);
+		if (searchTimer.current !== null)
+			window.clearTimeout(searchTimer.current);
+		searchTimer.current = window.setTimeout(
+			() => commitSearch(value),
+			SEARCH_DELAY_MS,
+		);
+	};
+
+	const clearSearch = () => {
+		setQuery("");
+		commitSearch("");
+	};
+
+	const { data: mediaCatalog } = useMediaTypes();
+	const mediaTypeOptions = [
+		{ value: "all", label: "All", icon: Layers },
+		...(mediaCatalog?.scopes ?? []).map((scope) => ({
+			value: scope.search_type,
+			label: scope.label,
+			icon: SCOPE_ICONS[scope.id] ?? Layers,
+		})),
+	];
 
 	const requestedTab = searchParams.get("tab") as TabKey | null;
 	const activeTab: TabKey =
@@ -70,10 +145,10 @@ function DiscoverPageContent() {
 			enabled,
 		});
 
-	const onDiscover = activeTab === "discover";
-	const onAnime = activeTab === "anime";
-	const onMovies = activeTab === "movies";
-	const onShows = activeTab === "shows";
+	const onDiscover = !searching && activeTab === "discover";
+	const onAnime = !searching && activeTab === "anime";
+	const onMovies = !searching && activeTab === "movies";
+	const onShows = !searching && activeTab === "shows";
 
 	const trending = useDiscoverQuery(
 		["trending"],
@@ -312,146 +387,218 @@ function DiscoverPageContent() {
 			<PageHeader
 				width="wide"
 				title="Discover"
-				description="Explore trending and popular content across all categories"
+				description="Explore trending and popular content, or search for a title to add to your library"
 				gradientFrom="cyan-600/10"
 				gradientVia="blue-600/10"
 				gradientTo="indigo-600/10"
 			/>
 
 			<div className={`${pageWidthClass("wide")} pt-6`}>
-				<div className="flex gap-1 border-b border-border">
-					{TABS.map((tab) => {
-						const active = activeTab === tab.key;
-						return (
+				<form
+					role="search"
+					onSubmit={(event) => {
+						event.preventDefault();
+						commitSearch(query);
+					}}
+					className="flex flex-col sm:flex-row gap-3"
+				>
+					<div className="sm:w-48 shrink-0">
+						<SelectDropdown
+							value={mediaType}
+							onChange={(type) => commitSearch(query, type)}
+							ariaLabel="Media type"
+							options={mediaTypeOptions}
+							className={SEARCH_FIELD_CLASS}
+						/>
+					</div>
+					<div className="relative flex-1">
+						<Search className="absolute left-4 top-1/2 -translate-y-1/2 w-5 h-5 text-muted-foreground pointer-events-none" />
+						<input
+							type="text"
+							value={query}
+							onChange={(event) =>
+								changeQuery(event.target.value)
+							}
+							onKeyDown={(event) => {
+								if (event.key === "Escape" && query) {
+									event.preventDefault();
+									clearSearch();
+								}
+							}}
+							placeholder="Search for movies, shows, anime, or music..."
+							aria-label="Search for a title"
+							className="w-full pl-12 pr-12 py-3 bg-card border-2 border-border rounded-lg focus:outline-none focus:border-primary transition-colors"
+						/>
+						{query && (
 							<button
-								key={tab.key}
-								onClick={() => selectTab(tab.key)}
-								className={`relative flex items-center gap-2 px-4 py-3 text-sm font-medium border-b-2 -mb-px transition cursor-pointer ${
-									active
-										? "border-primary text-foreground"
-										: "border-transparent text-muted-foreground hover:text-foreground hover:border-border"
-								}`}
+								type="button"
+								onClick={clearSearch}
+								aria-label="Clear search"
+								className="absolute right-3 top-1/2 -translate-y-1/2 p-1 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted transition cursor-pointer"
 							>
-								{tab.label}
+								<X className="w-5 h-5" />
 							</button>
-						);
-					})}
+						)}
+					</div>
+					<button
+						type="submit"
+						className="px-6 py-3 bg-primary text-primary-foreground rounded-lg hover:opacity-90 transition font-medium cursor-pointer"
+					>
+						Search
+					</button>
+				</form>
+			</div>
+
+			{searching ? (
+				<div className={`${pageWidthClass("wide")} py-8`}>
+					<DiscoverSearchResults
+						query={searchTerm}
+						mediaType={mediaType}
+						waiting={searchTerm === ""}
+					/>
 				</div>
-			</div>
-
-			<div className={`${pageWidthClass("wide")} py-8`}>
-				{activeTab === "discover" && (
-					<>
-						<div className="mb-12">
-							<h2 className="text-2xl font-bold mb-4">
-								Browse by Category
-							</h2>
-							<div className="grid gap-4" style={posterGridStyle}>
-								{genreQueries.map((genre) =>
-									renderGenreCard(
-										genre.key,
-										genre.query.data,
-										genre.label,
-									),
-								)}
-							</div>
+			) : (
+				<>
+					<div className={`${pageWidthClass("wide")} pt-6`}>
+						{/* Horizontal scroll only. The tabs overlap the bottom border by a pixel, which would otherwise add a vertical scrollbar. */}
+						<div className="flex gap-1 border-b border-border overflow-x-auto overflow-y-hidden">
+							{TABS.map((tab) => {
+								const active = activeTab === tab.key;
+								return (
+									<button
+										key={tab.key}
+										onClick={() => selectTab(tab.key)}
+										className={`relative flex items-center gap-2 px-4 py-3 text-sm font-medium border-b-2 -mb-px transition cursor-pointer ${
+											active
+												? "border-primary text-foreground"
+												: "border-transparent text-muted-foreground hover:text-foreground hover:border-border"
+										}`}
+									>
+										{tab.label}
+									</button>
+								);
+							})}
 						</div>
+					</div>
 
-						{renderMediaGrid(
-							trending.data?.results || [],
-							"Trending Now",
-							trending.isLoading,
-						)}
-						{renderMediaGrid(
-							popular.data?.results || [],
-							"Popular Across All Media",
-							popular.isLoading,
-						)}
-						{renderMediaGrid(
-							topRated.data?.results || [],
-							"Top Rated",
-							topRated.isLoading,
-						)}
-						{renderMediaGrid(
-							upcoming.data?.results || [],
-							"Upcoming Movies",
-							upcoming.isLoading,
-						)}
-					</>
-				)}
+					<div className={`${pageWidthClass("wide")} py-8`}>
+						{activeTab === "discover" && (
+							<>
+								<div className="mb-12">
+									<h2 className="text-2xl font-bold mb-4">
+										Browse by Category
+									</h2>
+									<div
+										className="grid gap-4"
+										style={posterGridStyle}
+									>
+										{genreQueries.map((genre) =>
+											renderGenreCard(
+												genre.key,
+												genre.query.data,
+												genre.label,
+											),
+										)}
+									</div>
+								</div>
 
-				{activeTab === "anime" && (
-					<>
-						{renderMediaGrid(
-							animeTrending.data?.results || [],
-							"Trending Anime",
-							animeTrending.isLoading,
+								{renderMediaGrid(
+									trending.data?.results || [],
+									"Trending Now",
+									trending.isLoading,
+								)}
+								{renderMediaGrid(
+									popular.data?.results || [],
+									"Popular Across All Media",
+									popular.isLoading,
+								)}
+								{renderMediaGrid(
+									topRated.data?.results || [],
+									"Top Rated",
+									topRated.isLoading,
+								)}
+								{renderMediaGrid(
+									upcoming.data?.results || [],
+									"Upcoming Movies",
+									upcoming.isLoading,
+								)}
+							</>
 						)}
-						{renderMediaGrid(
-							animePopular.data?.results || [],
-							"Popular Anime",
-							animePopular.isLoading,
-						)}
-						{renderMediaGrid(
-							animeTopRated.data?.results || [],
-							"Top Rated Anime",
-							animeTopRated.isLoading,
-						)}
-						{renderMediaGrid(
-							animeUpcoming.data?.results || [],
-							"Upcoming Anime",
-							animeUpcoming.isLoading,
-						)}
-					</>
-				)}
 
-				{activeTab === "movies" && (
-					<>
-						{renderMediaGrid(
-							movieTrending.data?.results || [],
-							"Trending Movies",
-							movieTrending.isLoading,
+						{activeTab === "anime" && (
+							<>
+								{renderMediaGrid(
+									animeTrending.data?.results || [],
+									"Trending Anime",
+									animeTrending.isLoading,
+								)}
+								{renderMediaGrid(
+									animePopular.data?.results || [],
+									"Popular Anime",
+									animePopular.isLoading,
+								)}
+								{renderMediaGrid(
+									animeTopRated.data?.results || [],
+									"Top Rated Anime",
+									animeTopRated.isLoading,
+								)}
+								{renderMediaGrid(
+									animeUpcoming.data?.results || [],
+									"Upcoming Anime",
+									animeUpcoming.isLoading,
+								)}
+							</>
 						)}
-						{renderMediaGrid(
-							moviePopular.data?.results || [],
-							"Popular Movies",
-							moviePopular.isLoading,
-						)}
-						{renderMediaGrid(
-							movieTopRated.data?.results || [],
-							"Top Rated Movies",
-							movieTopRated.isLoading,
-						)}
-						{renderMediaGrid(
-							movieUpcoming.data?.results || [],
-							"Upcoming Movies",
-							movieUpcoming.isLoading,
-						)}
-					</>
-				)}
 
-				{activeTab === "shows" && (
-					<>
-						{renderMediaGrid(
-							showTrending.data?.results || [],
-							"Trending TV Shows",
-							showTrending.isLoading,
+						{activeTab === "movies" && (
+							<>
+								{renderMediaGrid(
+									movieTrending.data?.results || [],
+									"Trending Movies",
+									movieTrending.isLoading,
+								)}
+								{renderMediaGrid(
+									moviePopular.data?.results || [],
+									"Popular Movies",
+									moviePopular.isLoading,
+								)}
+								{renderMediaGrid(
+									movieTopRated.data?.results || [],
+									"Top Rated Movies",
+									movieTopRated.isLoading,
+								)}
+								{renderMediaGrid(
+									movieUpcoming.data?.results || [],
+									"Upcoming Movies",
+									movieUpcoming.isLoading,
+								)}
+							</>
 						)}
-						{renderMediaGrid(
-							showPopular.data?.results || [],
-							"Popular TV Shows",
-							showPopular.isLoading,
-						)}
-						{renderMediaGrid(
-							showTopRated.data?.results || [],
-							"Top Rated TV Shows",
-							showTopRated.isLoading,
-						)}
-					</>
-				)}
 
-				{activeTab === "music" && <DiscoverMusicPanel />}
-			</div>
+						{activeTab === "shows" && (
+							<>
+								{renderMediaGrid(
+									showTrending.data?.results || [],
+									"Trending TV Shows",
+									showTrending.isLoading,
+								)}
+								{renderMediaGrid(
+									showPopular.data?.results || [],
+									"Popular TV Shows",
+									showPopular.isLoading,
+								)}
+								{renderMediaGrid(
+									showTopRated.data?.results || [],
+									"Top Rated TV Shows",
+									showTopRated.isLoading,
+								)}
+							</>
+						)}
+
+						{activeTab === "music" && <DiscoverMusicPanel />}
+					</div>
+				</>
+			)}
 
 			<MediaDetailModal
 				media={selectedMedia}

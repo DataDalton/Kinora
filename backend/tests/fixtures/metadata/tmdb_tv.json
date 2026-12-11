@@ -1,0 +1,78 @@
+{
+	"id": 1396,
+	"name": "Breaking Bad",
+	"original_name": "Breaking Bad",
+	"overview": "A chemistry teacher diagnosed with lung cancer turns to manufacturing methamphetamine.",
+	"poster_path": "/ggFHVNu6YYI5L9pCfOacjizRGt.jpg",
+	"backdrop_path": "/tsRy63Mu5cu8etL1X7ZLyf7UP1M.jpg",
+	"first_air_date": "2008-01-20",
+	"last_air_date": "2013-09-29",
+	"in_production": false,
+	"status": "Ended",
+	"number_of_seasons": 5,
+	"number_of_episodes": 62,
+	"episode_run_time": [45, 47],
+	"vote_average": 8.9,
+	"vote_count": 14000,
+	"popularity": 300.1,
+	"genres": [
+		{ "id": 18, "name": "Drama" },
+		{ "id": 80, "name": "Crime" }
+	],
+	"networks": [{ "id": 174, "name": "AMC" }],
+	"production_companies": [
+		{ "id": 11073, "name": "Sony Pictures Television Studios" },
+		{ "id": 33742, "name": "High Bridge Productions" },
+		{ "id": 2605, "name": "Gran Via Productions" }
+	],
+	"created_by": [
+		{ "id": 66633, "name": "Vince Gilligan", "profile_path": "/z.jpg" }
+	],
+	"credits": {
+		"cast": [
+			{
+				"id": 17419,
+				"name": "Bryan Cranston",
+				"character": "Walter White",
+				"profile_path": "/7J.jpg",
+				"order": 0
+			},
+			{
+				"id": 84497,
+				"name": "Aaron Paul",
+				"character": "Jesse Pinkman",
+				"profile_path": "/8K.jpg",
+				"order": 1
+			}
+		],
+		"crew": []
+	},
+	"recommendations": { "results": [] },
+	"keywords": {
+		"results": [
+			{ "id": 2231, "name": "drug dealer" },
+			{ "id": 15484, "name": "cancer" },
+			{ "id": 818, "name": "new mexico" }
+		]
+	},
+	"content_ratings": {
+		"results": [
+			{ "descriptors": [], "iso_3166_1": "US", "rating": "TV-MA" },
+			{ "descriptors": [], "iso_3166_1": "DE", "rating": "16" },
+			{ "descriptors": [], "iso_3166_1": "NL", "rating": "" },
+			{ "descriptors": [], "iso_3166_1": "BR", "rating": "18" }
+		]
+	},
+	"videos": {
+		"results": [
+			{
+				"key": "HhesaQXLuRY",
+				"site": "YouTube",
+				"type": "Trailer",
+				"official": true,
+				"size": 1080,
+				"published_at": "2013-07-01T00:00:00.000Z"
+			}
+		]
+	}
+}

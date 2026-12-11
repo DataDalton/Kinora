@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
-from app.services import file_types, media_types, naming_tokens
+from app.services import episode_matching, extras_detection, file_types, library_paths, media_types, naming_tokens
 
 STATUS_CHANGE = "change"
 STATUS_UNCHANGED = "unchanged"
@@ -139,6 +139,21 @@ def _parseEpisode(fileName: str) -> dict:
     return parse_episode_info(fileName)
 
 
+def _fileEpisodes(row: dict, src: str, season: int, first: int) -> List[int]:
+    """
+    Every episode a file covers, so a multi-episode file keeps its whole range when renamed.
+    The episodes the file is recorded on decide, together with the range its name carries.
+    """
+    numbers = {first}
+    for recordedSeason, number in (row.get("episode_file_numbers") or {}).get(src, ()):
+        if (recordedSeason if recordedSeason is not None else 1) == season:
+            numbers.add(number)
+    ref = episode_matching.parseFile(src)
+    if ref is not None and ref.episodes[0] == first:
+        numbers.update(ref.episodes)
+    return sorted(numbers)
+
+
 def planItemPaths(
     mediaType: str,
     row: dict,
@@ -194,11 +209,19 @@ def planItemPaths(
                 entries.append(entry(src, None, position, "No episode number found in the file name"))
                 continue
             episodeInfo = {
-                "season_number": ep.get("season_number") or 1,
+                # Season 0 holds a show's specials. Anime keeps no specials season, so 0 also means 1.
+                "season_number": (
+                    ep["season_number"]
+                    if mediaType == "show" and ep.get("season_number") is not None
+                    else ep.get("season_number") or 1
+                ),
                 "episode_number": ep["episode_number"],
                 "episode_title": ep.get("episode_title") or "",
                 "absolute_episode": ep.get("absolute_episode"),
             }
+            episodeInfo["episode_numbers"] = _fileEpisodes(
+                row, src, episodeInfo["season_number"], episodeInfo["episode_number"]
+            )
             if mediaType == "show":
                 episodeInfo["air_date"] = (row.get("episode_air_dates") or {}).get(
                     (episodeInfo["season_number"], episodeInfo["episode_number"]), ""
@@ -209,12 +232,16 @@ def planItemPaths(
             folderName = naming_tokens.render(
                 naming.folderFormat, ctx, illegal_replacement=illegal, colon_replacement=colon
             )
-            fileName = naming_tokens.render(
-                naming.fileFormat,
-                ctx,
-                illegal_replacement=illegal,
-                colon_replacement=colon,
-                extension=Path(src).suffix,
+            # A part of an episode split over several files keeps its part suffix.
+            fileName = episode_matching.withPart(
+                naming_tokens.render(
+                    naming.fileFormat,
+                    ctx,
+                    illegal_replacement=illegal,
+                    colon_replacement=colon,
+                    extension=Path(src).suffix,
+                ),
+                episode_matching.libraryPart(src),
             )
             entries.append(entry(src, os.path.join(basePath, folderName, fileName), position))
         return entries
@@ -313,6 +340,9 @@ def planRow(
         sourceFiles = walkMedia(
             top, file_types.VIDEO_EXTENSIONS if mediaType in ("show", "anime") else file_types.AUDIO_EXTENSIONS
         )
+        if mediaType in ("show", "anime") and os.path.isdir(top):
+            # Extras keep their folders and names, so one named like an episode is never renamed into a season.
+            sourceFiles = [path for path in sourceFiles if not extras_detection.isExtraUnder(path, top)]
         if not sourceFiles:
             return errorEntry("No media files found in the item folder")
 
@@ -429,6 +459,19 @@ async def planRows(conn, mediaType: str, rows: Iterable[dict], cache: Optional[N
             row["episode_air_dates"] = {
                 (d["season_number"], d["episode_number"]): d["air_date"].isoformat() for d in dated
             }
+        episodeTable = media_types.episodeRow(mediaType)
+        if episodeTable is not None:
+            # The episodes each file is recorded on, so a file covering several keeps its range.
+            table, parentColumn = episodeTable
+            recorded = await conn.fetch(
+                f"SELECT file_path, season_number, episode_number FROM {table} "
+                f"WHERE {parentColumn} = $1 AND file_path IS NOT NULL",
+                row["id"],
+            )
+            fileNumbers: Dict[str, List[Tuple[int, int]]] = {}
+            for r in recorded:
+                fileNumbers.setdefault(r["file_path"], []).append((r["season_number"], r["episode_number"]))
+            row["episode_file_numbers"] = fileNumbers
         entries = await asyncio.to_thread(planRow, mediaType, row, naming, rootPath, trackRows)
         plans.append(RowPlan(mediaType=mediaType, row=row, entries=entries))
     return plans
@@ -452,6 +495,59 @@ def _entryKey(mediaType: str, itemId: int, oldPath: str) -> Tuple[str, int, str]
 def _moveFile(src: str, dst: str) -> None:
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     shutil.move(src, dst)
+
+
+def _moveMovieExtras(oldFolder: str, newFolder: str, mainFiles: List[str]) -> List[Tuple[str, str]]:
+    """
+    Move the extras of a movie folder into the folder its renamed main file went to, each keeping
+    its path below the folder, with the same move as the main file. A rename on one filesystem
+    keeps the file's inode, so a hardlink to a seeding download stays one. An extra whose target
+    already exists stays where it is. Returns the (old, new) path of every extra moved.
+    """
+    moved = []
+    for path, *_rest in extras_detection.findExtras(oldFolder, mainFiles, False):
+        target = os.path.join(newFolder, os.path.relpath(path, oldFolder))
+        if os.path.exists(target):
+            print(f"Not moving the extra {path} because {target} already exists")
+            continue
+        try:
+            _moveFile(path, target)
+        except OSError as e:
+            print(f"Could not move the extra {path} to {target}. {e}")
+            continue
+        moved.append((path, target))
+    return moved
+
+
+async def _followMovieExtras(conn, plan: "RowPlan", newFilePath: str) -> None:
+    """
+    Move a renamed movie's extras after its main file when the rename changed its folder, and
+    point their extras and media_files rows at the new paths, so resume positions stay. A movie
+    whose old folder is a root folder shares it with other titles, and its neighbours stay.
+    """
+    oldPath = plan.row.get("file_path")
+    if not oldPath or not newFilePath:
+        return
+    oldFolder, newFolder = os.path.dirname(oldPath), os.path.dirname(newFilePath)
+    if pathKey(oldFolder) == pathKey(newFolder):
+        return
+    roots = await library_paths.configuredRoots(conn)
+    if library_paths.resolvePath(oldFolder) in roots:
+        return
+    moved = await asyncio.to_thread(_moveMovieExtras, oldFolder, newFolder, [oldPath, newFilePath])
+    for old, new in moved:
+        await conn.execute("UPDATE media_extras SET file_path = $2, updated_at = NOW() WHERE file_path = $1", old, new)
+        await conn.execute(
+            "UPDATE media_files SET file_path = $2, file_name = $3 WHERE file_path = $1",
+            old,
+            new,
+            os.path.basename(new),
+        )
+    if moved:
+        from app.services import jellyfin
+
+        jellyfin.queueLibraryUpdate([old for old, _new in moved], jellyfin.UPDATE_DELETED)
+        jellyfin.queueLibraryUpdate([new for _old, new in moved], jellyfin.UPDATE_CREATED)
 
 
 def _itemFilePathAfter(mediaType: str, entries: List[RenameEntry]) -> Optional[str]:
@@ -543,6 +639,8 @@ async def applyEntries(conn, requested: Iterable[dict]) -> List[RenameEntry]:
         if (plan.mediaType, plan.row["id"]) not in touchedItems:
             continue
         newFilePath = _itemFilePathAfter(plan.mediaType, plan.entries)
+        if plan.mediaType == "movie":
+            await _followMovieExtras(conn, plan, newFilePath)
         if newFilePath and newFilePath != plan.row.get("file_path"):
             await conn.execute(
                 f"UPDATE {media_types.BY_KEY[plan.mediaType].table} SET file_path = $1, updated_at = NOW() WHERE id = $2",

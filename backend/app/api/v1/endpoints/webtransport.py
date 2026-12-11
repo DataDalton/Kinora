@@ -1,9 +1,16 @@
+import json
+
 from fastapi import APIRouter, Depends, WebSocket, WebSocketDisconnect
 from app.core.webtransport import webtransport_manager
 from app.api.v1.endpoints.auth import get_current_user
 from app.schemas.user import User
+from app.services.remote.messages import handleDeviceMessage, isDeviceMessage
+from app.services.watch_party.messages import handleMemberMessage, isPartyMessage
 
 router = APIRouter()
+
+# Client messages longer than this are dropped unread.
+MAX_CLIENT_MESSAGE_BYTES = 16384
 
 
 @router.websocket("/stream")
@@ -36,22 +43,50 @@ async def webtransport_endpoint(websocket: WebSocket):
             await websocket.close(code=1008, reason="Invalid token payload")
             return
 
+        # A token naming a sign-in session is refused once that session is revoked.
+        authSessionId = None
+        if "sid" in payload:
+            from app.core.auth_cache import getCachedAuthState
+            from app.core.sessions import isSessionActive, parseSessionId
+            from app.db.connection import getConnection
+
+            authSessionId = parseSessionId(payload.get("sid"))
+            if authSessionId is None:
+                await websocket.close(code=1008, reason="Invalid token payload")
+                return
+            _, sessionState = await getCachedAuthState(payload.get("sub") or "", authSessionId)
+            async with getConnection() as conn:
+                if not await isSessionActive(conn, authSessionId, user_id, sessionState):
+                    await websocket.close(code=1008, reason="Signed out")
+                    return
+
         # Generate session ID
         import uuid
 
         session_id = str(uuid.uuid4())
 
         # Register the session. connect closes the socket itself when the account is disabled.
-        if not await webtransport_manager.connect(session_id, user_id, websocket):
+        if not await webtransport_manager.connect(session_id, user_id, websocket, authSessionId):
             return
 
         try:
             # Keep connection alive and listen for messages
             while True:
                 data = await websocket.receive_text()
-                # Handle incoming messages if needed (ping/pong, etc.)
                 if data == "ping":
                     await websocket.send_text("pong")
+                    continue
+                # Play-on device and watch party messages arrive as JSON objects. Anything else is ignored.
+                if len(data) > MAX_CLIENT_MESSAGE_BYTES:
+                    continue
+                try:
+                    message = json.loads(data)
+                except ValueError:
+                    continue
+                if isDeviceMessage(message):
+                    await handleDeviceMessage(webtransport_manager, session_id, websocket, message)
+                elif isPartyMessage(message):
+                    await handleMemberMessage(webtransport_manager, session_id, websocket, message)
 
         except WebSocketDisconnect:
             pass

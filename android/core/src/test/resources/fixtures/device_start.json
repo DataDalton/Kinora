@@ -1,0 +1,10 @@
+{
+	"deviceCode": "t-zwDoNP8xDVCYn0NsqJYeqakRToXo0ueKBzwglMoCs",
+	"userCode": "CYFCGHW4",
+	"deviceName": "NVIDIA SHIELD Android TV",
+	"verificationUrl": "http://kinora.test/link",
+	"verificationUrlComplete": "http://kinora.test/link?code=CYFCGHW4",
+	"qrCode": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAXIAAAFyAQAAAADAX2ykAAACcklEQVR4nO2aUYrjMAyGP20CfXShB5ijuEdPjtIDDMSPhYR/H2ynaZmBHchkx7syNDTt9yAQkqVfMvGVM/76Eg7OO++888477/xnvJXTw3gGSD2MZmbXVP+7HmiP83vxSJKIkqSpE4QZ4gRAl3/bIMNPs9/5P+NTiVANqUdDkIi6599yYB9rj/P78P3LuxHee2DpGQ1EOtYe57+Xl24nmZ0Bwoxd/7I9zu/DB0kDYFfWJE2XxQ9J89H2OL8PX/LzaAB0+c3idJkt3voZWOxIe5zfl7eP9EkjvPcfCpeuTzbJlw431SY43k5iPC+2eRxpj/N78bn/1QCUSzhI+cItTTAQvf9tlS/+lWY0ABrCDDEXVN3q7nrcv43xNX6zV1UL5qnTI2qJmnH/Nslv8vMjfks4h/VB5/HbJl/1qzBhUUsP6SQDMOjLI04XLA5H2OP8vnyZLxDKhUu+dQEIEnEq6drjt0l+Mz+qIlZXvq2qVU7X7t+W+dQDyazMB29mjOc1utNJL/x32+P8PnyN3zr6fbRLNTUD0Hn/2ya/5ueZ7XxfD0+XnO35uUn+aX8jO3ntfzcx7fdvo/xTfZUFq0f/W+SOrFR6fm6R36Zh1SI6/7N6tby6f5vlN/uT8dZT+9+ZUlg/euKfab/zn52iX2VxKl3Q+DY/zX/DDITpKHuc35df+yMoBRVraVX3c4iuX/0zfJxAQ7gbhLuVW5fF99vb5F/3Yxnf7pbTdRxQXcwCHWOP8/vy6/xIQALisCDSRcDSk2dKeSf6CHuc35evCnM+L4LGKmL5/dsqn+PysSup8nmqr8r08Ah7nHfeeeedd/5/4H8D0K8URW7pghYAAAAASUVORK5CYII=",
+	"expiresIn": 600,
+	"interval": 5
+}

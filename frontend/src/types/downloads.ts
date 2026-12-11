@@ -265,8 +265,19 @@ export interface GluetunStatus {
 	forwarded_port?: number | null;
 	forwarded_ports?: number[];
 	port_forwarding_mode?: "automatic" | "manual" | null;
+	qbittorrent_port?: PortReachability & { port: number | null };
 	version?: string | null;
 	message?: string | null;
+}
+
+// Whether a forwarded port works from outside. Reachable means a connection from the internet
+// arrived on it, not_forwarded that the VPN lets it in but the provider does not forward it,
+// blocked that the VPN refused or could not be reached, and checking that no answer came yet.
+export type PortState = "reachable" | "not_forwarded" | "blocked" | "checking";
+
+export interface PortReachability {
+	state?: PortState | null;
+	error?: string | null;
 }
 
 export interface NetworkInterface {

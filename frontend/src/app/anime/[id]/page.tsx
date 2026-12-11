@@ -8,6 +8,15 @@ import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { invalidateMediaItem } from "@/lib/mediaQueries";
 import PageHeader from "@/components/PageHeader";
+import {
+	DETAIL_LAYOUT_CLASS,
+	DETAIL_PANELS_CLASS,
+	fullRowStyle,
+	pageWidthClass,
+	posterGridStyle,
+} from "@/lib/pageLayout";
+import { arrangeDetailPanels } from "@/lib/detailPanels";
+import { watchImageUrl } from "@/lib/api/watch";
 import DeleteConfirmModal from "@/components/DeleteConfirmModal";
 import InteractiveSearchModal from "@/components/InteractiveSearchModal";
 import ManualImportModal from "@/components/ManualImportModal";
@@ -15,6 +24,7 @@ import MonitoringOptionsDropdown from "@/components/MonitoringOptionsDropdown";
 import DownloadHistoryPanel from "@/components/DownloadHistoryPanel";
 import MeshHintsPanel from "@/components/MeshHintsPanel";
 import FileQualityInfo from "@/components/FileQualityInfo";
+import AnimeSeasonDownloads from "@/components/offline/AnimeSeasonDownloads";
 import TagsEditor from "@/components/TagsEditor";
 import CastCrewSection from "@/components/CastCrewSection";
 import {
@@ -37,11 +47,22 @@ import {
 	X,
 } from "lucide-react";
 import Link from "next/link";
+import GenreChips from "@/components/GenreChips";
+import { genreListHref } from "@/lib/genres";
 import { formatBytes } from "@/lib/format";
 import { MediaStatusBadge } from "@/components/StatusBadge";
+import {
+	EpisodePlayControls,
+	ShowPlayButton,
+	useSeriesProgress,
+	WatchProgressBar,
+} from "@/components/player/PlayButtons";
+import MediaAnalysisButton from "@/components/MediaAnalysisButton";
+import { progressKey } from "@/lib/api/playback";
 
 interface Anime {
 	id: number;
+	keywords?: string[] | null;
 	title: string;
 	original_title: string;
 	overview: string;
@@ -142,7 +163,8 @@ export default function AnimeDetailPage() {
 	// The release title a better-release hint opened the interactive search with.
 	const [hintQuery, setHintQuery] = useState<string | null>(null);
 	const [showManualImport, setShowManualImport] = useState(false);
-	const { canManage: canManageMedia } = usePermissions();
+	const { canManage: canManageMedia, hasPermission } = usePermissions();
+	const canPlayAnime = hasPermission("anime.play");
 	const [expandedEpisodes, setExpandedEpisodes] = useState(true);
 
 	const { data: anime, isLoading: animeLoading } = useQuery({
@@ -177,6 +199,12 @@ export default function AnimeDetailPage() {
 			};
 		},
 	});
+
+	const { data: episodeProgress } = useSeriesProgress(
+		"anime",
+		animeId,
+		canPlayAnime && expandedEpisodes,
+	);
 
 	const { data: files } = useQuery({
 		queryKey: ["files", "anime", animeId],
@@ -396,8 +424,9 @@ export default function AnimeDetailPage() {
 					gradientFrom="pink-600/10"
 					gradientVia="purple-600/10"
 					gradientTo="red-600/10"
+					width="wide"
 				/>
-				<div className="container mx-auto px-6 py-8">
+				<div className={`${pageWidthClass("wide")} py-8`}>
 					<div className="flex items-center justify-center py-12">
 						<div className="w-8 h-8 border-2 border-primary border-t-transparent rounded-full animate-spin" />
 					</div>
@@ -415,8 +444,9 @@ export default function AnimeDetailPage() {
 					gradientFrom="pink-600/10"
 					gradientVia="purple-600/10"
 					gradientTo="red-600/10"
+					width="wide"
 				/>
-				<div className="container mx-auto px-6 py-8">
+				<div className={`${pageWidthClass("wide")} py-8`}>
 					<div className="text-center py-12">
 						<p className="text-muted-foreground mb-4">
 							Anime not found
@@ -448,6 +478,8 @@ export default function AnimeDetailPage() {
 					gradientFrom="pink-600/10"
 					gradientVia="purple-600/10"
 					gradientTo="red-600/10"
+					width="wide"
+					backdropUrl={watchImageUrl(anime.backdrop_path, "w1280")}
 				>
 					<Link
 						href="/anime"
@@ -458,10 +490,10 @@ export default function AnimeDetailPage() {
 					</Link>
 				</PageHeader>
 
-				<div className="container mx-auto px-6 py-8">
-					<div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+				<div className={`${pageWidthClass("wide")} py-8`}>
+					<div className={DETAIL_LAYOUT_CLASS}>
 						{/* Left Column - Poster & Actions */}
-						<div className="lg:col-span-1 space-y-6">
+						<div className="space-y-6">
 							<div className="bg-card text-card-foreground rounded-lg shadow border-2 border-border overflow-hidden sticky top-8">
 								<div className="relative aspect-[2/3]">
 									<Image
@@ -496,20 +528,31 @@ export default function AnimeDetailPage() {
 											)}
 									</div>
 
-									{/* Format & Genres */}
+									{/* Format & Genres. Genres link to the filtered library. */}
 									<div className="flex flex-wrap gap-2">
 										{getFormatBadge(anime.format)}
 										{genres
 											.slice(0, 3)
 											.map((genre, idx) => (
-												<span
+												<Link
 													key={idx}
-													className="px-2 py-1 text-xs rounded bg-accent text-accent-foreground font-medium"
+													href={genreListHref(
+														"anime",
+														genre,
+													)}
+													className="px-2 py-1 text-xs rounded bg-accent text-accent-foreground font-medium hover:bg-primary/20 transition"
 												>
 													{genre}
-												</span>
+												</Link>
 											))}
 									</div>
+
+									{/* Themes */}
+									<GenreChips
+										library="anime"
+										genres={[]}
+										keywords={anime.keywords}
+									/>
 
 									{/* Studios */}
 									{studios.length > 0 && (
@@ -613,6 +656,10 @@ export default function AnimeDetailPage() {
 
 									{/* Action Buttons */}
 									<div className="space-y-2">
+										<ShowPlayButton
+											showType="anime"
+											showId={anime.id}
+										/>
 										<button
 											onClick={() =>
 												setShowInteractiveSearch(true)
@@ -684,6 +731,13 @@ export default function AnimeDetailPage() {
 											</button>
 										</div>
 
+										<MediaAnalysisButton
+											mediaType="anime"
+											mediaId={anime.id}
+											title={anime.title}
+											className="w-full flex items-center justify-center gap-2 px-4 py-3 bg-card text-foreground border-2 border-border rounded-lg hover:bg-accent transition font-medium cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+										/>
+
 										<button
 											onClick={() =>
 												setShowDeleteModal(true)
@@ -745,16 +799,22 @@ export default function AnimeDetailPage() {
 							</div>
 						</div>
 
-						{/* Right Column - Details */}
-						<div className="lg:col-span-2 space-y-6">
+						{/* Right Column - Details. Panels flow into as many columns as the width allows. */}
+						<div
+							className={DETAIL_PANELS_CLASS}
+							ref={arrangeDetailPanels}
+						>
 							{/* Overview */}
 							{anime.overview && (
-								<div className="bg-card text-card-foreground rounded-lg shadow border-2 border-border p-6">
+								<div
+									className="bg-card text-card-foreground rounded-lg shadow border-2 border-border p-6"
+									style={fullRowStyle}
+								>
 									<h3 className="text-lg font-bold mb-3 flex items-center gap-2">
 										<Film className="w-5 h-5" />
 										Synopsis
 									</h3>
-									<p className="text-muted-foreground leading-relaxed">
+									<p className="text-muted-foreground leading-relaxed max-w-5xl">
 										{anime.overview}
 									</p>
 								</div>
@@ -762,12 +822,18 @@ export default function AnimeDetailPage() {
 
 							{/* Seasons (Related Anime in Series) */}
 							{seasonsData && seasonsData.total_seasons > 1 && (
-								<div className="bg-card text-card-foreground rounded-lg shadow border-2 border-border p-6">
+								<div
+									className="bg-card text-card-foreground rounded-lg shadow border-2 border-border p-6"
+									style={fullRowStyle}
+								>
 									<h3 className="text-lg font-bold mb-4 flex items-center gap-2">
 										<Tv className="w-5 h-5" />
 										Seasons ({seasonsData.total_seasons})
 									</h3>
-									<div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
+									<div
+										className="grid gap-3"
+										style={posterGridStyle}
+									>
 										{seasonsData.seasons.map(
 											(season, index) => (
 												<Link
@@ -844,20 +910,12 @@ export default function AnimeDetailPage() {
 								</div>
 							)}
 
-							{/* File Quality Info */}
-							{anime.has_file && (
-								<FileQualityInfo
-									mediaType="anime"
-									mediaId={anime.id}
-									files={files?.files || []}
-									downloadMode={files?.download_mode}
-									qualityCutoff={files?.quality_cutoff}
-								/>
-							)}
-
 							{/* Episode List */}
 							{episodeList.length > 0 && (
-								<div className="bg-card text-card-foreground rounded-lg shadow border-2 border-border overflow-hidden">
+								<div
+									className="bg-card text-card-foreground rounded-lg shadow border-2 border-border overflow-hidden"
+									style={fullRowStyle}
+								>
 									<button
 										onClick={() =>
 											setExpandedEpisodes(
@@ -890,6 +948,12 @@ export default function AnimeDetailPage() {
 										</span>
 									</button>
 
+									<AnimeSeasonDownloads
+										animeId={anime.id}
+										animeTitle={anime.title}
+										episodes={episodesData?.episodes || []}
+									/>
+
 									{expandedEpisodes && (
 										<div className="border-t border-border">
 											<div className="max-h-96 overflow-y-auto">
@@ -908,6 +972,11 @@ export default function AnimeDetailPage() {
 															<th className="px-4 py-2 text-center text-xs font-medium text-muted-foreground uppercase">
 																Monitor
 															</th>
+															{canPlayAnime && (
+																<th className="px-4 py-2 text-center text-xs font-medium text-muted-foreground uppercase">
+																	Play
+																</th>
+															)}
 														</tr>
 													</thead>
 													<tbody className="divide-y divide-border">
@@ -927,6 +996,21 @@ export default function AnimeDetailPage() {
 																	<td className="px-4 py-3 text-sm">
 																		{episode.title ||
 																			`Episode ${episode.episode_number}`}
+																		{canPlayAnime &&
+																			"id" in
+																				episode && (
+																				<WatchProgressBar
+																					progress={
+																						episodeProgress?.[
+																							progressKey(
+																								"anime_episode",
+																								episode.id,
+																							)
+																						]
+																					}
+																					className="mt-1.5"
+																				/>
+																			)}
 																	</td>
 																	<td className="px-4 py-3 text-center">
 																		{episode.has_file ? (
@@ -973,6 +1057,36 @@ export default function AnimeDetailPage() {
 																			)}
 																		</button>
 																	</td>
+																	{canPlayAnime && (
+																		<td className="px-4 py-3">
+																			{"id" in
+																				episode && (
+																				<div className="flex items-center justify-center gap-1">
+																					<EpisodePlayControls
+																						mediaType="anime_episode"
+																						mediaId={
+																							episode.id
+																						}
+																						hasFile={
+																							episode.has_file
+																						}
+																						progress={
+																							episodeProgress?.[
+																								progressKey(
+																									"anime_episode",
+																									episode.id,
+																								)
+																							]
+																						}
+																						label={
+																							episode.title ||
+																							`Episode ${episode.episode_number}`
+																						}
+																					/>
+																				</div>
+																			)}
+																		</td>
+																	)}
 																</tr>
 															),
 														)}
@@ -988,28 +1102,43 @@ export default function AnimeDetailPage() {
 							{credits &&
 								(credits.characters?.length > 0 ||
 									credits.staff?.length > 0) && (
-									<CastCrewSection
-										mediaType="anime"
-										cast={
-											credits.characters?.map((c) => ({
-												id: c.id,
-												name: c.name,
-												character: "",
-												profile_path: c.image,
-												order: 0,
-											})) || []
-										}
-										crew={
-											credits.staff?.map((s) => ({
-												id: s.id,
-												name: s.name,
-												job: s.role,
-												department: "Staff",
-												profile_path: null,
-											})) || []
-										}
-									/>
+									<div style={fullRowStyle}>
+										<CastCrewSection
+											mediaType="anime"
+											cast={
+												credits.characters?.map(
+													(c) => ({
+														id: c.id,
+														name: c.name,
+														character: "",
+														profile_path: c.image,
+														order: 0,
+													}),
+												) || []
+											}
+											crew={
+												credits.staff?.map((s) => ({
+													id: s.id,
+													name: s.name,
+													job: s.role,
+													department: "Staff",
+													profile_path: null,
+												})) || []
+											}
+										/>
+									</div>
 								)}
+
+							{/* File Quality Info */}
+							{anime.has_file && (
+								<FileQualityInfo
+									mediaType="anime"
+									mediaId={anime.id}
+									files={files?.files || []}
+									downloadMode={files?.download_mode}
+									qualityCutoff={files?.quality_cutoff}
+								/>
+							)}
 
 							{/* Tags */}
 							<TagsEditor mediaType="anime" mediaId={anime.id} />
@@ -1036,6 +1165,7 @@ export default function AnimeDetailPage() {
 
 			{/* Modals */}
 			<DeleteConfirmModal
+				keepsExtras
 				isOpen={showDeleteModal}
 				onCancel={() => setShowDeleteModal(false)}
 				onConfirm={handleDeleteConfirm}

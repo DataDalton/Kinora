@@ -15,6 +15,7 @@ import zipfile
 import asyncio
 import datetime
 import decimal
+import functools
 import uuid
 from typing import Any, Dict, List, Optional
 
@@ -120,8 +121,13 @@ async def database_info(
     }
 
 
+@functools.cache
 def _alembic_head_revision() -> Optional[str]:
-    """The latest migration revision defined in the app, read from the alembic scripts."""
+    """
+    The latest migration revision defined in the app, read from the alembic scripts. Reading
+    them parses every migration, and they only change with a new release, so the result is kept
+    for the life of the process.
+    """
     try:
         import app as app_pkg
         from alembic.config import Config
@@ -145,8 +151,11 @@ async def database_overview(
     Alembic migration revision the schema is on versus the latest defined revision.
     """
     postgres_version = await conn.fetchval("SHOW server_version")
-    size_bytes = await conn.fetchval("SELECT pg_database_size(current_database())")
-    size_pretty = await conn.fetchval("SELECT pg_size_pretty(pg_database_size(current_database()))")
+    # One size reading, since each walks the database's files on disk.
+    size = await conn.fetchrow(
+        "SELECT size, pg_size_pretty(size) AS pretty FROM (SELECT pg_database_size(current_database()) AS size) s"
+    )
+    size_bytes, size_pretty = size["size"], size["pretty"]
     table_count = await conn.fetchval(
         "SELECT count(*) FROM pg_class c "
         "JOIN pg_namespace n ON n.oid = c.relnamespace "

@@ -100,10 +100,12 @@ class FilenameParser:
         title = re.sub(r"\s*[-–—]\s*$", "", title).strip()
         result["title"] = title
 
-        # Extract episode title if present
-        if result["season"] and result["episode"]:
+        # Extract episode title if present. A square bracket opens the release tags, so the title ends there.
+        if result["season"] is not None and result["episode"]:
             ep_title_match = re.search(
-                r"[-–—]\s*([^-–—]+?)(?:\s*[-–—]\s*|\s+(?:1080p|720p|2160p|WEB|BluRay))", quality_part, re.IGNORECASE
+                r"[-–—]\s*([^-–—\[]+?)(?:\s*[-–—]\s*|\s*\[|\s+(?:1080p|720p|2160p|WEB|BluRay))",
+                quality_part,
+                re.IGNORECASE,
             )
             if ep_title_match:
                 ep_title = ep_title_match.group(1).replace(".", " ").strip()

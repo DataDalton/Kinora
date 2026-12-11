@@ -1,0 +1,109 @@
+{
+	"mediaType": "movie",
+	"id": 9100040,
+	"title": "Wtst Alpha Action",
+	"overview": "A heist at Christmas.",
+	"year": 1995,
+	"backdropPath": "/newb.jpg",
+	"posterPath": "/new.jpg",
+	"logoPath": null,
+	"runtime": 101,
+	"genres": ["Wtst Action"],
+	"keywords": ["christmas", "heist"],
+	"certification": "PG",
+	"rating": 8.1,
+	"trailerKey": "wtstTrailer",
+	"topCast": [
+		{
+			"id": 2,
+			"name": "Wtst Actor",
+			"character": "Hero",
+			"profilePath": "/actor.jpg"
+		}
+	],
+	"directors": [
+		{
+			"id": 1,
+			"name": "Wtst Director",
+			"character": null,
+			"profilePath": null
+		}
+	],
+	"writers": [],
+	"studios": ["Wtst Studio"],
+	"seasons": [],
+	"tracks": [],
+	"artist": null,
+	"progress": {
+		"position": 600.0,
+		"duration": 6000.0,
+		"watched": false
+	},
+	"next": null,
+	"collections": [
+		{
+			"id": 9100006,
+			"name": "Wtst Holidays"
+		},
+		{
+			"id": 9100005,
+			"name": "Wtst Pinned"
+		}
+	],
+	"playable": true,
+	"inLibrary": true,
+	"tagline": null,
+	"badges": ["720p", "Stereo"],
+	"duration": 6060.0,
+	"actions": {
+		"canDelete": false,
+		"canDownload": true,
+		"canAnalyze": false,
+		"canEditCollections": false
+	},
+	"versions": [
+		{
+			"fileId": 9100801,
+			"label": "720p · AAC Stereo · 1 MB",
+			"resolution": "720p",
+			"hdr": null,
+			"audio": "AAC Stereo",
+			"edition": null,
+			"sizeBytes": 8192,
+			"recorded": true
+		},
+		{
+			"fileId": 9100805,
+			"label": "1080p · AAC Stereo · Extended · 1 MB",
+			"resolution": "1080p",
+			"hdr": null,
+			"audio": "AAC Stereo",
+			"edition": "Extended",
+			"sizeBytes": 16384,
+			"recorded": false
+		}
+	],
+	"extras": [
+		{
+			"id": 2,
+			"kind": "trailer",
+			"title": "Wtst Alpha Action (1995)",
+			"seasonNumber": null,
+			"group": null,
+			"episodeId": null,
+			"durationSeconds": null,
+			"thumbnailUrl": null
+		},
+		{
+			"id": 1,
+			"kind": "featurette",
+			"title": "Making of",
+			"seasonNumber": null,
+			"group": null,
+			"episodeId": null,
+			"durationSeconds": null,
+			"thumbnailUrl": null
+		}
+	],
+	"trailerExtraId": 2
+}

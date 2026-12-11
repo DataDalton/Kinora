@@ -3,6 +3,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Trash2, CheckCheck, Eraser } from "lucide-react";
 import PageHeader from "@/components/PageHeader";
+import { pageWidthClass } from "@/lib/pageLayout";
 import {
 	listNotifications,
 	markNotificationRead,
@@ -40,9 +41,10 @@ export default function NotificationsPage() {
 				gradientFrom="blue-600/10"
 				gradientVia="cyan-600/10"
 				gradientTo="teal-600/10"
+				width="wide"
 			/>
 
-			<div className="container mx-auto px-6 py-8 max-w-3xl">
+			<div className={`${pageWidthClass("wide")} py-8`}>
 				{notifications.length > 0 && (
 					<div className="flex justify-end gap-2 mb-6">
 						<button

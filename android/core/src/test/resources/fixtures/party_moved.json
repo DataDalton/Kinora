@@ -1,0 +1,54 @@
+{
+	"nowPlaying": null,
+	"party": {
+		"id": 1,
+		"title": "Wtst Alpha Action 1995",
+		"mediaType": "movie",
+		"mediaId": 9100040,
+		"hostName": "watch-viewer",
+		"hostUserId": 9100007,
+		"locked": false,
+		"hasPin": false,
+		"guestControl": false,
+		"quality": null,
+		"createdAt": "2026-12-06T07:04:42.151441+00:00",
+		"active": true,
+		"rules": {
+			"allowGuests": true,
+			"guestControl": false,
+			"quality": null,
+			"maxGuests": null,
+			"locked": false,
+			"hasPin": false,
+			"endWhenHostLeaves": true
+		},
+		"inviteUrl": "http://kinora.test/party/1.WqAQ-xXVuPKx3PlHfMGe2NjpyREVA709"
+	},
+	"me": {
+		"memberId": 1,
+		"kind": "host",
+		"name": "watch-viewer",
+		"canControl": true,
+		"isHost": true
+	},
+	"state": {
+		"paused": true,
+		"position": 0.0,
+		"rate": 1.0,
+		"at": 1796540682.225587,
+		"seq": 1,
+		"by": null
+	},
+	"serverTime": 1796540682.2300782,
+	"members": [
+		{
+			"id": 1,
+			"kind": "host",
+			"name": "watch-viewer",
+			"joined": true,
+			"watching": false
+		}
+	],
+	"chat": [],
+	"closing": null
+}

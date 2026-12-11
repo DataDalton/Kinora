@@ -83,13 +83,14 @@ async def mesh_overview(
     conn: asyncpg.Connection = Depends(get_db),
 ):
     """Mesh state for the settings page, with whether it runs or is paused, identity, node health, port and meshes."""
-    from app.services.gluetun import get_gluetun_client
+    from app.services.gluetun import get_gluetun_client, portStatus
 
     settings = await conn.fetchrow("SELECT * FROM mesh_settings WHERE id = 1")
     port = await _meshPort(conn)
     gluetun = await get_gluetun_client()
     mode = await gluetun.get_port_forwarding_mode() if gluetun else None
     openPorts = await gluetun.get_forwarded_ports() if gluetun else []
+    portOpen = bool(port and port in openPorts)
     nodeSeen = settings["node_seen_at"]
     nodeRunning = bool(nodeSeen and (utcNowNaive() - nodeSeen).total_seconds() < NODE_STALE_SECONDS)
     meshes = await conn.fetch(
@@ -141,7 +142,9 @@ async def mesh_overview(
         },
         "port": {
             "configured": port,
-            "open": bool(port and port in openPorts),
+            "open": portOpen,
+            # Whether the port works from outside, with the reason when it does not.
+            **await portStatus(port, openPorts, gluetun, mode),
             # The mesh needs a second forwarded port. Providers gluetun forwards for itself
             # assign it there, and ones with static ports have it entered here.
             "mode": mode,

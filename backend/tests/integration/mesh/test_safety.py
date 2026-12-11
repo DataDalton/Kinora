@@ -118,6 +118,8 @@ def test_torrent_kinds():
         "release.truth",
         "title.match",
         "subtitle.fact",
+        "media.markers",
+        "subtitle.offset",
     }
 
 

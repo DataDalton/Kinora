@@ -7,6 +7,7 @@ from app.db import get_pool
 from app.core.webtransport import webtransport_manager
 from app.services import transcoding
 from app.services.transcoding import ffmpeg_service, jsonValue
+from app.services.playback.active_streams import keepAsideIfPlayingSync
 
 
 async def get_db_connection():
@@ -185,6 +186,7 @@ def transcode_media_task(self, job_id: int):
                 if output_action == "replace":
                     # The encode takes the original's name with the extension of the
                     # container it was written in, so an MP4 encoded to MKV ends as .mkv.
+                    keepAsideIfPlayingSync(input_path)
                     Path(input_path).unlink(missing_ok=True)
                     final_path = str(Path(input_path).with_suffix(output_file.suffix))
                     output_file.rename(final_path)

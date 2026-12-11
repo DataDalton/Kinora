@@ -273,6 +273,11 @@ export function usePermissions() {
 	return context;
 }
 
+// The permissions, or null outside a PermissionProvider, for parts that also render without one.
+export function useOptionalPermissions(): PermissionContextType | null {
+	return useContext(PermissionContext);
+}
+
 // Helper component for conditional rendering
 interface RequirePermissionProps {
 	permission: string | string[];

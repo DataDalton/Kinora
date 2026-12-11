@@ -31,9 +31,12 @@ VALIDATION_FAILED = "validation_failed"
 INDEXER_UNREACHABLE_PREFIX = "indexer_unreachable_"
 TEMPLATE_BLOCKED_PREFIX = "template_blocked_"
 MESH_PREFIX = "mesh_"
+# A release players reported problems with, by file, see library_tie_ins.file_health.
+FILE_HEALTH_PREFIX = "file_health_"
 
 NOTIFICATIONS_PATH = "/notifications"
 DOWNLOADS_PATH = "/downloads"
+HEALTH_PATH = "/settings/health"
 # Types about the download client, which open the downloads page.
 DOWNLOADS_PAGE_TYPES = frozenset({VPN_KILLSWITCH, VPN_RESTORED, PORT_DRIFT, AUTO_RECOVERY, VALIDATION_FAILED})
 
@@ -55,6 +58,8 @@ def notificationUrl(notificationType: str, data: Optional[Dict[str, Any]]) -> st
         return itemPath
     if notificationType in DOWNLOADS_PAGE_TYPES:
         return DOWNLOADS_PATH
+    if notificationType.startswith(FILE_HEALTH_PREFIX):
+        return HEALTH_PATH
     return NOTIFICATIONS_PATH
 
 

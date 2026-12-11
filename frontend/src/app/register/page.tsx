@@ -14,7 +14,7 @@ import {
 	ChevronDown,
 	ChevronUp,
 } from "lucide-react";
-import { api } from "@/lib/api";
+import { api, storeTokens } from "@/lib/api";
 import { apiErrorMessage } from "@/lib/apiError";
 import { cn } from "@/lib/utils";
 import TwoFactorSettings from "@/components/TwoFactorSettings";
@@ -131,8 +131,10 @@ export default function RegisterPage() {
 
 			const { access_token, refresh_token } = loginResponse.data;
 
-			document.cookie = `access_token=${access_token}; path=/; max-age=${60 * 60 * 24 * 7}; SameSite=Lax`;
-			document.cookie = `refresh_token=${refresh_token}; path=/; max-age=${60 * 60 * 24 * 30}; SameSite=Lax`;
+			storeTokens(access_token, refresh_token);
+			// The navigation and permissions read the session from this event, the same as
+			// after a sign in.
+			window.dispatchEvent(new Event("auth:login"));
 
 			// Everyone goes to the optional security step next. The first admin with setup
 			// not yet complete then continues to the inline setup step afterward. qBittorrent

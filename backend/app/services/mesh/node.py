@@ -85,6 +85,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 import asyncpg
 
+from app.core.client_addresses import normalizeAddress, throttleKey
 from app.db import close_pool, get_pool
 from app.db.connection import getDirectDsn, initDirectPool, terminatePool
 from app.services.mesh import (
@@ -626,21 +627,23 @@ class InboundSlot:
     def __init__(self, node: "MeshNode", ip: str) -> None:
         self.node = node
         self.ip = ip
+        # The per-address budget counts an IPv6 peer as its /64, since one host can use any address in it.
+        self.budgetKey = throttleKey(ip) or ""
         self.preAuth = True
         self.isGlobal = False
         node.preAuth += 1
-        node.preAuthByIp[ip] = node.preAuthByIp.get(ip, 0) + 1
+        node.preAuthByIp[self.budgetKey] = node.preAuthByIp.get(self.budgetKey, 0) + 1
 
     def _leavePreAuth(self) -> None:
         if not self.preAuth:
             return
         self.preAuth = False
         self.node.preAuth -= 1
-        left = self.node.preAuthByIp.get(self.ip, 1) - 1
+        left = self.node.preAuthByIp.get(self.budgetKey, 1) - 1
         if left > 0:
-            self.node.preAuthByIp[self.ip] = left
+            self.node.preAuthByIp[self.budgetKey] = left
         else:
-            self.node.preAuthByIp.pop(self.ip, None)
+            self.node.preAuthByIp.pop(self.budgetKey, None)
 
     def admitPrivate(self) -> None:
         self._leavePreAuth()
@@ -764,6 +767,10 @@ class MeshNode:
         self.joinFailures: Dict[int, int] = {}
         self.port: Optional[int] = None
         self.server: Optional[asyncio.Server] = None
+        # While the mesh is idle with a port set, a listener that answers nothing keeps the
+        # port reachable, so Kinora can test from outside that the VPN forwards it.
+        self.probeServer: Optional[asyncio.Server] = None
+        self.probePort: Optional[int] = None
         # The TLS context inbound connections use, the channel binding of its certificate, and
         # when and for which public address it was made, see _renewTls.
         self.serverContext = None
@@ -952,17 +959,21 @@ class MeshNode:
             port = await self._meshPort(conn)
         if not settings or not settings["enabled"]:
             await self.deactivate("The mesh is paused or this instance is in no mesh")
+            await self._keepProbe(port)
             return
         if not settings["public_key"]:
             await self.deactivate("The mesh identity has not been created yet")
+            await self._keepProbe(port)
             return
         if not port:
             await self.deactivate("No mesh port is set. Enter the mesh forwarded port in the mesh settings")
+            await self._stopProbe()
             return
 
         identity = await loadIdentity(create=False)
         if identity is None:
             await self.deactivate("The mesh identity could not be loaded")
+            await self._keepProbe(port)
             return
         if self.identity and self.identity.publicKey != identity.publicKey:
             await self.deactivate("The mesh identity changed")
@@ -970,6 +981,7 @@ class MeshNode:
 
         if self.server is None or self.port != port:
             await self._stopListening()
+            await self._stopProbe()
             try:
                 self._renewTls()
                 self.server = await asyncio.start_server(
@@ -1043,6 +1055,29 @@ class MeshNode:
         self.serverContext, self.serverBinding = context, protocol.channelBinding(der)
         self.tlsMadeAt = time.monotonic()
         self.tlsHost = self.publicHost
+
+    async def _keepProbe(self, port: Optional[int]) -> None:
+        """Listen on the mesh port while the mesh is idle, closing every connection at once."""
+        if self.probeServer is not None and self.probePort == port:
+            return
+        await self._stopProbe()
+        if not port:
+            return
+
+        async def closeAtOnce(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+            writer.close()
+
+        try:
+            self.probeServer = await asyncio.start_server(closeAtOnce, host="0.0.0.0", port=port, reuse_address=True)
+            self.probePort = port
+        except OSError as e:
+            logger.debug(f"Could not hold mesh port {port} for the reachability test. {e.strerror or e}")
+
+    async def _stopProbe(self) -> None:
+        if self.probeServer is not None:
+            self.probeServer.close()
+        self.probeServer = None
+        self.probePort = None
 
     async def _stopListening(self) -> None:
         if self.server is not None:
@@ -1257,11 +1292,11 @@ class MeshNode:
 
     async def handleInbound(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         peername = writer.get_extra_info("peername")
-        ip = str(peername[0]) if peername else ""
+        ip = normalizeAddress(str(peername[0])) if peername else ""
         if (
             not self.active
             or self.preAuth >= PRE_AUTH_MAX_CONNECTIONS
-            or self.preAuthByIp.get(ip, 0) >= PRE_AUTH_PER_IP
+            or self.preAuthByIp.get(throttleKey(ip) or "", 0) >= PRE_AUTH_PER_IP
         ):
             _abort(writer)
             return

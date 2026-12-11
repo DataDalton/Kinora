@@ -1,0 +1,28 @@
+{
+	"own": [
+		{
+			"id": 1,
+			"name": "Wtst album playlist",
+			"description": null,
+			"kind": "manual",
+			"visibility": "private",
+			"rules": null,
+			"sort": null,
+			"limit": null,
+			"owner": {
+				"userId": 9100007,
+				"username": "watch-viewer",
+				"profileName": "watch-viewer"
+			},
+			"isOwner": true,
+			"canEdit": true,
+			"sharedWith": [],
+			"trackCount": 0,
+			"durationSeconds": 0,
+			"coverUrls": [],
+			"createdAt": "2026-12-06T07:04:42.308321+00:00",
+			"updatedAt": "2026-12-06T07:04:42.308321+00:00"
+		}
+	],
+	"shared": []
+}

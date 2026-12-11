@@ -502,6 +502,7 @@ export default function RootFoldersSection() {
 	return (
 		<div>
 			<PageHeader
+				width="wide"
 				title="Root Folders"
 				description="Configure where your media files are stored and organized"
 				gradientFrom="yellow-600/10"
@@ -509,8 +510,8 @@ export default function RootFoldersSection() {
 				gradientTo="red-600/10"
 			/>
 
-			<div className="p-8">
-				<div className="max-w-6xl mx-auto">
+			<div className="px-6 py-8">
+				<div>
 					{/* Media Type Tabs */}
 					<div className="flex gap-2 mb-6">
 						{mediaTypes.map((type) => (

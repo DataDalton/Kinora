@@ -14,6 +14,7 @@ import {
 import { SEVERITY_DOT_CLASSES } from "@/lib/notificationSeverity";
 import { relativeTime } from "@/lib/format";
 import { usePermissions } from "@/contexts/PermissionContext";
+import { useShellCovered } from "@/lib/shellCover";
 
 export default function NotificationBell({
 	collapsed,
@@ -27,18 +28,22 @@ export default function NotificationBell({
 	const [open, setOpen] = useState(false);
 	const ref = useRef<HTMLDivElement>(null);
 
+	// The player and Watch mode cover the bell, so it stops fetching until they close.
+	const covered = useShellCovered();
+
 	// The realtime WebSocket refreshes this instantly. The interval is a fallback
 	// for when the socket is disconnected.
 	const { data: unread } = useQuery({
 		queryKey: ["notif-unread"],
 		queryFn: getUnreadCount,
 		refetchInterval: 60000,
+		enabled: !covered,
 	});
 
 	const { data, refetch } = useQuery({
 		queryKey: ["notif-list"],
 		queryFn: () => listNotifications(false, 20),
-		enabled: open,
+		enabled: open && !covered,
 	});
 
 	useEffect(() => {

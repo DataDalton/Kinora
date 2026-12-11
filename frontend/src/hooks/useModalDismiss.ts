@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, type MouseEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, type MouseEvent } from "react";
 
 // Popups currently open, oldest first. Escape only closes the last one, so a dialog
 // opened on top of another closes on its own.
@@ -39,8 +39,10 @@ export function useModalDismiss({
 	const disabledRef = useRef(disabled);
 	const pressStartedOnBackdrop = useRef(false);
 
-	// Handlers read the latest values without re-registering the Escape listener.
-	useEffect(() => {
+	// Handlers read the latest values without re-registering the Escape listener. The refs
+	// are set while the render is committed, so a key pressed as soon as the popup shows a
+	// finished save already finds it no longer held open.
+	useLayoutEffect(() => {
 		onCloseRef.current = onClose;
 		disabledRef.current = disabled;
 	});

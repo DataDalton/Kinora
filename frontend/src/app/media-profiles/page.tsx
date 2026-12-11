@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import PageHeader from "@/components/PageHeader";
+import { pageWidthClass } from "@/lib/pageLayout";
 import ConfirmModal from "@/components/ConfirmModal";
 import RenamePreviewModal, {
 	type RenamePreviewScope,
@@ -996,9 +997,10 @@ export default function MediaProfilesPage() {
 				gradientFrom="violet-600/10"
 				gradientVia="purple-600/10"
 				gradientTo="fuchsia-600/10"
+				width="wide"
 			/>
 
-			<div className="container mx-auto px-6 py-8">
+			<div className={`${pageWidthClass("wide")} py-8`}>
 				{!showForm && profiles && profiles.length > 0 && (
 					<div className="flex justify-between items-center mb-6">
 						<button
@@ -1148,7 +1150,7 @@ export default function MediaProfilesPage() {
 							</button>
 						</div>
 					</div>
-				) : (
+				) : showForm ? null : (
 					<div className="grid gap-6">
 						{profiles?.map((profile: MediaProfile) => (
 							<div

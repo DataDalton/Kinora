@@ -9,14 +9,17 @@ import json
 from app.services.jellyfin import queueLibraryUpdate, UPDATE_DELETED
 from app.db import get_db
 from app.db.listing import MAX_PAGE, containsPattern
-from app.services import file_types
+from app.services import extras_detection, file_types, media_extras
 from app.db.repositories import AnimeRepository, AnimeEpisodeRepository
 from app.api.v1.endpoints.auth import require_permission
 from app.schemas.user import UserWithPermissions
 from app.services.metadata.anilist import anilist_service
+from app.services.metadata.extras import withDetailExtras
+from app.services.library_genres import addGenreConditions, libraryGenres
 from app.services.folder_selector import resolve_media_folder
-from app.services import library_paths
+from app.services import anime_sync, library_paths
 from app.core.permissions import userHasPermission
+from app.services.playback.active_streams import removePath
 
 router = APIRouter()
 
@@ -43,6 +46,7 @@ async def get_anime(
     status: Optional[str] = None,
     search: Optional[str] = Query(None, description="Case-insensitive title match"),
     monitored: Optional[bool] = None,
+    genre: Optional[List[str]] = Query(None, description="Genre the anime must have. Repeat to require several."),
     grouped: bool = True,
     conn: asyncpg.Connection = Depends(get_db),
     current_user: UserWithPermissions = Depends(require_permission("anime.view")),
@@ -74,6 +78,10 @@ async def get_anime(
         params.append(containsPattern(search))
         paramCount += 1
 
+    genreFilterStart = len(params)
+    addGenreConditions(conditions, params, "a.genres", genre)
+    paramCount += len(params) - genreFilterStart
+
     # When grouped, only show series parent entries (season_order = 1 or no series)
     if grouped:
         conditions.append(f"(a.season_order = 1 OR a.season_order IS NULL)")
@@ -87,17 +95,14 @@ async def get_anime(
     query = f"""
         SELECT a.*,
                COALESCE(
-                   json_agg(
-                       json_build_object('id', t.id, 'name', t.name, 'color', t.color)
-                   ) FILTER (WHERE t.id IS NOT NULL),
+                   (SELECT json_agg(json_build_object('id', t.id, 'name', t.name, 'color', t.color))
+                    FROM media_tags mt JOIN tags t ON t.id = mt.tag_id
+                    WHERE mt.media_id = a.id AND mt.media_type = 'anime'),
                    '[]'::json
                ) as tags,
                (SELECT COUNT(*) FROM anime a2 WHERE a2.series_id = a.id) as season_count
         FROM anime a
-        LEFT JOIN media_tags mt ON a.id = mt.media_id AND mt.media_type = 'anime'
-        LEFT JOIN tags t ON mt.tag_id = t.id
         {whereClause}
-        GROUP BY a.id
         ORDER BY a.title
         LIMIT ${paramCount} OFFSET ${paramCount + 1}
     """
@@ -112,6 +117,15 @@ async def get_anime(
         animeList.append(anime)
 
     return {"anime": animeList, "page": page, "limit": limit, "total": total}
+
+
+@router.get("/genres")
+async def get_anime_genres(
+    conn: asyncpg.Connection = Depends(get_db),
+    current_user: UserWithPermissions = Depends(require_permission("anime.view")),
+):
+    """Every genre of the library's anime with how many entries carry it, for the genre filter."""
+    return {"genres": await libraryGenres(conn, ["anime"])}
 
 
 @router.get("/{anime_id}")
@@ -130,7 +144,7 @@ async def get_anime_by_id(
             detail=f"Anime with id {anime_id} not found",
         )
 
-    return anime
+    return withDetailExtras(anime)
 
 
 @router.get("/{anime_id}/seasons")
@@ -270,6 +284,9 @@ async def add_anime(
                 idx + 1,
                 anime["id"],
             )
+
+        # The main anime gets its episode rows now. Related entries wait for the episode sync job.
+        await anime_sync.syncAnimeQuietly(conn, mainAnime["id"])
 
         # Refresh the main anime to get updated fields
         mainAnime = await repo.getById(mainAnime["id"])
@@ -440,7 +457,7 @@ async def delete_anime_with_files(
         folderPath = await resolve_media_folder(conn, anime.get("root_folder_id"), anime.get("file_path"))
         if folderPath and os.path.isdir(folderPath):
             try:
-                shutil.rmtree(folderPath)
+                await removePath(folderPath)
                 filesDeleted.append(folderPath)
             except Exception as e:
                 errors.append(f"Failed to delete {folderPath}: {str(e)}")
@@ -483,7 +500,9 @@ async def refresh_anime_metadata(
     try:
         anilistData = await anilist_service.get_anime(anime["anilist_id"])
         parsedData = anilist_service.parse_anime_data(anilistData)
-        return await repo.update(anime_id, parsedData)
+        await repo.update(anime_id, parsedData)
+        await anime_sync.syncAnime(conn, anime_id)
+        return await repo.getById(anime_id)
 
     except Exception as e:
         raise HTTPException(
@@ -515,10 +534,11 @@ async def rescan_anime_files(
     if folderPath and os.path.isdir(folderPath):
         for root, dirs, files in os.walk(folderPath):
             for f in files:
-                if file_types.isVideo(f):
+                if file_types.isVideo(f) and not extras_detection.isExtraUnder(os.path.join(root, f), folderPath):
                     hasFile = True
                     fileCount += 1
 
+    await media_extras.indexQuietly(conn, "anime", anime_id)
     updated = await repo.update(anime_id, {"has_file": hasFile})
     return {**updated, "files_found": fileCount}
 
@@ -589,6 +609,10 @@ async def get_anime_episodes(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Anime not found",
         )
+
+    # An anime the episode sync job has not reached yet is synced once here.
+    if anime.get("episodes_synced_at") is None and anime.get("anilist_id"):
+        await anime_sync.syncAnimeQuietly(conn, anime_id)
 
     episodes = await episodeRepo.getByAnimeId(anime_id)
 

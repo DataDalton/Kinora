@@ -47,7 +47,7 @@ def runMigrations() -> None:
     """Run Alembic migrations."""
     print("[INIT] Running database migrations...")
     result = subprocess.run(
-        ["uv", "run", "alembic", "upgrade", "head"],
+        [sys.executable, "-m", "alembic", "upgrade", "head"],
         capture_output=True,
         text=True,
         cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
@@ -60,6 +60,14 @@ def runMigrations() -> None:
     print("[INIT] Migrations complete")
 
 
+def granianArguments(arguments: list, environ) -> list:
+    """Granian's argv. BACKEND_WORKERS sets the worker count when the arguments don't name one."""
+    granianArgs = ["granian"] + list(arguments)
+    if "--workers" not in granianArgs:
+        granianArgs[1:1] = ["--workers", environ.get("BACKEND_WORKERS", "2")]
+    return granianArgs
+
+
 def main():
     # Wait for PostgreSQL to be ready
     asyncio.run(waitForPostgres())
@@ -67,14 +75,14 @@ def main():
     # Run Alembic migrations
     runMigrations()
 
-    # Start granian with the provided arguments
-    # sys.argv[0] is this script, sys.argv[1:] are the granian args
-    granianArgs = ["granian"] + sys.argv[1:]
+    granianArgs = granianArguments(sys.argv[1:], os.environ)
     print(f"[INIT] Starting server: {' '.join(granianArgs)}")
 
-    # Use os.execvp to replace the current process with granian
-    # This ensures proper signal handling
-    os.execvp("granian", granianArgs)
+    # Replace this process with granian from the same virtualenv, so it receives the
+    # container's signals directly. The exec drops anything still buffered, so the startup
+    # lines are flushed first.
+    sys.stdout.flush()
+    os.execv(os.path.join(os.path.dirname(sys.executable), "granian"), granianArgs)
 
 
 if __name__ == "__main__":

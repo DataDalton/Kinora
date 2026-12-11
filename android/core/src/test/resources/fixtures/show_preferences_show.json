@@ -1,0 +1,14 @@
+{
+	"showType": "show",
+	"showId": 9100077,
+	"autoplayNext": false,
+	"profileAutoplayNext": true,
+	"effectiveAutoplayNext": false,
+	"audioLanguage": "en",
+	"subtitle": {
+		"enabled": true,
+		"language": "en",
+		"forced": false,
+		"hearingImpaired": false
+	}
+}

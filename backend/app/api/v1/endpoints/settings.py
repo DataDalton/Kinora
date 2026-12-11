@@ -9,12 +9,36 @@ from app.schemas.user import UserWithPermissions
 from app.core.security import encrypt_value
 from app.core.forward_auth import FORWARD_AUTH_SETTINGS, validateForwardAuthSetting
 from app.services.app_settings import INTERNAL_CATEGORY, settingLabel
+from app.services.playback.limits import MAX_CONVERSIONS_KEY, PLAYBACK_SETTINGS, validateMaxConversions
+from app.services.playback.quality import REMOTE_BANDWIDTH_KEY, REMOTE_BANDWIDTH_SETTINGS, validateRemoteBandwidth
+from app.services.media_analysis.settings import ENABLED_KEY as ANALYSIS_ENABLED_KEY
+from app.services.media_analysis.settings import MEDIA_ANALYSIS_SETTINGS, validateEnabled
+from app.services.android_app import ANDROID_APP_SETTINGS, REPOSITORY_KEY, validateRepository
+from app.services.playback.clips import CLIP_SETTINGS, MAX_SECONDS_KEY as CLIP_SECONDS_KEY, validateMaxSeconds
 
 router = APIRouter()
 
 # Settings with a known shape that may not have a row yet. Reading one returns its default and
 # saving one creates the row.
-KNOWN_SETTINGS: Dict[str, Dict[str, Any]] = {**FORWARD_AUTH_SETTINGS}
+KNOWN_SETTINGS: Dict[str, Dict[str, Any]] = {
+    **FORWARD_AUTH_SETTINGS,
+    **PLAYBACK_SETTINGS,
+    **MEDIA_ANALYSIS_SETTINGS,
+    **REMOTE_BANDWIDTH_SETTINGS,
+    **ANDROID_APP_SETTINGS,
+    **CLIP_SETTINGS,
+}
+
+
+async def _refreshBackgroundLimit(conn) -> None:
+    """Give the background work governor a changed conversion limit at once. Never raises."""
+    from app.core.cache import getCacheClient
+    from app.services.background import governor
+
+    try:
+        await governor.refreshLimit(conn, await getCacheClient())
+    except Exception:
+        pass
 
 
 class SettingUpdate(BaseModel):
@@ -315,13 +339,43 @@ async def update_setting(
         except ValueError as e:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
 
+    if key == MAX_CONVERSIONS_KEY:
+        try:
+            setting_update.value = validateMaxConversions(setting_update.value)
+        except ValueError as e:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+    if key == REMOTE_BANDWIDTH_KEY:
+        try:
+            setting_update.value = validateRemoteBandwidth(setting_update.value)
+        except ValueError as e:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+    if key == ANALYSIS_ENABLED_KEY:
+        try:
+            setting_update.value = validateEnabled(setting_update.value)
+        except ValueError as e:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+    if key == REPOSITORY_KEY:
+        try:
+            setting_update.value = validateRepository(setting_update.value)
+        except ValueError as e:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
+    if key == CLIP_SECONDS_KEY:
+        try:
+            setting_update.value = validateMaxSeconds(setting_update.value)
+        except ValueError as e:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+
     if key in KNOWN_SETTINGS:
         known = KNOWN_SETTINGS[key]
         await conn.execute(
             """
             INSERT INTO app_settings (key, value, value_type, is_encrypted, category, description)
             VALUES ($1, $2, $3, FALSE, $4, $5)
-            ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
+            ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, value_type = EXCLUDED.value_type, updated_at = NOW()
             """,
             key,
             setting_update.value,
@@ -329,6 +383,8 @@ async def update_setting(
             known["category"],
             known["description"],
         )
+        if key == MAX_CONVERSIONS_KEY:
+            await _refreshBackgroundLimit(conn)
         return {"message": f"Setting '{key}' updated successfully"}
 
     # Check if setting exists

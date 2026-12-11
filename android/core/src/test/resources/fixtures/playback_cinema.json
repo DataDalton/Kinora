@@ -1,0 +1,12 @@
+{
+	"trailers": [
+		{
+			"mediaType": "movie",
+			"id": 9100040,
+			"title": "Wtst Alpha Action",
+			"trailerKey": "wtstTrailer",
+			"backdropPath": "/newb.jpg",
+			"posterPath": "/new.jpg"
+		}
+	]
+}

@@ -97,7 +97,7 @@ class Settings(BaseSettings):
     # Backend
     BACKEND_HOST: str = "0.0.0.0"
     BACKEND_PORT: int = 8000
-    BACKEND_WORKERS: int = 4
+    BACKEND_WORKERS: int = 2
     BACKEND_RELOAD: bool = True
 
     # CORS (comma-separated string, parsed in model_validator)
@@ -226,6 +226,15 @@ class Settings(BaseSettings):
     # The defaults are the private ranges Docker networks use, where Caddy reaches the backend.
     # This list never grants forward auth, which only reads its own trusted proxy list.
     CLIENT_ADDRESS_TRUSTED_PROXIES: List[str] = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"]
+
+    # The root certificate of Caddy's internal CA, served by Caddy on a port only the Docker
+    # networks reach. Apps on the local network pin it, see app.core.lan_tls.
+    LAN_CERTIFICATE_ROOT_URL: str = "http://caddy:2021/root.crt"
+    # The folder the backend writes Caddy's configuration into, which Caddy watches and reloads
+    # from. See app.services.caddy_site.
+    CADDY_SITE_DIR: str = "/caddy-site"
+    # Caddy's HTTPS listener on the Docker network, used to read the certificate it serves for a name.
+    CADDY_TLS_HOST: str = "caddy"
 
 
 settings = Settings()

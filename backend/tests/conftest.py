@@ -3,11 +3,10 @@
 Run every backend test from the repository root in Git Bash, with the dev stack up
 (docker compose -f docker-compose.jellyfin.yml -f docker-compose.dev.yml up -d):
 
-    MSYS_NO_PATHCONV=1 docker exec -u root -w /app kinora-backend uv sync --frozen --extra dev --inexact
     MSYS_NO_PATHCONV=1 docker exec -w /app -e PYTHONPATH=/app kinora-backend /app/.venv/bin/python -m pytest
 
-The first line installs the test dependencies into the container's virtualenv and is only
-needed once per image. Pass tests/unit or tests/integration to run one side.
+The dev image installs the test dependencies from the dev extra. Pass tests/unit or
+tests/integration to run one side.
 
 Before any application module is imported, this file points the settings at a throwaway
 database and role that do not exist yet, an in-memory Celery broker, a free Dragonfly

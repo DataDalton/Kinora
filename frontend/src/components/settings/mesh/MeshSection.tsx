@@ -34,7 +34,12 @@ import MeshBackupCard from "./MeshBackupCard";
 import MeshHealthCard from "./MeshHealthCard";
 import MeshGlobalCard from "./MeshGlobalCard";
 import MeshStateNotice from "./MeshStateNotice";
-import { MESH_QUERY_KEY, MESH_REFRESH_MS, errorDetail } from "./meshUtils";
+import {
+	MESH_QUERY_KEY,
+	MESH_REFRESH_MS,
+	errorDetail,
+	meshPortProblem,
+} from "./meshUtils";
 
 const TABS = [
 	{
@@ -118,6 +123,13 @@ export default function MeshSection() {
 	const selectTab = (id: MeshTabId) => {
 		router.push(`/settings?section=mesh&tab=${id}`, { scroll: false });
 	};
+	// Opens the mesh port field with a note that joining needs it, from a join tried without one.
+	const askForPort = () => {
+		router.push("/settings?section=mesh&tab=overview&need=port", {
+			scroll: false,
+		});
+	};
+	const portRequested = searchParams.get("need") === "port";
 
 	const {
 		data: overview,
@@ -137,11 +149,15 @@ export default function MeshSection() {
 
 	const renderTab = (data: MeshOverview) => {
 		const meshEnabled = data.enabled;
+		const portProblem = meshPortProblem(data);
 		switch (activeTab.id) {
 			case "overview":
 				return (
 					<>
-						<MeshNodeCard overview={data} />
+						<MeshNodeCard
+							overview={data}
+							portRequested={portRequested}
+						/>
 						<MeshHealthCard meshEnabled={meshEnabled} />
 						<MeshServingCard meshEnabled={meshEnabled} />
 					</>
@@ -153,11 +169,19 @@ export default function MeshSection() {
 						<MeshListCard
 							meshes={data.meshes}
 							globalOn={data.global_enabled}
+							portProblem={portProblem}
+							onNeedPort={askForPort}
 						/>
 					</>
 				);
 			case "global":
-				return <MeshGlobalCard meshEnabled={meshEnabled} />;
+				return (
+					<MeshGlobalCard
+						meshEnabled={meshEnabled}
+						portProblem={portProblem}
+						onNeedPort={askForPort}
+					/>
+				);
 			case "downloads":
 				return (
 					<>
@@ -207,14 +231,15 @@ export default function MeshSection() {
 	return (
 		<div>
 			<PageHeader
+				width="wide"
 				title="Mesh"
 				description="Connect this Kinora to other instances. Members share facts about torrents, such as hashes and titles, and never files or links."
 				gradientFrom="purple-600/10"
 				gradientVia="violet-600/10"
 				gradientTo="blue-600/10"
 			/>
-			<div className="p-8">
-				<div className="max-w-6xl mx-auto space-y-6">
+			<div className="px-6 py-8">
+				<div className="space-y-6">
 					<div className="border-b border-border">
 						<div
 							role="tablist"

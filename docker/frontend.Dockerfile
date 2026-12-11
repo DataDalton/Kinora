@@ -24,8 +24,10 @@ FROM base AS builder
 # Copy source code
 COPY . .
 
-# Build arguments
-ARG NEXT_PUBLIC_API_URL
+# Build arguments. The API path is built into the browser code, and it defaults to the path
+# Caddy serves the API at, so a build without arguments reaches the backend through the page's
+# own address.
+ARG NEXT_PUBLIC_API_URL=/api/v1
 ARG NEXT_PUBLIC_WS_URL
 
 # Set environment variables for build
@@ -58,5 +60,6 @@ USER node
 # Expose port
 EXPOSE 3000
 
-# Start production server
-CMD ["npm", "start"]
+# Start the production server as the container's main process. Starting it through npm keeps
+# an npm process resident beside it, which holds nearly as much memory as the server.
+CMD ["node", "node_modules/next/dist/bin/next", "start"]

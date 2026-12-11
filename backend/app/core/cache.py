@@ -7,8 +7,28 @@ from app.core.config import settings
 CACHE_TTL_SHORT = 3600  # 1 hour - for detail pages with potentially changing data (new seasons, episodes)
 CACHE_TTL_LONG = 21600  # 6 hours - for trending, popular, discover, search results, charts
 
+# Connections the client opens to Dragonfly at most. Every command in flight holds one, so
+# this caps the commands of one process that run at once.
+CACHE_MAX_CONNECTIONS = 1024
+# Seconds a command waits for a free connection once every one is in use, before it fails.
+CACHE_POOL_TIMEOUT_SECONDS = 10
+
 # Dragonfly client (uses redis library for wire protocol compatibility)
 cacheClient: Optional[redis.Redis] = None
+
+
+def cachePool() -> redis.BlockingConnectionPool:
+    """
+    A connection pool that waits for a free connection when all are in use. The default pool
+    fails the command instead, which turns a burst of requests into errors.
+    """
+    return redis.BlockingConnectionPool.from_url(
+        settings.DRAGONFLY_URL,
+        encoding="utf-8",
+        decode_responses=True,
+        max_connections=CACHE_MAX_CONNECTIONS,
+        timeout=CACHE_POOL_TIMEOUT_SECONDS,
+    )
 
 
 async def getCacheClient() -> Optional[redis.Redis]:
@@ -20,11 +40,7 @@ async def getCacheClient() -> Optional[redis.Redis]:
 
     if cacheClient is None:
         try:
-            cacheClient = await redis.from_url(
-                settings.DRAGONFLY_URL,
-                encoding="utf-8",
-                decode_responses=True,
-            )
+            cacheClient = redis.Redis.from_pool(cachePool())
         except Exception:
             return None
 

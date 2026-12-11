@@ -1,29 +1,24 @@
 "use client";
 
-import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import {
+	Suspense,
+	startTransition,
+	useCallback,
+	useMemo,
+	useState,
+} from "react";
 import { useSearchParams } from "next/navigation";
+import dynamic from "next/dynamic";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { countLabel } from "@/lib/format";
 import PageHeader from "@/components/PageHeader";
 import { useToast } from "@/components/toast/ToastProvider";
 import ConfirmModal from "@/components/ConfirmModal";
-import AuthProvidersSection from "@/components/AuthProvidersSection";
-import OIDCProvidersManagement from "@/components/OIDCProvidersManagement";
-import ForwardAuthSettings from "@/components/ForwardAuthSettings";
-import RegistrationSettings from "@/components/RegistrationSettings";
 import { ChevronDown, ChevronRight } from "lucide-react";
-import RootFoldersSection from "@/components/settings/RootFoldersSection";
-import FolderHealthSection from "@/components/settings/FolderHealthSection";
-import SystemStatusSection from "@/components/settings/SystemStatusSection";
-import DatabaseBackupSection from "@/components/settings/DatabaseBackupSection";
-import BlocklistSection from "@/components/settings/BlocklistSection";
-import QbittorrentLoginCard from "@/components/settings/QbittorrentLoginCard";
-import TrustedUploadersSection from "@/components/settings/TrustedUploadersSection";
-import IndexersSection from "@/components/settings/indexers/IndexersSection";
-import JellyfinSection from "@/components/settings/JellyfinSection";
-import MeshSection from "@/components/settings/mesh/MeshSection";
+import SelectDropdown from "@/components/SelectDropdown";
 import ReleaseRegionSetting from "@/components/settings/ReleaseRegionSetting";
+import QbittorrentPortLine from "@/components/settings/QbittorrentPortLine";
 import { usePermissions } from "@/contexts/PermissionContext";
 import { useModalDismiss } from "@/hooks/useModalDismiss";
 import { useAccountRules } from "@/hooks/useAccountRules";
@@ -43,6 +38,86 @@ import {
 	PermissionGroupUpdate,
 } from "@/types/permission";
 import { apiErrorMessage } from "@/lib/apiError";
+
+// Only one section shows at a time, so each section's code loads when it is opened.
+const AuthProvidersSection = dynamic(
+	() => import("@/components/AuthProvidersSection"),
+);
+const OIDCProvidersManagement = dynamic(
+	() => import("@/components/OIDCProvidersManagement"),
+);
+const ForwardAuthSettings = dynamic(
+	() => import("@/components/ForwardAuthSettings"),
+);
+const RegistrationSettings = dynamic(
+	() => import("@/components/RegistrationSettings"),
+);
+const RootFoldersSection = dynamic(
+	() => import("@/components/settings/RootFoldersSection"),
+);
+const FolderHealthSection = dynamic(
+	() => import("@/components/settings/FolderHealthSection"),
+);
+const SystemStatusSection = dynamic(
+	() => import("@/components/settings/SystemStatusSection"),
+);
+const NetworkSection = dynamic(
+	() => import("@/components/settings/NetworkSection"),
+);
+const DatabaseBackupSection = dynamic(
+	() => import("@/components/settings/DatabaseBackupSection"),
+);
+const BlocklistSection = dynamic(
+	() => import("@/components/settings/BlocklistSection"),
+);
+const QbittorrentLoginCard = dynamic(
+	() => import("@/components/settings/QbittorrentLoginCard"),
+);
+const TrustedUploadersSection = dynamic(
+	() => import("@/components/settings/TrustedUploadersSection"),
+);
+const IndexersSection = dynamic(
+	() => import("@/components/settings/indexers/IndexersSection"),
+);
+const JellyfinSection = dynamic(
+	() => import("@/components/settings/JellyfinSection"),
+);
+const JellyfinImportSection = dynamic(
+	() => import("@/components/settings/JellyfinImportSection"),
+);
+const MeshSection = dynamic(
+	() => import("@/components/settings/mesh/MeshSection"),
+);
+const ClipsSharingSection = dynamic(() =>
+	import("@/components/settings/PlaybackSections").then(
+		(sections) => sections.ClipsSharingSection,
+	),
+);
+const ComputePoolSection = dynamic(() =>
+	import("@/components/settings/PlaybackSections").then(
+		(sections) => sections.ComputePoolSection,
+	),
+);
+const MediaAnalysisSection = dynamic(() =>
+	import("@/components/settings/PlaybackSections").then(
+		(sections) => sections.MediaAnalysisSection,
+	),
+);
+const StreamingSection = dynamic(() =>
+	import("@/components/settings/PlaybackSections").then(
+		(sections) => sections.StreamingSection,
+	),
+);
+const TvAppSection = dynamic(() =>
+	import("@/components/settings/PlaybackSections").then(
+		(sections) => sections.TvAppSection,
+	),
+);
+const WatchPartiesSection = dynamic(() =>
+	import("@/components/settings/PlaybackSections").then(
+		(sections) => sections.WatchPartiesSection,
+	),
+);
 
 interface Setting {
 	key: string;
@@ -89,7 +164,15 @@ interface AppUser {
 }
 
 // Display order for permission categories (top to bottom)
-const categoryOrder = ["system", "users", "movies", "shows", "anime", "music"];
+const categoryOrder = [
+	"system",
+	"users",
+	"movies",
+	"shows",
+	"anime",
+	"music",
+	"playback",
+];
 
 // Predefined colors for permission groups
 const predefinedColors = [
@@ -122,16 +205,32 @@ type SettingsSection =
 	| "trusted-uploaders"
 	| "indexers"
 	| "jellyfin"
+	| "jellyfin-import"
 	| "mesh"
-	| "database";
+	| "database"
+	| "streaming"
+	| "compute-pool"
+	| "media-analysis"
+	| "clips-sharing"
+	| "watch-parties"
+	| "tv-app"
+	| "network";
 
 // Sections other pages link to with /settings?section=<id>.
 const LINKABLE_SECTIONS: SettingsSection[] = [
 	"trusted-uploaders",
 	"jellyfin",
+	"jellyfin-import",
 	"indexers",
 	"blocklist",
 	"mesh",
+	"streaming",
+	"compute-pool",
+	"media-analysis",
+	"clips-sharing",
+	"watch-parties",
+	"tv-app",
+	"network",
 ];
 
 // System settings that have their own section, left out of the System list so each shows in
@@ -165,12 +264,35 @@ function SettingsPageContent() {
 			return LINKABLE_SECTIONS.includes(requested) ? requested : "users";
 		},
 	);
-	// Follows a link to another section, such as from the Mesh tabs to Indexers.
+	// Each section's code loads the first time it opens. A transition keeps the open section on
+	// screen until that code arrives, where the page's Suspense boundary would otherwise replace
+	// the whole page with its empty fallback.
+	const openSection = useCallback((section: SettingsSection) => {
+		startTransition(() => setSelectedSection(section));
+	}, []);
+	// Follows a link to another section, such as from the Mesh tabs to Indexers. The section
+	// last named in the address is kept, so a change to it opens the new section once.
 	const requestedSection = searchParams.get("section") as SettingsSection;
-	useEffect(() => {
+	// Scrolls the sidebar, which scrolls on its own, so the open section's button is in view,
+	// such as after a link to a section near the bottom of the list.
+	const showInSidebar = useCallback((button: HTMLButtonElement | null) => {
+		const sidebar = button?.closest<HTMLElement>("[data-settings-sidebar]");
+		if (!button || !sidebar) return;
+		const top = button.offsetTop;
+		const hidden =
+			top < sidebar.scrollTop ||
+			top + button.offsetHeight >
+				sidebar.scrollTop + sidebar.clientHeight;
+		if (hidden)
+			sidebar.scrollTop =
+				top - (sidebar.clientHeight - button.offsetHeight) / 2;
+	}, []);
+	const [followedSection, setFollowedSection] = useState(requestedSection);
+	if (requestedSection !== followedSection) {
+		setFollowedSection(requestedSection);
 		if (LINKABLE_SECTIONS.includes(requestedSection))
 			setSelectedSection(requestedSection);
-	}, [requestedSection]);
+	}
 	const [editingClientId, setEditingClientId] = useState<number | null>(null);
 	const [editingClient, setEditingClient] = useState<
 		Partial<DownloadClient> & { password?: string }
@@ -180,6 +302,9 @@ function SettingsPageContent() {
 	>({
 		auth: true,
 		general: true,
+		downloads: true,
+		playback: true,
+		integrations: true,
 		storage: true,
 	});
 
@@ -695,7 +820,7 @@ function SettingsPageContent() {
 			<div className="min-h-screen">
 				{/* Header Section */}
 				<div className="bg-gradient-to-r from-slate-600/10 via-gray-600/10 to-zinc-600/10 border-b-2 border-border">
-					<div className="container mx-auto px-6 py-8">
+					<div className="px-6 py-8">
 						<h1 className="text-4xl font-bold mb-2">Settings</h1>
 						<p className="text-muted-foreground">
 							Configure your application preferences
@@ -704,7 +829,7 @@ function SettingsPageContent() {
 				</div>
 
 				{/* Content Section */}
-				<div className="container mx-auto px-6 py-8">
+				<div className="px-6 py-8">
 					<p>Loading settings...</p>
 				</div>
 			</div>
@@ -844,11 +969,6 @@ function SettingsPageContent() {
 			name: "General Settings",
 			sections: [
 				{
-					id: "download-clients" as SettingsSection,
-					name: "Download Clients",
-					count: downloadClients?.length || 0,
-				},
-				{
 					id: "api-keys" as SettingsSection,
 					name: "API Keys",
 					count:
@@ -865,6 +985,40 @@ function SettingsPageContent() {
 					name: "System Status",
 					count: 0,
 				},
+				...(hasPermission("system.admin")
+					? [
+							{
+								id: "network" as SettingsSection,
+								name: "Network",
+								count: 0,
+							},
+						]
+					: []),
+			],
+		},
+		{
+			id: "downloads",
+			name: "Downloads & Indexers",
+			sections: [
+				{
+					id: "download-clients" as SettingsSection,
+					name: "Download Clients",
+					count: downloadClients?.length || 0,
+				},
+				...(hasPermission("system.settings")
+					? [
+							{
+								id: "indexers" as SettingsSection,
+								name: "Indexers",
+								count: 0,
+							},
+							{
+								id: "trusted-uploaders" as SettingsSection,
+								name: "Trusted Uploaders",
+								count: 0,
+							},
+						]
+					: []),
 				...(hasPermission("system.downloads")
 					? [
 							{
@@ -877,33 +1031,78 @@ function SettingsPageContent() {
 				...(hasPermission("system.settings")
 					? [
 							{
-								id: "trusted-uploaders" as SettingsSection,
-								name: "Trusted Uploaders",
-								count: 0,
-							},
-							{
-								id: "indexers" as SettingsSection,
-								name: "Indexers",
-								count: 0,
-							},
-							{
 								id: "mesh" as SettingsSection,
 								name: "Mesh",
 								count: 0,
 							},
 						]
 					: []),
+			],
+		},
+		{
+			id: "playback",
+			name: "Playback",
+			sections: [
+				...(hasPermission("system.settings")
+					? [
+							{
+								id: "streaming" as SettingsSection,
+								name: "Streaming",
+								count: 0,
+							},
+							{
+								id: "compute-pool" as SettingsSection,
+								name: "Compute Pool",
+								count: 0,
+							},
+							{
+								id: "media-analysis" as SettingsSection,
+								name: "Media Analysis",
+								count: 0,
+							},
+							{
+								id: "clips-sharing" as SettingsSection,
+								name: "Clips and Sharing",
+								count: 0,
+							},
+						]
+					: []),
+				{
+					id: "watch-parties" as SettingsSection,
+					name: "Watch Parties",
+					count: 0,
+				},
 				...(hasPermission("system.admin")
 					? [
 							{
-								id: "jellyfin" as SettingsSection,
-								name: "Jellyfin",
+								id: "tv-app" as SettingsSection,
+								name: "TV App",
 								count: 0,
 							},
 						]
 					: []),
 			],
 		},
+		...(hasPermission("system.admin")
+			? [
+					{
+						id: "integrations",
+						name: "Integrations",
+						sections: [
+							{
+								id: "jellyfin" as SettingsSection,
+								name: "Jellyfin",
+								count: 0,
+							},
+							{
+								id: "jellyfin-import" as SettingsSection,
+								name: "Import from Jellyfin",
+								count: 0,
+							},
+						],
+					},
+				]
+			: []),
 		{
 			id: "storage",
 			name: "Storage & Folders",
@@ -934,8 +1133,11 @@ function SettingsPageContent() {
 	return (
 		<div className="min-h-screen bg-background">
 			<div className="flex">
-				{/* Left Navigation */}
-				<div className="w-64 bg-card border-r border-border p-6 min-h-screen">
+				{/* Left Navigation, on screens wider than a phone */}
+				<div
+					data-settings-sidebar
+					className="hidden md:block w-64 shrink-0 bg-card border-r border-border p-6 sticky top-0 h-screen overflow-y-auto"
+				>
 					<h2 className="text-xl font-bold mb-6">Settings</h2>
 					<nav className="space-y-4">
 						{categories.map((category) => (
@@ -962,10 +1164,13 @@ function SettingsPageContent() {
 											return (
 												<button
 													key={section.id}
+													ref={
+														isActive
+															? showInSidebar
+															: undefined
+													}
 													onClick={() =>
-														setSelectedSection(
-															section.id,
-														)
+														openSection(section.id)
 													}
 													className={`w-full flex items-center justify-between px-3 py-2 rounded-lg transition-colors cursor-pointer ${
 														isActive
@@ -999,18 +1204,42 @@ function SettingsPageContent() {
 
 				{/* Main Content. min-w-0 keeps wide children such as tab strips inside the window. */}
 				<div className="flex-1 min-w-0">
+					{/* Section picker on phones, where the sidebar does not fit beside the content */}
+					<div className="md:hidden p-4 bg-card border-b border-border">
+						<SelectDropdown
+							value={selectedSection}
+							onChange={openSection}
+							ariaLabel="Settings section"
+							options={categories.flatMap((category) => [
+								{
+									value: `group-${category.id}` as SettingsSection,
+									label: category.name,
+									disabled: true,
+								},
+								...category.sections.map((section) => ({
+									value: section.id,
+									label:
+										section.count > 0
+											? `${section.name} (${section.count})`
+											: section.name,
+								})),
+							])}
+						/>
+					</div>
+
 					{/* User Management Section */}
 					{selectedSection === "users" && (
 						<div>
 							<PageHeader
+								width="wide"
 								title="User Management"
 								description="Manage user accounts, roles, and permissions"
 								gradientFrom="purple-600/10"
 								gradientVia="pink-600/10"
 								gradientTo="rose-600/10"
 							/>
-							<div className="p-8">
-								<div className="max-w-6xl mx-auto">
+							<div className="px-6 py-8">
+								<div>
 									<div className="mb-6 flex justify-between items-center">
 										<h2 className="text-xl font-bold">
 											Users
@@ -1176,14 +1405,15 @@ function SettingsPageContent() {
 					{selectedSection === "permission-groups" && (
 						<div>
 							<PageHeader
+								width="wide"
 								title="Permission Groups"
 								description="Manage permission groups and their access levels"
 								gradientFrom="amber-600/10"
 								gradientVia="orange-600/10"
 								gradientTo="red-600/10"
 							/>
-							<div className="p-8">
-								<div className="max-w-6xl mx-auto">
+							<div className="px-6 py-8">
+								<div>
 									<div className="mb-6 flex justify-between items-center">
 										<h2 className="text-xl font-bold">
 											Permission Groups
@@ -1297,14 +1527,15 @@ function SettingsPageContent() {
 					{selectedSection === "registration" && (
 						<div>
 							<PageHeader
+								width="wide"
 								title="Registration"
 								description="Control whether visitors can create their own accounts (Admin Only)"
 								gradientFrom="amber-600/10"
 								gradientVia="orange-600/10"
 								gradientTo="red-600/10"
 							/>
-							<div className="p-8">
-								<div className="max-w-6xl mx-auto">
+							<div className="px-6 py-8">
+								<div>
 									<RegistrationSettings />
 								</div>
 							</div>
@@ -1314,14 +1545,15 @@ function SettingsPageContent() {
 					{selectedSection === "authentication" && (
 						<div>
 							<PageHeader
+								width="wide"
 								title="Linked Providers"
 								description="Manage linked authentication providers"
 								gradientFrom="indigo-600/10"
 								gradientVia="blue-600/10"
 								gradientTo="cyan-600/10"
 							/>
-							<div className="p-8">
-								<div className="max-w-6xl mx-auto">
+							<div className="px-6 py-8">
+								<div>
 									<AuthProvidersSection />
 								</div>
 							</div>
@@ -1332,14 +1564,15 @@ function SettingsPageContent() {
 					{selectedSection === "oidc-providers" && (
 						<div>
 							<PageHeader
+								width="wide"
 								title="OIDC Providers"
 								description="Configure OIDC/SSO providers for login (Admin Only)"
 								gradientFrom="violet-600/10"
 								gradientVia="purple-600/10"
 								gradientTo="fuchsia-600/10"
 							/>
-							<div className="p-8">
-								<div className="max-w-6xl mx-auto">
+							<div className="px-6 py-8">
+								<div>
 									<OIDCProvidersManagement />
 								</div>
 							</div>
@@ -1350,14 +1583,15 @@ function SettingsPageContent() {
 					{selectedSection === "forward-auth" && (
 						<div>
 							<PageHeader
+								width="wide"
 								title="Forward Authentication"
 								description="Configure trusted proxy IPs for Authelia/Authentik forward authentication"
 								gradientFrom="emerald-600/10"
 								gradientVia="teal-600/10"
 								gradientTo="cyan-600/10"
 							/>
-							<div className="p-8">
-								<div className="max-w-6xl mx-auto">
+							<div className="px-6 py-8">
+								<div>
 									<ForwardAuthSettings />
 								</div>
 							</div>
@@ -1368,14 +1602,15 @@ function SettingsPageContent() {
 					{selectedSection === "download-clients" && (
 						<div>
 							<PageHeader
+								width="wide"
 								title="Download Clients"
 								description="Manage your configured download clients"
 								gradientFrom="blue-600/10"
 								gradientVia="indigo-600/10"
 								gradientTo="purple-600/10"
 							/>
-							<div className="p-8">
-								<div className="max-w-6xl mx-auto">
+							<div className="px-6 py-8">
+								<div>
 									<QbittorrentLoginCard />
 									{downloadClients &&
 									downloadClients.length > 0 ? (
@@ -1700,6 +1935,12 @@ function SettingsPageContent() {
 																		</span>
 																	</div>
 																</div>
+																{client.client_type ===
+																	"qbittorrent" &&
+																	client.is_default &&
+																	client.is_enabled && (
+																		<QbittorrentPortLine />
+																	)}
 															</div>
 															<button
 																onClick={() =>
@@ -1730,14 +1971,15 @@ function SettingsPageContent() {
 					{selectedSection === "api-keys" && (
 						<div>
 							<PageHeader
+								width="wide"
 								title="API Keys"
 								description="Manage API keys for external services"
 								gradientFrom="green-600/10"
 								gradientVia="emerald-600/10"
 								gradientTo="teal-600/10"
 							/>
-							<div className="p-8">
-								<div className="max-w-6xl mx-auto">
+							<div className="px-6 py-8">
+								<div>
 									{settingsGroups?.find(
 										(g) => g.category === "api_keys",
 									) && (
@@ -1773,14 +2015,15 @@ function SettingsPageContent() {
 					{selectedSection === "system" && (
 						<div>
 							<PageHeader
+								width="wide"
 								title="System Settings"
 								description="System configuration and status"
 								gradientFrom="slate-600/10"
 								gradientVia="gray-600/10"
 								gradientTo="zinc-600/10"
 							/>
-							<div className="p-8">
-								<div className="max-w-6xl mx-auto">
+							<div className="px-6 py-8">
+								<div>
 									{hasPermission("system.settings") && (
 										<ReleaseRegionSetting />
 									)}
@@ -1817,6 +2060,9 @@ function SettingsPageContent() {
 						<FolderHealthSection />
 					)}
 
+					{/* Network Section */}
+					{selectedSection === "network" && <NetworkSection />}
+
 					{/* System Status Section */}
 					{selectedSection === "system-status" && (
 						<SystemStatusSection />
@@ -1835,9 +2081,35 @@ function SettingsPageContent() {
 
 					{/* Jellyfin Section */}
 					{selectedSection === "jellyfin" && <JellyfinSection />}
+					{selectedSection === "jellyfin-import" && (
+						<JellyfinImportSection />
+					)}
 
 					{/* Mesh Section */}
 					{selectedSection === "mesh" && <MeshSection />}
+
+					{/* Playback Sections */}
+					{selectedSection === "streaming" &&
+						hasPermission("system.settings") && (
+							<StreamingSection />
+						)}
+					{selectedSection === "compute-pool" &&
+						hasPermission("system.settings") && (
+							<ComputePoolSection />
+						)}
+					{selectedSection === "media-analysis" &&
+						hasPermission("system.settings") && (
+							<MediaAnalysisSection />
+						)}
+					{selectedSection === "clips-sharing" &&
+						hasPermission("system.settings") && (
+							<ClipsSharingSection />
+						)}
+					{selectedSection === "tv-app" &&
+						hasPermission("system.admin") && <TvAppSection />}
+					{selectedSection === "watch-parties" && (
+						<WatchPartiesSection />
+					)}
 
 					{/* Database & Backup Section */}
 					{selectedSection === "database" && (

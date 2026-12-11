@@ -9,6 +9,13 @@ import { renderWithClient } from "../renderWithClient";
 vi.mock("@/lib/api", () => ({
 	api: { get: vi.fn(), post: vi.fn(), put: vi.fn(), delete: vi.fn() },
 }));
+vi.mock("@/contexts/PermissionContext", () => ({
+	usePermissions: () => ({ hasPermission: () => true }),
+}));
+const replace = vi.hoisted(() => vi.fn());
+vi.mock("next/navigation", () => ({
+	useRouter: () => ({ push: vi.fn(), replace }),
+}));
 
 // Values no hard coded list in the frontend holds, so any of them on screen came from the API.
 const OPTIONS: TranscodingOptions = {
@@ -60,6 +67,8 @@ const post = vi.mocked(api.post);
 beforeEach(() => {
 	get.mockReset();
 	post.mockReset();
+	replace.mockReset();
+	window.history.replaceState(null, "", "/transcoding");
 	get.mockImplementation(async (url: string) => {
 		if (url === "/transcoding/options") return { data: OPTIONS };
 		if (url === "/transcoding/profiles") return { data: [PROFILE] };
@@ -156,5 +165,82 @@ describe("Transcoding page", () => {
 				}),
 			),
 		);
+	});
+});
+
+const HARDWARE = {
+	kind: "nvidia",
+	device: "0",
+	encoders: ["h264_nvenc", "hevc_nvenc", "libx264", "libx265"],
+	decoders: ["h264", "hevc"],
+	filters: ["scale_cuda", "lut3d"],
+	toneMapFilter: "lut3d",
+	notes: ["Docker Desktop on Windows gives containers no Vulkan driver."],
+	encoderSessionLimit: 12,
+};
+
+describe("Transcoding hardware tab", () => {
+	beforeEach(() => {
+		get.mockImplementation(async (url: string) => {
+			if (url === "/transcoding/options") return { data: OPTIONS };
+			if (url === "/transcoding/hardware/pipeline")
+				return { data: { stream: HARDWARE, transcode: null } };
+			if (url === "/transcoding/hardware")
+				return {
+					data: [
+						{
+							id: 1,
+							deviceType: "nvidia",
+							deviceIndex: 0,
+							deviceName: "GeForce RTX 4090",
+							isAvailable: true,
+						},
+					],
+				};
+			return { data: [] };
+		});
+	});
+
+	test("the detected GPU and what each service tested live in the hardware tab", async () => {
+		renderWithClient(<TranscodingPage />);
+		expect(screen.queryByText("Detect Hardware")).toBeNull();
+		fireEvent.click(screen.getByText("Hardware"));
+		expect(screen.getByText("Detect Hardware")).toBeTruthy();
+		expect(await screen.findByText("GeForce RTX 4090")).toBeTruthy();
+		expect(
+			await screen.findByText("Playback (stream service)"),
+		).toBeTruthy();
+		expect(
+			screen.getByText("h264_nvenc (GPU), libx264 (CPU)"),
+		).toBeTruthy();
+		expect(screen.getByText("Lookup table on the CPU")).toBeTruthy();
+		expect(
+			screen.getByText(
+				"Docker Desktop on Windows gives containers no Vulkan driver.",
+			),
+		).toBeTruthy();
+		expect(
+			screen.getByText(
+				"Not reported yet. Press Detect Hardware to test it.",
+			),
+		).toBeTruthy();
+	});
+
+	test("the page holds only transcode jobs, profiles, rules and hardware", () => {
+		renderWithClient(<TranscodingPage />);
+		for (const moved of ["Settings", "Now playing", "Compute pool"])
+			expect(screen.queryByRole("button", { name: moved })).toBeNull();
+		expect(screen.queryByText("Conversions while playing")).toBeNull();
+	});
+
+	test.each([
+		["settings", "/settings?section=streaming"],
+		["now-playing", "/activity"],
+		["nowplaying", "/activity"],
+		["pool", "/settings?section=compute-pool"],
+	])("an older link to the %s tab goes to its new place", async (tab, to) => {
+		window.history.replaceState(null, "", `/transcoding?tab=${tab}`);
+		renderWithClient(<TranscodingPage />);
+		await waitFor(() => expect(replace).toHaveBeenCalledWith(to));
 	});
 });

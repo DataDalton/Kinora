@@ -45,6 +45,10 @@ import {
 	newIndexerRule,
 } from "./automationLimits";
 import { formCardGridStyle, pageWidthClass } from "@/lib/pageLayout";
+import {
+	PortReachabilityBadge,
+	PortReachabilityReason,
+} from "@/components/PortReachabilityBadge";
 
 const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
@@ -933,7 +937,15 @@ function DownloadSettingsForm({ settings }: { settings: DownloadSettings }) {
 	const ruleDefaults = settings.indexer_rule_defaults;
 	const [loadedForm] = useState(() => formFromSettings(settings));
 
-	const [section, setSection] = useState<SectionKey>("seeding");
+	// A link can open one section directly with ?section=<key>. The form renders only in the
+	// browser, after the settings load, so reading the location here is safe.
+	const [section, setSection] = useState<SectionKey>(() => {
+		const requested =
+			typeof window === "undefined"
+				? null
+				: new URLSearchParams(window.location.search).get("section");
+		return SECTIONS.find((s) => s.key === requested)?.key ?? "seeding";
+	});
 	const [seedRatio, setSeedRatio] = useState<number | null>(
 		loadedForm.seedRatio,
 	);
@@ -1486,7 +1498,7 @@ function DownloadSettingsForm({ settings }: { settings: DownloadSettings }) {
 						<Card title="Active-peer-aware seeding">
 							<Row
 								label="Pause when no leechers"
-								hint="Pause seeding when there are no leechers for a while, resume when peers appear."
+								hint="Pause seeding when there are no leechers for a while. Paused torrents run briefly every few hours to check for new peers, and keep seeding when one appears."
 							>
 								<Switch
 									checked={
@@ -1518,7 +1530,7 @@ function DownloadSettingsForm({ settings }: { settings: DownloadSettings }) {
 						<Card title="Rare-torrent preservation">
 							<Row
 								label="Keep seeding scarce content"
-								hint="Keep seeding while the swarm has fewer than the threshold of seeds."
+								hint="Keep seeding while the swarm has fewer than the threshold of seeds, past the seeding limits."
 							>
 								<Switch
 									checked={
@@ -1903,25 +1915,37 @@ function DownloadSettingsForm({ settings }: { settings: DownloadSettings }) {
 											label="Forwarded port"
 											hint="Your VPN assigns this port automatically."
 										>
-											<span className="text-sm font-mono">
-												{gluetunStatus.forwarded_port ??
-													"Waiting for the VPN"}
-											</span>
+											<div>
+												<span className="flex items-center gap-2 text-sm font-mono">
+													{gluetunStatus.forwarded_port ??
+														"Waiting for the VPN"}
+													<PortReachabilityBadge
+														status={
+															gluetunStatus.qbittorrent_port
+														}
+													/>
+												</span>
+												<PortReachabilityReason
+													status={
+														gluetunStatus.qbittorrent_port
+													}
+												/>
+											</div>
 										</Row>
 									) : (
 										<Row
 											label="Forwarded port"
 											hint="For VPNs where ports are set in your account, like AirVPN under Client Area, Ports. Kinora opens it in gluetun's firewall and sets it as qBittorrent's listen port."
 										>
-											{automation.vpn_forwarded_port &&
-												gluetunStatus?.forwarded_ports?.includes(
-													automation.vpn_forwarded_port,
-												) && (
-													<span className="flex items-center gap-1 text-xs text-green-500">
-														<ShieldCheck className="w-3.5 h-3.5" />{" "}
-														Open
-													</span>
-												)}
+											{automation.vpn_forwarded_port ===
+												gluetunStatus?.qbittorrent_port
+													?.port && (
+												<PortReachabilityBadge
+													status={
+														gluetunStatus?.qbittorrent_port
+													}
+												/>
+											)}
 											<input
 												type="number"
 												min={1}
@@ -1946,6 +1970,15 @@ function DownloadSettingsForm({ settings }: { settings: DownloadSettings }) {
 												placeholder="e.g. 43533"
 												className="w-64 px-3 py-2 rounded-lg bg-background border border-border text-sm focus:ring-2 focus:ring-primary focus:outline-none"
 											/>
+											{automation.vpn_forwarded_port ===
+												gluetunStatus?.qbittorrent_port
+													?.port && (
+												<PortReachabilityReason
+													status={
+														gluetunStatus?.qbittorrent_port
+													}
+												/>
+											)}
 										</Row>
 									)}
 									<Row

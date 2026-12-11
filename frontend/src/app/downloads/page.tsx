@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, Gauge, Zap, Loader2 } from "lucide-react";
 import { usePermissions } from "@/contexts/PermissionContext";
@@ -26,10 +27,17 @@ import TorrentCard, { type TorrentAction } from "./components/TorrentCard";
 import AddTorrentModal from "./components/AddTorrentModal";
 import DeleteTorrentModal from "./components/DeleteTorrentModal";
 import LimitsModal from "./components/LimitsModal";
-import TransferChart from "./components/TransferChart";
+import { TRANSFER_CHART_HEIGHT } from "./components/transferChartHeight";
 import ConnectionSafetyBanner from "./components/ConnectionSafetyBanner";
 import { formatSpeed } from "@/lib/format";
 import { pageWidthClass } from "@/lib/pageLayout";
+
+// The charts library is large, so its code loads after the page and a box of the chart's
+// height holds the place until then.
+const TransferChart = dynamic(() => import("./components/TransferChart"), {
+	ssr: false,
+	loading: () => <div style={{ height: TRANSFER_CHART_HEIGHT }} />,
+});
 
 const GROUPS: { key: TorrentGroup; label: string }[] = [
 	{ key: "downloading", label: "Downloading" },

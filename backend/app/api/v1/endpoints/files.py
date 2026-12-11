@@ -17,7 +17,7 @@ from app.schemas.files import (
 )
 from app.api.v1.endpoints.auth import get_current_user, require_media_permission
 from app.schemas.user import User
-from app.services import media_files
+from app.services import media_extras, media_files
 from app.services import media_types
 from app.services import music_quality
 from app.services import rename_plan
@@ -26,6 +26,7 @@ from app.services import release_vocab
 from app.services import episode_files, library_paths
 from app.schemas.bulk import RenameApplyRequest, RenameApplyResult, RenamePreviewResponse
 from app.api.v1.endpoints.bulk import applyRenameEntries, previewResponse, validateFileType, validateMediaType
+from app.services.playback.active_streams import removePath
 
 router = APIRouter()
 
@@ -113,7 +114,12 @@ def _list_media_paths(file_path: str, media_type: str) -> list[str]:
 
     if is_audio:
         return [p for p in candidate_paths if extractor.is_audio_file(p)]
-    return [p for p in candidate_paths if extractor.is_video_file(p)]
+    # Extras with a Plex suffix and samples in a movie folder are no versions of the movie.
+    return [
+        p
+        for p in candidate_paths
+        if extractor.is_video_file(p) and (p == file_path or media_files.isVersionCandidate(os.path.basename(p)))
+    ]
 
 
 async def _compute_quality_cutoff(conn, media_type: str, media_id: int) -> Optional[QualityCutoff]:
@@ -604,6 +610,9 @@ async def rescan_files(
             detail=f"{media_type.capitalize()} not found",
         )
 
+    if media_type in media_extras.OWNERS:
+        await media_extras.indexQuietly(conn, media_type, media_id)
+
     if episode_files.isSeries(media_type):
         found, missing = await episode_files.rescanEpisodes(conn, media_type, media_id)
         return FileOperationResult(
@@ -700,11 +709,8 @@ async def delete_media(
     if request.delete_files and file_path and os.path.exists(file_path):
         file_path = await library_paths.requireLibraryPath(conn, file_path)
         try:
-            if os.path.isfile(file_path):
-                os.remove(file_path)
-                files_deleted = True
-            elif os.path.isdir(file_path):
-                shutil.rmtree(file_path)
+            if os.path.isfile(file_path) or os.path.isdir(file_path):
+                await removePath(file_path)
                 files_deleted = True
         except Exception as e:
             raise HTTPException(
@@ -735,7 +741,7 @@ async def _removeVersionFile(conn, file_path: str) -> None:
     if not os.path.isfile(file_path):
         return
     try:
-        os.remove(file_path)
+        await removePath(file_path)
     except OSError as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,

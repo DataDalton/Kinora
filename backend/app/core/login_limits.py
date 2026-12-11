@@ -9,7 +9,8 @@ sign-in from that address, is refused until the window ends. Every counter inclu
 so failures from one address never lock the account for a user signing in from another. A
 successful sign-in clears the username and account counters for its address. The address counter
 only expires, so signing in to one account cannot clear the failures made against others. When
-Dragonfly cannot be reached no limit applies.
+Dragonfly cannot be reached no limit applies. An IPv6 client address counts as its /64, since one
+device can use any address in the /64 its network hands out.
 
 A shared address is the default gateway of the container's network. Docker Desktop and rootless
 Docker hand every published port connection to the container from that gateway, so every visitor
@@ -21,6 +22,7 @@ account counters still lock each account on their own.
 """
 
 import functools
+import ipaddress
 import logging
 import socket
 import struct
@@ -29,6 +31,7 @@ from typing import FrozenSet, Iterable, Optional, Tuple
 from fastapi import HTTPException, Request, status
 
 from app.core.cache import getCacheClient
+from app.core.client_addresses import normalizeAddress, throttleKey
 from app.core.config import settings
 from app.core.forward_auth import get_client_ip
 
@@ -54,11 +57,30 @@ LOCKED_DETAIL = "Too many failed sign-in attempts. Try again in {minutes} minute
 THROTTLED_DETAIL = "Too many failed sign-in attempts. Try again in {seconds} seconds."
 
 ROUTE_TABLE_PATH = "/proc/net/route"
+IPV6_ROUTE_TABLE_PATH = "/proc/net/ipv6_route"
+
+
+def ipv6DefaultGateways(path: str) -> set:
+    """The next hops of IPv6 default routes in a kernel ipv6_route table."""
+    gateways = set()
+    try:
+        with open(path) as table:
+            for line in table:
+                fields = line.split()
+                if len(fields) < 10 or fields[0] != "0" * 32 or fields[1] != "00":
+                    continue
+                if fields[4] != "0" * 32:
+                    gateways.add(str(ipaddress.IPv6Address(bytes.fromhex(fields[4]))))
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError) as e:
+        logger.warning(f"Could not read the IPv6 default gateway. {e}")
+    return gateways
 
 
 @functools.lru_cache(maxsize=1)
 def defaultGateways() -> FrozenSet[str]:
-    """The default gateway addresses of this container, read from the kernel route table."""
+    """The IPv4 and IPv6 default gateway addresses of this container, read from the kernel route tables."""
     gateways = set()
     try:
         with open(ROUTE_TABLE_PATH) as table:
@@ -69,16 +91,18 @@ def defaultGateways() -> FrozenSet[str]:
                     gateways.add(socket.inet_ntoa(struct.pack("<L", int(fields[2], 16))))
     except (OSError, ValueError) as e:
         logger.warning(f"Could not read the default gateway, so no sign-in address is treated as shared. {e}")
+    gateways |= ipv6DefaultGateways(IPV6_ROUTE_TABLE_PATH)
     return frozenset(gateways)
 
 
 def isSharedAddress(address: Optional[str]) -> bool:
     """True when the address is a default gateway that every visitor may arrive from."""
-    return bool(address) and address in defaultGateways()
+    return bool(address) and normalizeAddress(address) in defaultGateways()
 
 
 def addressPart(address: Optional[str]) -> str:
-    return address or "unknown"
+    """The address as counters key it, with IPv6 grouped by its /64."""
+    return throttleKey(address) or "unknown"
 
 
 def usernameKey(username: str, address: Optional[str]) -> Tuple[str, int]:

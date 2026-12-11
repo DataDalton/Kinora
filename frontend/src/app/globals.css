@@ -180,3 +180,60 @@ body {
 		animation: none;
 	}
 }
+
+/* Detail pages keep the poster, status and actions in a fixed column beside the content
+   from the lg breakpoint up, and stack them above the content on narrow screens. */
+.detail-layout {
+	display: grid;
+	gap: 2rem;
+	align-items: start;
+	grid-template-columns: minmax(0, 1fr);
+}
+
+@media (min-width: 64rem) {
+	.detail-layout {
+		grid-template-columns: 20rem minmax(0, 1fr);
+	}
+}
+
+@media (min-width: 96rem) {
+	.detail-layout {
+		grid-template-columns: 24rem minmax(0, 1fr);
+	}
+}
+
+/* Until the panels are measured, detail page panels fill columns top to bottom, as many as
+   fit at a readable width. A panel never splits across columns. Panels are inline blocks
+   because a block's bottom margin is dropped at a column break, so a full width panel
+   below would touch the end of the tallest column. Each inline block sits on its own line,
+   and orphans and widows of one let a column break fall between any two of them. */
+.detail-panels {
+	column-width: 30rem;
+	column-gap: 1.5rem;
+	orphans: 1;
+	widows: 1;
+}
+
+.detail-panels > * {
+	display: inline-block;
+	width: 100%;
+	vertical-align: top;
+	break-inside: avoid;
+	margin-bottom: 1.5rem;
+}
+
+/* Once arrangeDetailPanels in lib/detailPanels.ts has measured the panels, it sets each
+   panel's position and width and the container's height, and the columns above stop
+   applying. */
+.detail-panels[data-arranged] {
+	position: relative;
+	columns: auto;
+}
+
+.detail-panels[data-arranged] > * {
+	position: absolute;
+	left: var(--panel-left, 0);
+	top: var(--panel-top, 0);
+	width: var(--panel-width, 100%);
+	margin: 0;
+}

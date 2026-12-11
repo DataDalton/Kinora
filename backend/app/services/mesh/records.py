@@ -504,6 +504,35 @@ def _checkSubtitle(body: Dict[str, Any], created: int) -> None:
         raise RecordError("subtitle.fact names an episode without its season")
 
 
+# Skip markers and subtitle delays, see markers and offsets. Each names one video file of a
+# torrent by the torrent's hash and the file's size in bytes, since every member holding the
+# torrent holds that file with the same bytes. Times are whole milliseconds.
+MAX_FILE_SIZE = 2**53
+MARKER_KINDS = ("intro", "recap", "credits", "preview")
+MARKER_MAX_MS = 2 * DAY_SECONDS * 1000
+SUBTITLE_OFFSET_MAX_MS = 10 * 60 * 1000
+# s:<stream index> names an embedded subtitle track, d:<SHA-256 of the file> a subtitle file.
+_SUBTITLE_TRACK = re.compile(r"^s:[0-9]{1,4}$|^d:[0-9a-f]{64}$")
+
+
+def _isMarkerList(value: Any) -> bool:
+    if not isinstance(value, list) or not 1 <= len(value) <= len(MARKER_KINDS):
+        return False
+    inRange = _isBounded(0, MARKER_MAX_MS)
+    for entry in value:
+        if not isinstance(entry, dict) or set(entry) != {"kind", "start", "end"}:
+            return False
+        if entry["kind"] not in MARKER_KINDS or not inRange(entry["start"]) or not inRange(entry["end"]):
+            return False
+        if entry["end"] <= entry["start"]:
+            return False
+    return len({entry["kind"] for entry in value}) == len(value)
+
+
+def isSubtitleTrack(value: Any) -> bool:
+    return isinstance(value, str) and bool(_SUBTITLE_TRACK.match(value))
+
+
 # A backup.hold record lives this many days and is republished well before it expires.
 BACKUP_HOLD_LIFETIME_DAYS = 7
 
@@ -718,6 +747,26 @@ KINDS: Dict[str, KindRule] = {
         500,
         bodyCheck=_checkSubtitle,
     ),
+    # Published by a member after analyzing a video file. The intro, recap, credits and
+    # preview stretches of one file of a release, in milliseconds.
+    "media.markers": KindRule(
+        {"info_hash": isInfoHash, "size": _isBounded(1, MAX_FILE_SIZE), "markers": _isMarkerList},
+        90,
+        1000,
+    ),
+    # Published by a member that set a subtitle delay. The delay in milliseconds one subtitle
+    # track of one file of a release needed, with the track's language. Never the subtitle.
+    "subtitle.offset": KindRule(
+        {
+            "info_hash": isInfoHash,
+            "size": _isBounded(1, MAX_FILE_SIZE),
+            "track": isSubtitleTrack,
+            "lang": lambda value: value is None or isLanguage(value),
+            "offset": _isBounded(-SUBTITLE_OFFSET_MAX_MS, SUBTITLE_OFFSET_MAX_MS),
+        },
+        90,
+        1000,
+    ),
     # Published by a member of an invite mesh while it holds encrypted settings backups for
     # members, and once more with holding false when it stops. Only versions that answer the
     # backup messages write it, so a member sends them only to an author of one. See backup.
@@ -763,8 +812,8 @@ GLOBAL_ONLY_KINDS = frozenset({"release.hashed", "search.hashed"})
 COORD_KINDS = frozenset({"node.coord"})
 
 # Kinds that describe what an imported release holds and how it was matched, see truth,
-# titles and subtitles. Each names a torrent, so it is checked like TORRENT_KINDS.
-INSIGHT_KINDS = frozenset({"release.truth", "title.match", "subtitle.fact"})
+# titles, subtitles, markers and offsets. Each names a torrent, so it is checked like TORRENT_KINDS.
+INSIGHT_KINDS = frozenset({"release.truth", "title.match", "subtitle.fact", "media.markers", "subtitle.offset"})
 
 # Kinds about shared work, see work and searchcache. A record of one of these that this
 # instance wrote names only built-in sites, and each is checked at the send boundary.

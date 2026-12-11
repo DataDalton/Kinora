@@ -205,14 +205,15 @@ export function JellyfinSection() {
 	return (
 		<div>
 			<PageHeader
+				width="wide"
 				title="Jellyfin"
 				description="After Kinora imports, renames, or deletes files, it tells Jellyfin which folders changed so they show up without waiting for a scheduled library scan. Jellyfin is never used to sign in to Kinora."
 				gradientFrom="purple-600/10"
 				gradientVia="violet-600/10"
 				gradientTo="blue-600/10"
 			/>
-			<div className="p-8">
-				<div className="max-w-6xl mx-auto space-y-6">
+			<div className="px-6 py-8">
+				<div className="space-y-6">
 					{isLoading ? (
 						<div className="text-center py-8 text-muted-foreground">
 							Loading Jellyfin settings...

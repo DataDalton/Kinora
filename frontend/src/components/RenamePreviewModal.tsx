@@ -2,7 +2,6 @@
 
 import { useMemo, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { useVirtualizer } from "@tanstack/react-virtual";
 import {
 	ArrowRight,
 	CircleAlert,
@@ -13,6 +12,7 @@ import {
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { useModalDismiss } from "@/hooks/useModalDismiss";
+import { useVirtualRows } from "@/hooks/useVirtualRows";
 import { useToast } from "@/components/toast/ToastProvider";
 
 export type RenameStatus =
@@ -336,7 +336,7 @@ export default function RenamePreviewModal({
 		disabled: applyMutation.isPending,
 	});
 
-	const virtualizer = useVirtualizer({
+	const virtualizer = useVirtualRows({
 		count: visibleEntries.length,
 		getScrollElement: () => listRef.current,
 		estimateSize: () => 88,
@@ -454,12 +454,12 @@ export default function RenamePreviewModal({
 					{preview && visibleEntries.length > 0 && (
 						<div
 							style={{
-								height: `${virtualizer.getTotalSize()}px`,
+								height: `${virtualizer.totalSize}px`,
 								width: "100%",
 								position: "relative",
 							}}
 						>
-							{virtualizer.getVirtualItems().map((virtualRow) => (
+							{virtualizer.virtualItems.map((virtualRow) => (
 								<div
 									key={virtualRow.key}
 									data-index={virtualRow.index}

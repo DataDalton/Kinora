@@ -58,8 +58,22 @@ async def initPool() -> asyncpg.Pool:
         # Disable SSL - PgBouncer handles connections without SSL locally
         ssl=False,
         init=_setupConnection,
+        reset=_resetPooledConnection,
     )
     return _pool
+
+
+async def _resetPooledConnection(conn: asyncpg.Connection) -> None:
+    """Roll back a transaction left open before a connection goes back to the pool.
+
+    asyncpg's default reset sends a query on every release to clear session state such as
+    advisory locks, cursors, LISTEN and SET values. Through PgBouncer in transaction mode no
+    session state outlives a transaction, since the next transaction may run on another server
+    connection, and work that needs it uses connectDirect. Skipping that query saves a round
+    trip to the database on every request.
+    """
+    if conn.is_in_transaction():
+        await conn.execute("ROLLBACK")
 
 
 async def initDirectPool(
@@ -88,6 +102,26 @@ async def initDirectPool(
         },
     )
     return _pool
+
+
+async def connectDirect(applicationName: str, statementTimeoutSeconds: int) -> asyncpg.Connection:
+    """One connection straight to PostgreSQL, outside every pool.
+
+    For work that holds session level state across transactions, such as a session advisory
+    lock. PgBouncer in transaction mode may run each transaction on a different server
+    connection, so a lock taken through it can be released on the wrong one and stay held.
+    """
+    conn = await asyncpg.connect(
+        getDirectDsn(),
+        ssl=False,
+        server_settings={
+            "application_name": applicationName,
+            "statement_timeout": str(statementTimeoutSeconds * 1000),
+            "idle_in_transaction_session_timeout": str(statementTimeoutSeconds * 2000),
+        },
+    )
+    await _setupConnection(conn)
+    return conn
 
 
 async def _setupConnection(conn: asyncpg.Connection) -> None:

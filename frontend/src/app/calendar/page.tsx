@@ -1,6 +1,12 @@
 "use client";
 
-import { Suspense, useMemo, useState, useSyncExternalStore } from "react";
+import {
+	createElement,
+	Suspense,
+	useMemo,
+	useState,
+	useSyncExternalStore,
+} from "react";
 import { useQuery } from "@tanstack/react-query";
 import Link from "next/link";
 import Image from "next/image";
@@ -197,8 +203,7 @@ function MediaIcon({
 	type: MediaType;
 	className: string;
 }) {
-	const Icon = mediaTypeIcon(type);
-	return <Icon className={className} />;
+	return createElement(mediaTypeIcon(type), { className });
 }
 
 function NextSearch({ entry }: { entry: CalendarEntry }) {

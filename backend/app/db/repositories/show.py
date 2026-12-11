@@ -1,6 +1,7 @@
 """
 Show repository with season/episode handling and batch operations.
 """
+
 from typing import List, Optional, Dict, Any
 import asyncpg
 
@@ -17,9 +18,7 @@ class ShowRepository:
 
     async def getById(self, showId: int) -> Optional[Dict[str, Any]]:
         """Fetch a show by ID."""
-        row = await self.conn.fetchrow(
-            "SELECT * FROM shows WHERE id = $1", showId
-        )
+        row = await self.conn.fetchrow("SELECT * FROM shows WHERE id = $1", showId)
         return dict(row) if row else None
 
     async def listWithTags(
@@ -34,16 +33,13 @@ class ShowRepository:
         query = f"""
             SELECT s.*,
                    COALESCE(
-                       json_agg(
-                           json_build_object('id', t.id, 'name', t.name, 'color', t.color)
-                       ) FILTER (WHERE t.id IS NOT NULL),
-                       '[]'::json
-                   ) as tags
+                   (SELECT json_agg(json_build_object('id', t.id, 'name', t.name, 'color', t.color))
+                    FROM media_tags mt JOIN tags t ON t.id = mt.tag_id
+                    WHERE mt.media_id = s.id AND mt.media_type = 'show'),
+                   '[]'::json
+               ) as tags
             FROM shows s
-            LEFT JOIN media_tags mt ON s.id = mt.media_id AND mt.media_type = 'show'
-            LEFT JOIN tags t ON mt.tag_id = t.id
             {whereClause}
-            GROUP BY s.id
             ORDER BY s.created_at DESC
             LIMIT $1 OFFSET $2
         """
@@ -68,7 +64,7 @@ class ShowRepository:
             WHERE show_id = $1
             ORDER BY season_number
             """,
-            showId
+            showId,
         )
 
         # Fetch all episodes for this show
@@ -78,7 +74,7 @@ class ShowRepository:
             WHERE show_id = $1
             ORDER BY season_number, episode_number
             """,
-            showId
+            showId,
         )
 
         # Group episodes by season
@@ -100,16 +96,12 @@ class ShowRepository:
 
     async def getByTmdbId(self, tmdbId: int) -> Optional[Dict[str, Any]]:
         """Find a show by TMDB ID."""
-        row = await self.conn.fetchrow(
-            "SELECT * FROM shows WHERE tmdb_id = $1", tmdbId
-        )
+        row = await self.conn.fetchrow("SELECT * FROM shows WHERE tmdb_id = $1", tmdbId)
         return dict(row) if row else None
 
     async def existsByTmdbId(self, tmdbId: int) -> bool:
         """Check if a show with the given TMDB ID exists."""
-        result = await self.conn.fetchval(
-            "SELECT EXISTS(SELECT 1 FROM shows WHERE tmdb_id = $1)", tmdbId
-        )
+        result = await self.conn.fetchval("SELECT EXISTS(SELECT 1 FROM shows WHERE tmdb_id = $1)", tmdbId)
         return result
 
     async def getWanted(self, limit: int = 100) -> List[Dict[str, Any]]:
@@ -126,7 +118,7 @@ class ShowRepository:
             ORDER BY s.created_at DESC
             LIMIT $1
             """,
-            limit
+            limit,
         )
         return [dict(row) for row in rows]
 
@@ -142,7 +134,7 @@ class ShowRepository:
               AND e.has_file = FALSE
             ORDER BY e.season_number, e.episode_number
             """,
-            showId
+            showId,
         )
         return [dict(row) for row in rows]
 
@@ -151,8 +143,7 @@ class ShowRepository:
         columns = ", ".join(data.keys())
         placeholders = ", ".join(f"${i+1}" for i in range(len(data)))
         row = await self.conn.fetchrow(
-            f"INSERT INTO shows ({columns}) VALUES ({placeholders}) RETURNING *",
-            *data.values()
+            f"INSERT INTO shows ({columns}) VALUES ({placeholders}) RETURNING *", *data.values()
         )
         return dict(row)
 
@@ -163,8 +154,7 @@ class ShowRepository:
 
         setClause = ", ".join(f"{k} = ${i+2}" for i, k in enumerate(data.keys()))
         row = await self.conn.fetchrow(
-            f"UPDATE shows SET {setClause}, updated_at = NOW() WHERE id = $1 RETURNING *",
-            showId, *data.values()
+            f"UPDATE shows SET {setClause}, updated_at = NOW() WHERE id = $1 RETURNING *", showId, *data.values()
         )
         return dict(row) if row else None
 
@@ -175,32 +165,20 @@ class ShowRepository:
 
         setClause = ", ".join(f"{k} = ${i+2}" for i, k in enumerate(data.keys()))
         result = await self.conn.execute(
-            f"UPDATE shows SET {setClause}, updated_at = NOW() WHERE id = ANY($1)",
-            ids, *data.values()
+            f"UPDATE shows SET {setClause}, updated_at = NOW() WHERE id = ANY($1)", ids, *data.values()
         )
         return int(result.split()[-1])
 
     async def delete(self, showId: int) -> bool:
         """Delete a show (cascades to seasons and episodes)."""
-        result = await self.conn.execute(
-            "DELETE FROM shows WHERE id = $1", showId
-        )
+        result = await self.conn.execute("DELETE FROM shows WHERE id = $1", showId)
         return result == "DELETE 1"
 
     async def deleteWithRelations(self, showId: int) -> bool:
         """Delete a show and all related records."""
-        await self.conn.execute(
-            "DELETE FROM download_history WHERE media_type = 'show' AND media_id = $1",
-            showId
-        )
-        await self.conn.execute(
-            "DELETE FROM blocklist WHERE media_type = 'show' AND media_id = $1",
-            showId
-        )
-        await self.conn.execute(
-            "DELETE FROM media_tags WHERE media_type = 'show' AND media_id = $1",
-            showId
-        )
+        await self.conn.execute("DELETE FROM download_history WHERE media_type = 'show' AND media_id = $1", showId)
+        await self.conn.execute("DELETE FROM blocklist WHERE media_type = 'show' AND media_id = $1", showId)
+        await self.conn.execute("DELETE FROM media_tags WHERE media_type = 'show' AND media_id = $1", showId)
         return await self.delete(showId)
 
 
@@ -213,17 +191,13 @@ class SeasonRepository:
     async def getByShowAndNumber(self, showId: int, seasonNumber: int) -> Optional[Dict[str, Any]]:
         """Get a season by show ID and season number."""
         row = await self.conn.fetchrow(
-            "SELECT * FROM seasons WHERE show_id = $1 AND season_number = $2",
-            showId, seasonNumber
+            "SELECT * FROM seasons WHERE show_id = $1 AND season_number = $2", showId, seasonNumber
         )
         return dict(row) if row else None
 
     async def getByShowId(self, showId: int) -> List[Dict[str, Any]]:
         """Get all seasons for a show."""
-        rows = await self.conn.fetch(
-            "SELECT * FROM seasons WHERE show_id = $1 ORDER BY season_number",
-            showId
-        )
+        rows = await self.conn.fetch("SELECT * FROM seasons WHERE show_id = $1 ORDER BY season_number", showId)
         return [dict(row) for row in rows]
 
     async def upsert(self, showId: int, seasonNumber: int, data: Dict[str, Any]) -> Dict[str, Any]:
@@ -243,7 +217,7 @@ class SeasonRepository:
             DO UPDATE SET {updateCols}, updated_at = NOW()
             RETURNING *
             """,
-            *data.values()
+            *data.values(),
         )
         return dict(row)
 
@@ -252,8 +226,7 @@ class SeasonRepository:
         if not ids:
             return 0
         result = await self.conn.execute(
-            "UPDATE seasons SET monitored = $2, updated_at = NOW() WHERE id = ANY($1)",
-            ids, monitored
+            "UPDATE seasons SET monitored = $2, updated_at = NOW() WHERE id = ANY($1)", ids, monitored
         )
         return int(result.split()[-1])
 
@@ -266,9 +239,7 @@ class EpisodeRepository:
 
     async def getById(self, episodeId: int) -> Optional[Dict[str, Any]]:
         """Get an episode by ID."""
-        row = await self.conn.fetchrow(
-            "SELECT * FROM episodes WHERE id = $1", episodeId
-        )
+        row = await self.conn.fetchrow("SELECT * FROM episodes WHERE id = $1", episodeId)
         return dict(row) if row else None
 
     async def getByShowSeasonEpisode(
@@ -280,7 +251,9 @@ class EpisodeRepository:
             SELECT * FROM episodes
             WHERE show_id = $1 AND season_number = $2 AND episode_number = $3
             """,
-            showId, seasonNumber, episodeNumber
+            showId,
+            seasonNumber,
+            episodeNumber,
         )
         return dict(row) if row else None
 
@@ -292,7 +265,7 @@ class EpisodeRepository:
             WHERE show_id = $1
             ORDER BY season_number, episode_number
             """,
-            showId
+            showId,
         )
         return [dict(row) for row in rows]
 
@@ -304,13 +277,11 @@ class EpisodeRepository:
             WHERE season_id = $1
             ORDER BY episode_number
             """,
-            seasonId
+            seasonId,
         )
         return [dict(row) for row in rows]
 
-    async def upsert(
-        self, showId: int, seasonNumber: int, episodeNumber: int, data: Dict[str, Any]
-    ) -> Dict[str, Any]:
+    async def upsert(self, showId: int, seasonNumber: int, episodeNumber: int, data: Dict[str, Any]) -> Dict[str, Any]:
         """Insert or update an episode."""
         data["show_id"] = showId
         data["season_number"] = seasonNumber
@@ -319,8 +290,7 @@ class EpisodeRepository:
         columns = ", ".join(data.keys())
         placeholders = ", ".join(f"${i+1}" for i in range(len(data)))
         updateCols = ", ".join(
-            f"{k} = EXCLUDED.{k}" for k in data.keys()
-            if k not in ("show_id", "season_number", "episode_number")
+            f"{k} = EXCLUDED.{k}" for k in data.keys() if k not in ("show_id", "season_number", "episode_number")
         )
 
         row = await self.conn.fetchrow(
@@ -331,7 +301,7 @@ class EpisodeRepository:
             DO UPDATE SET {updateCols}, updated_at = NOW()
             RETURNING *
             """,
-            *data.values()
+            *data.values(),
         )
         return dict(row)
 
@@ -352,7 +322,11 @@ class EpisodeRepository:
             WHERE id = $1
             RETURNING *
             """,
-            episodeId, hasFile, filePath, fileSize, qualityDetected
+            episodeId,
+            hasFile,
+            filePath,
+            fileSize,
+            qualityDetected,
         )
         return dict(row) if row else None
 
@@ -361,7 +335,6 @@ class EpisodeRepository:
         if not ids:
             return 0
         result = await self.conn.execute(
-            "UPDATE episodes SET monitored = $2, updated_at = NOW() WHERE id = ANY($1)",
-            ids, monitored
+            "UPDATE episodes SET monitored = $2, updated_at = NOW() WHERE id = ANY($1)", ids, monitored
         )
         return int(result.split()[-1])

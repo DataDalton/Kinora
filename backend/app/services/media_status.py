@@ -127,21 +127,58 @@ async def findEpisodeRowId(conn: asyncpg.Connection, episodeTable, seriesId: int
     return rowId
 
 
+async def ensureEpisodeRows(conn: asyncpg.Connection, episodeTable, seriesId: int, pairs) -> None:
+    """
+    Sync a show from TMDB, or an anime from AniList, when any (season, episode) pair has no
+    episode row, so a file for an episode the library has not listed yet, such as a new
+    episode or a special, lands on its row. A series synced moments ago is not synced again.
+    """
+    from app.services import anime_sync, show_sync
+
+    pairs = list(pairs)
+    if not pairs:
+        return
+    if episodeTable[0] == "episodes":
+        await show_sync.ensureEpisodeRows(conn, seriesId, pairs)
+    elif episodeTable[0] == "anime_episodes":
+        await anime_sync.ensureEpisodeRows(conn, seriesId, pairs)
+
+
 async def recordEpisodeFiles(conn: asyncpg.Connection, episodeTable, seriesId: int, episodeImports) -> list:
     """
     Mark each imported episode as having its file. episodeImports holds (season, episode,
-    path, size, quality) per file. Returns the (season, episode) pairs that matched no row.
+    path, size, quality) per file. A file whose row is missing first syncs the series through
+    ensureEpisodeRows. Returns the (season, episode) pairs that still matched no row.
+
+    A special released in parts has one file per part beside each other, named with the part
+    suffix of episode_matching.withPart. The row records its lowest part, so a later part never
+    replaces an earlier one, and the other parts stay on disk beside it.
     """
+    from app.services.episode_matching import libraryPart
+
     table, _parentColumn = episodeTable
+    episodeImports = sorted(list(episodeImports), key=lambda entry: libraryPart(entry[2]) or 0)
+    await ensureEpisodeRows(
+        conn, episodeTable, seriesId, [(season, episode) for season, episode, *_rest in episodeImports]
+    )
     unmatched = []
+    recorded = set()
     for season, episode, path, size, quality in episodeImports:
         rowId = await findEpisodeRowId(conn, episodeTable, seriesId, season, episode)
         if rowId is None:
             print(f"No {table} row for season {season} episode {episode}, file imported at {path}")
             unmatched.append((season, episode))
             continue
+        part = libraryPart(path)
+        if part and part > 1:
+            current = await conn.fetchval(f"SELECT file_path FROM {table} WHERE id = $1", rowId)
+            if rowId in recorded or (current and (libraryPart(current) or 0) < part):
+                continue
+        recorded.add(rowId)
+        # A show file found by its numbers clears any earlier title or part match note.
+        matchReset = ", file_match = NULL" if table == "episodes" else ""
         await conn.execute(
-            f"UPDATE {table} SET has_file = TRUE, file_path = $2, file_size = $3, quality_detected = $4, "
+            f"UPDATE {table} SET has_file = TRUE, file_path = $2, file_size = $3, quality_detected = $4{matchReset}, "
             "updated_at = NOW() WHERE id = $1",
             rowId,
             path,

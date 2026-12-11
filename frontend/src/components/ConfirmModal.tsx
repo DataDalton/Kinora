@@ -43,7 +43,12 @@ export default function ConfirmModal({
 			className="fixed inset-0 backdrop-blur-sm bg-background/50 z-[60] flex items-center justify-center p-4"
 			{...backdropProps}
 		>
-			<div className="bg-background rounded-lg max-w-md w-full border border-border shadow-2xl p-6">
+			<div
+				role="dialog"
+				aria-modal="true"
+				aria-label={title}
+				className="bg-background rounded-lg max-w-md w-full border border-border shadow-2xl p-6"
+			>
 				<div className="flex items-start gap-4 mb-4">
 					<div
 						className={`p-2 rounded-full ${variant === "danger" ? "bg-destructive/20" : "bg-yellow-500/20"}`}

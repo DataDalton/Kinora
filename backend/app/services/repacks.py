@@ -67,17 +67,18 @@ async def currentReleaseTitle(conn, mediaType: str, mediaId: int, episodeId: Opt
 
 
 async def episodeFile(conn, mediaType: str, seriesId: int, season: Optional[int], episode: int):
-    """The episode row a release names, with its id and whether it has a file, or None."""
+    """The episode row a release names, with its id, whether it has a file and whether it is monitored, or None."""
     if mediaType == "show":
         return await conn.fetchrow(
-            "SELECT id, has_file FROM episodes WHERE show_id = $1 AND season_number = $2 AND episode_number = $3",
+            "SELECT id, has_file, monitored FROM episodes "
+            "WHERE show_id = $1 AND season_number = $2 AND episode_number = $3",
             seriesId,
             season,
             episode,
         )
     return await conn.fetchrow(
         """
-        SELECT id, has_file FROM anime_episodes
+        SELECT id, has_file, monitored FROM anime_episodes
         WHERE anime_id = $1
           AND (($2::int IS NOT NULL AND COALESCE(season_number, 1) = $2 AND season_episode = $3)
                OR episode_number = $3)

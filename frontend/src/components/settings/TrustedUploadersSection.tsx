@@ -191,6 +191,7 @@ export default function TrustedUploadersSection() {
 	return (
 		<div>
 			<PageHeader
+				width="wide"
 				title="Trusted Uploaders"
 				description="Uploaders profiles on the Trusted or Balanced safety template accept. Changes apply to searches within a few minutes."
 				gradientFrom="emerald-600/10"
@@ -198,8 +199,8 @@ export default function TrustedUploadersSection() {
 				gradientTo="teal-600/10"
 			/>
 
-			<div className="p-8">
-				<div className="max-w-6xl mx-auto space-y-6">
+			<div className="px-6 py-8">
+				<div className="space-y-6">
 					{/* Controls */}
 					<div className="flex items-center gap-4">
 						<button

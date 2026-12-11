@@ -2,57 +2,74 @@
 name = "kinora-backend"
 version = "1.0.0"
 description = "Kinora media automation backend"
-requires-python = ">=3.14"
+requires-python = ">=3.15"
 dependencies = [
     # Web Framework
-    "fastapi>=0.143.0",
-    "granian[reload]>=2.8.4",
+    "fastapi>=0.165.0",
+    "granian[reload]>=2.8.9",
     # Database
     "asyncpg>=0.32.0",
-    "psycopg[binary]>=3.3.6",
-    "sqlalchemy>=2.1.4",
-    "alembic>=1.20.0",
+    "psycopg[binary]>=3.3.9",
+    "sqlalchemy>=2.1.9",
+    "alembic>=1.20.1",
     # Dragonfly (redis-compatible client)
-    "redis>=8.1.0",
-    "hiredis>=3.4.2",
+    "redis>=8.2.0",
+    "hiredis>=3.5.0",
     # Celery
-    "celery>=5.6.3",
+    "celery>=5.7.0",
     "flower>=2.2.0",
     # Authentication & Security
+    "cryptography>=50.0.2",
     "python-jose[cryptography]>=3.5.0",
     "argon2-cffi>=25.1.0",
-    "python-multipart>=0.0.32",
-    "pyotp>=2.10.0",
+    "python-multipart>=0.0.34",
+    "pyotp>=2.12.2",
     "webauthn>=3.0.1",
     "qrcode[pil]>=8.2",
+    # ASGI toolkit under FastAPI, imported for its exceptions and responses
+    "starlette>=1.10.0",
+    # HTTP server and client of the compute pool, and the async web push client
+    "aiohttp>=3.14.5",
+    # mDNS/DNS-SD announcement of the server on the local network, and the host's interface addresses
+    "zeroconf>=0.154.0",
+    "ifaddr>=0.2.0",
     # Validation
-    "pydantic>=2.14.0",
-    "pydantic-settings>=2.15.0",
-    "email-validator>=2.3.0",
+    "pydantic>=2.14.4",
+    "annotated-types>=0.8.0",
+    "pydantic-settings>=2.16.3",
+    "email-validator>=2.4.0",
     # HTTP Client (HTTP/3 + DNS-over-HTTPS support)
-    "curl_cffi>=0.16.3",
+    "curl_cffi>=0.17.0",
     # JSON Serialization
     "orjson>=3.13.0",
     # HTML Parsing
     "beautifulsoup4>=4.15.0",
-    "lxml>=6.1.3",
+    "lxml>=6.2.1",
     # Subtitles
-    "subliminal>=2.7.1",
+    "subliminal>=2.8.0",
     "babelfish>=0.6.1",
+    # Aligns a subtitle file to the speech in a video's audio
+    "ffsubsync>=0.5.1",
+    # Reads subtitle files for the quote search index
+    "pysubs2>=1.9.1",
     # Audio tagging (embed artwork/lyrics into music files)
     "mutagen>=1.48.1",
+    # Tempo, key, energy and danceability of music tracks
+    "librosa>=1.0.1",
+    "numpy>=2.5.5",
     # Language Codes
-    "python-iso639>=2026.7.23",
+    "python-iso639>=2026.11.7",
     # Torrent Client
-    "qbittorrent-api>=2026.10.0",
+    "qbittorrent-api>=2026.11.0",
     # External APIs
-    "tmdbv3api>=1.9.0",
+    "tmdbv3api>=1.10.0",
     # Web Push (VAPID) delivery to installed browsers
     "pywebpush>=2.5.0",
+    "py-vapid>=1.9.6",
     # Utilities
     "python-dotenv>=1.2.4",
-    "python-dateutil>=2.9.0.post0",
-    "pytz>=2026.5",
+    "python-dateutil>=4.0.0",
+    "pytz>=2026.6",
 ]
 
 [project.optional-dependencies]
@@ -62,15 +79,24 @@ dev = [
     # ASGI test client for the API tests
     "httpx>=0.29.0",
     "pytest-cov>=7.1.0",
-    "black>=26.10.0",
+    "black>=26.10.1",
     "isort>=9.0.2",
-    "flake8>=7.4.1",
-    "mypy>=2.4.0",
+    "flake8>=7.5.0",
+    "mypy>=2.4.1",
 ]
+
+[tool.uv]
+# Celery pins python-dateutil to one exact release. The isoparse, relativedelta and tz helpers
+# Celery calls are unchanged in the newer major, so the override lifts that pin.
+override-dependencies = ["python-dateutil>=4.0.0"]
+# ffsubsync lists faust-cchardet, which builds only with a C++ compiler the image does not
+# carry. ffsubsync imports it when present and detects encodings with charset_normalizer
+# and chardet otherwise.
+exclude-dependencies = ["faust-cchardet"]
 
 [tool.black]
 line-length = 100
-target-version = ['py314']
+target-version = ['py315']
 include = '\.pyi?$'
 
 [tool.isort]
@@ -83,7 +109,7 @@ use_parentheses = true
 ensure_newline_before_comments = true
 
 [tool.mypy]
-python_version = "3.14"
+python_version = "3.15"
 warn_return_any = true
 warn_unused_configs = true
 disallow_untyped_defs = false

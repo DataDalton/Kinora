@@ -1,5 +1,6 @@
-from celery import Celery
+from celery import Celery, signals
 import asyncio
+import gc
 import secrets
 from typing import Any, Optional
 
@@ -66,6 +67,7 @@ celery_app = Celery(
         "app.tasks.manual_search",
         "app.tasks.download_monitor",
         "app.tasks.subtitle_search",
+        "app.tasks.subtitle_sync",
         "app.tasks.metadata_refresh",
         "app.tasks.metadata_prefetch",
         "app.tasks.transcoding",
@@ -81,6 +83,23 @@ celery_app = Celery(
         "app.tasks.mesh_partitions",
         "app.tasks.proactive_indexing",
         "app.tasks.library_import",
+        "app.tasks.media_probe",
+        "app.tasks.media_extras",
+        "app.tasks.media_analysis",
+        "app.tasks.music_analysis",
+        "app.tasks.watch_progress",
+        "app.tasks.playback",
+        "app.tasks.watch_party",
+        "app.tasks.offline_downloads",
+        "app.tasks.playback_prepare",
+        "app.tasks.metadata_extras",
+        "app.tasks.show_sync",
+        "app.tasks.watch_collections",
+        "app.tasks.benchmarks",
+        "app.tasks.subtitle_index",
+        "app.tasks.year_reviews",
+        "app.tasks.library_tie_ins",
+        "app.tasks.night_prep",
     ],
 )
 
@@ -99,6 +118,9 @@ celery_app.conf.update(
     # child would understate the backlog. At one, a child takes work only when it is free.
     worker_prefetch_multiplier=1,
     worker_max_tasks_per_child=1000,
+    # Adds a process only for a task left waiting, so the bursts of short periodic monitors
+    # don't hold the pool at its maximum. See app.tasks.autoscale.
+    worker_autoscaler="app.tasks.autoscale:WaitingWorkAutoscaler",
     # Encoding runs for minutes to hours while every other task on the default queue is a
     # monitor that has to keep its cadence, so the encode gets a queue and a worker of its
     # own. Only the encode is routed. Rule evaluation is short and stays on the default
@@ -136,6 +158,17 @@ celery_app.conf.update(
         },
     },
 )
+
+
+@signals.worker_init.connect
+def freezeBeforeFork(**_) -> None:
+    """
+    Move everything the worker loaded into the collector's permanent generation before the pool
+    forks. The collector then never writes to those objects, so each pool process keeps sharing
+    the parent's copy of them instead of duplicating every page a collection touches.
+    """
+    gc.collect()
+    gc.freeze()
 
 
 # Celery Beat schedule, built from the job registry. Beat fires the dispatcher, which runs

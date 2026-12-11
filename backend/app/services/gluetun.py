@@ -7,13 +7,29 @@ network namespace). Without gluetun, a heuristic falls back to qBittorrent's
 interface binding.
 """
 
+import asyncio
 import logging
 from typing import Dict, Any, List, Optional
 
 from app.db import get_pool
-from app.core.http_client import http_get, http_put, http_post
+from app.core.http_client import UnreachableHold, http_get, http_put, http_post
 
 logger = logging.getLogger(__name__)
+
+# Why gluetun last refused the forwarded ports Kinora asked it to open, kept where the API
+# processes can read it and cleared once the ports open. The worker retries every minute, so
+# the entry outlives a few missed retries before it expires.
+PORTS_ERROR_KEY = "kinora:gluetun:ports_error"
+PORTS_ERROR_TTL_SECONDS = 10 * 60
+
+# Whether a forwarded port answered a connection made from outside the tunnel, per port. The
+# worker tests every minute, so a result outlives a few missed tests before it expires.
+REACH_KEY_PREFIX = "kinora:gluetun:reach"
+REACH_TTL_SECONDS = 10 * 60
+REACH_TIMEOUT_SECONDS = 5
+# After a port is saved, the mesh node takes a few seconds to listen on it, so the first test
+# waits this long.
+REACH_AFTER_SAVE_SECONDS = 10
 
 
 async def _load_gluetun_config() -> Optional[Dict[str, Any]]:
@@ -72,10 +88,14 @@ class GluetunClient:
         self.url = url.rstrip("/")
         # Gluetun's control-server apikey auth reads the key from the X-API-Key header.
         self.headers = {"X-API-Key": api_key} if api_key else {}
+        # Fails requests at once for a while after one could not reach gluetun.
+        self._hold = UnreachableHold(f"gluetun at {self.url}")
+        # Why the last set_forwarded_ports was refused, or None after one that was accepted.
+        self.portsRefusal: Optional[str] = None
 
     async def _get(self, path: str) -> Optional[Any]:
         try:
-            resp = await http_get(f"{self.url}{path}", headers=self.headers)
+            resp = await self._hold.send(http_get, f"{self.url}{path}", headers=self.headers)
             if resp.status_code == 200:
                 return resp.json()
         except Exception as e:
@@ -133,19 +153,25 @@ class GluetunClient:
         accepted in manual mode. Gluetun drops these ports when the tunnel reconnects, so the
         caller sends them again whenever they go missing.
         """
+        self.portsRefusal = None
         try:
-            resp = await http_put(f"{self.url}/v1/portforward", json={"ports": ports}, headers=self.headers)
+            resp = await self._hold.send(
+                http_put, f"{self.url}/v1/portforward", json={"ports": ports}, headers=self.headers
+            )
             if resp.status_code == 200:
                 return True
+            self.portsRefusal = refusalReason(resp)
             logger.warning(f"Gluetun refused the forwarded ports {ports} with status {resp.status_code}")
         except Exception as e:
+            self.portsRefusal = "The VPN container could not be reached"
             logger.warning(f"Gluetun set_forwarded_ports failed: {e}")
         return False
 
     async def set_vpn_status(self, status: str) -> bool:
         """status: 'running' | 'stopped'."""
         try:
-            resp = await http_put(
+            resp = await self._hold.send(
+                http_put,
                 f"{self.url}/v1/vpn/status",
                 json={"status": status},
                 headers=self.headers,
@@ -161,6 +187,152 @@ async def get_gluetun_client() -> Optional[GluetunClient]:
     if not config:
         return None
     return GluetunClient(config["url"], config.get("api_key"))
+
+
+def refusalReason(resp) -> str:
+    """Gluetun's own words for a refused request, from its JSON error or its plain text body."""
+    try:
+        body = resp.json()
+        detail = body.get("error") if isinstance(body, dict) else None
+    except Exception:
+        detail = None
+    detail = (detail or getattr(resp, "text", "") or "").strip()
+    if detail:
+        return f'The VPN refused to open it and said "{detail}"'
+    return f"The VPN refused to open it with HTTP status {resp.status_code}"
+
+
+async def notePortsError(reason: Optional[str]) -> None:
+    """Keep why the ports could not be opened, or clear it once they are."""
+    from app.core.cache import getCacheClient
+
+    client = await getCacheClient()
+    if client is None:
+        return
+    if reason:
+        await client.set(PORTS_ERROR_KEY, reason, ex=PORTS_ERROR_TTL_SECONDS)
+    else:
+        await client.delete(PORTS_ERROR_KEY)
+
+
+async def portsError() -> Optional[str]:
+    """Why the forwarded ports were last refused, or None while nothing is refused."""
+    from app.core.cache import getCacheClient
+
+    client = await getCacheClient()
+    if client is None:
+        return None
+    value = await client.get(PORTS_ERROR_KEY)
+    if isinstance(value, bytes):
+        value = value.decode()
+    return value or None
+
+
+def reachKey(port: int) -> str:
+    return f"{REACH_KEY_PREFIX}:{port}"
+
+
+async def connects(host: str, port: int, timeout: float = REACH_TIMEOUT_SECONDS) -> bool:
+    """Whether a TCP connection to host and port completes within the timeout."""
+    try:
+        reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout)
+    except OSError, asyncio.TimeoutError:
+        return False
+    writer.close()
+    return True
+
+
+async def testReachability(gluetun: "GluetunClient", ports: List[int]) -> Dict[int, bool]:
+    """
+    Connect to each port at the VPN's public address from outside the tunnel. The connection
+    goes out through the home network and comes back through the VPN provider, so it completes
+    only when the provider forwards the port to this device and something listens on it.
+    qBittorrent listens on its port, and the mesh node listens on the mesh port whenever one is
+    set. Results are kept for the settings pages. Returns them, or nothing without an address.
+    """
+    from app.core.cache import getCacheClient
+
+    if not ports:
+        return {}
+    publicIp = await gluetun.get_public_ip()
+    host = publicIp.get("public_ip") if isinstance(publicIp, dict) else None
+    if not host:
+        return {}
+    results = {}
+    for port in ports:
+        results[port] = await connects(host, port)
+    client = await getCacheClient()
+    if client is not None:
+        for port, reached in results.items():
+            await client.set(reachKey(port), "1" if reached else "0", ex=REACH_TTL_SECONDS)
+    return results
+
+
+async def reachability(port: int) -> Optional[bool]:
+    """Whether the port was reachable from outside when last tested, or None before a test."""
+    from app.core.cache import getCacheClient
+
+    client = await getCacheClient()
+    if client is None:
+        return None
+    value = await client.get(reachKey(port))
+    if isinstance(value, bytes):
+        value = value.decode()
+    return None if value is None else value == "1"
+
+
+async def forgetReachability(ports: List[int]) -> None:
+    """Drop the results for ports that changed, so the pages show them as being checked."""
+    from app.core.cache import getCacheClient
+
+    client = await getCacheClient()
+    if client is not None and ports:
+        await client.delete(*(reachKey(port) for port in ports))
+
+
+PORT_REACHABLE = "reachable"
+PORT_NOT_FORWARDED = "not_forwarded"
+PORT_BLOCKED = "blocked"
+PORT_CHECKING = "checking"
+
+
+async def portStatus(
+    port: Optional[int], openPorts: List[int], gluetun: Optional["GluetunClient"], mode: Optional[str]
+) -> Dict[str, Optional[str]]:
+    """
+    Whether a forwarded port works, as one state with the reason when it does not.
+
+        reachable      a connection from outside arrived on it
+        not_forwarded  the VPN lets it in, but the provider does not forward it to this device
+        blocked        the VPN cannot be reached or refused to open it
+        checking       saved, and the VPN or the outside test has not answered yet
+    """
+    if not port:
+        return {"state": None, "error": None}
+    if gluetun is None or mode is None:
+        return {"state": PORT_BLOCKED, "error": "The VPN container can't be reached, so the port can't be opened"}
+    if port not in openPorts:
+        if mode == "automatic":
+            return {
+                "state": PORT_NOT_FORWARDED,
+                "error": "The VPN has not forwarded this port. Its provider assigns the forwarded ports",
+            }
+        refusal = await portsError()
+        if refusal:
+            return {"state": PORT_BLOCKED, "error": refusal}
+        return {"state": PORT_CHECKING, "error": None}
+    reached = await reachability(port)
+    if reached is None:
+        return {"state": PORT_CHECKING, "error": None}
+    if reached:
+        return {"state": PORT_REACHABLE, "error": None}
+    return {
+        "state": PORT_NOT_FORWARDED,
+        "error": (
+            f"Connections from the internet don't arrive on port {port}. Check that the VPN provider "
+            "forwards this port to this device"
+        ),
+    }
 
 
 def configuredPorts(automation: Dict[str, Any]) -> List[int]:
@@ -186,10 +358,13 @@ async def applyConfiguredPorts(gluetun: GluetunClient, automation: Dict[str, Any
     current = await gluetun.get_forwarded_ports()
     # Gluetun sorts the ports it holds, so the order is not compared.
     if sorted(current) == sorted(wanted):
+        await notePortsError(None)
         return current
     if await gluetun.set_forwarded_ports(wanted):
         logger.info(f"Opened forwarded ports {wanted} in gluetun's firewall")
+        await notePortsError(None)
         return wanted
+    await notePortsError(gluetun.portsRefusal)
     return None
 
 

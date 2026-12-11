@@ -1,0 +1,11 @@
+.gradle/
+build/
+local.properties
+.idea/
+*.iml
+.kotlin/
+captures/
+# Signing keys and their passwords stay outside the repository.
+*.jks
+*.keystore
+signing.properties

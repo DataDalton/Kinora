@@ -1,0 +1,33 @@
+{
+	"entries": [
+		{
+			"id": 1,
+			"mediaType": "movie",
+			"mediaId": 9100040,
+			"externalId": null,
+			"title": "Wtst Alpha Action",
+			"year": null,
+			"posterPath": null,
+			"addedAt": "2026-12-06T07:04:41.332856+00:00",
+			"card": {
+				"mediaType": "movie",
+				"id": 9100040,
+				"title": "Wtst Alpha Action",
+				"subtitle": null,
+				"year": 1995,
+				"posterPath": "/new.jpg",
+				"backdropPath": "/newb.jpg",
+				"stillPath": null,
+				"frameUrl": null,
+				"progress": {
+					"position": 600.0,
+					"duration": 6000.0,
+					"watched": false
+				},
+				"playable": true,
+				"badge": null
+			},
+			"requestStatus": null
+		}
+	]
+}

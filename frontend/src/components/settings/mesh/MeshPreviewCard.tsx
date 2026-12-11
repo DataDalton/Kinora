@@ -102,12 +102,19 @@ function DownloadsPreview({ downloads }: { downloads: MeshDownloadsPreview }) {
 	);
 }
 
-// Release truth, title matches and subtitle facts, each with its current and kept back records.
+// Release truth, title matches, subtitle facts, skip markers and subtitle delays, each with its
+// current and kept back records.
 function InsightPreview({ insight }: { insight: MeshInsightPreview }) {
 	const rows = [
 		{ label: "Release truth", entry: insight.truth },
 		{ label: "Title matches", entry: insight.title_matches },
 		{ label: "Subtitle facts", entry: insight.subtitles },
+		...(insight.markers
+			? [{ label: "Skip markers", entry: insight.markers }]
+			: []),
+		...(insight.subtitle_offsets
+			? [{ label: "Subtitle delays", entry: insight.subtitle_offsets }]
+			: []),
 	];
 	return (
 		<>

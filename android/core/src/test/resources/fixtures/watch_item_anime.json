@@ -1,0 +1,69 @@
+{
+	"mediaType": "anime",
+	"id": 9100031,
+	"title": "Wtst Anime",
+	"overview": null,
+	"year": 2015,
+	"backdropPath": null,
+	"posterPath": "https://s4.anilist.co/file/anime.jpg",
+	"logoPath": null,
+	"runtime": 24,
+	"genres": ["Wtst Action"],
+	"keywords": [],
+	"certification": "TV-PG",
+	"rating": null,
+	"trailerKey": null,
+	"topCast": [],
+	"directors": [],
+	"writers": [],
+	"studios": [],
+	"seasons": [
+		{
+			"seasonNumber": 1,
+			"title": "Season 1",
+			"episodes": [
+				{
+					"id": 9103001,
+					"mediaType": "anime_episode",
+					"seasonNumber": 1,
+					"episodeNumber": 1,
+					"title": "Episode 1",
+					"overview": null,
+					"stillPath": null,
+					"frameUrl": null,
+					"runtime": 24,
+					"airDate": null,
+					"progress": null,
+					"playable": true,
+					"versions": [],
+					"extras": []
+				}
+			],
+			"extras": []
+		}
+	],
+	"tracks": [],
+	"artist": null,
+	"progress": null,
+	"next": {
+		"mediaType": "anime_episode",
+		"id": 9103001,
+		"title": "S1E1",
+		"resumePosition": 0.0
+	},
+	"collections": [],
+	"playable": true,
+	"inLibrary": true,
+	"tagline": null,
+	"badges": [],
+	"duration": null,
+	"actions": {
+		"canDelete": false,
+		"canDownload": true,
+		"canAnalyze": false,
+		"canEditCollections": false
+	},
+	"versions": [],
+	"extras": [],
+	"trailerExtraId": null
+}

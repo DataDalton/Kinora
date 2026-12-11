@@ -1,0 +1,31 @@
+{
+	"types": ["movie", "show", "anime"],
+	"genres": ["Wtst Action", "Wtst Drama"],
+	"moods": [
+		{
+			"key": "light",
+			"label": "Light and fun"
+		},
+		{
+			"key": "thrilling",
+			"label": "Edge of the seat"
+		},
+		{
+			"key": "dark",
+			"label": "Dark and tense"
+		},
+		{
+			"key": "thoughtful",
+			"label": "Thoughtful"
+		},
+		{
+			"key": "romantic",
+			"label": "Romantic"
+		},
+		{
+			"key": "otherworldly",
+			"label": "Otherworldly"
+		}
+	],
+	"keywords": ["christmas", "heist"]
+}

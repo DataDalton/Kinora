@@ -1,10 +1,53 @@
 import hashlib
 from typing import List, Dict, Any, Optional
-from datetime import datetime
+from datetime import datetime, timezone
 
 from app.core.cache import cacheGet, cacheSet, CACHE_TTL_SHORT, CACHE_TTL_LONG
 from app.core.http_client import http_post
 from app.services import metadata_cache
+from app.services.metadata.extras import parseAnimeExtras
+
+STAFF_QUERY = """
+query ($id: Int) {
+  Staff(id: $id) {
+    id
+    name { full }
+    image { large }
+    description(asHtml: false)
+    characterMedia(sort: START_DATE_DESC, perPage: 50) {
+      edges {
+        characterRole
+        node { id type format title { romaji english } startDate { year } coverImage { large } popularity }
+        characters { name { full } }
+      }
+    }
+    staffMedia(sort: START_DATE_DESC, perPage: 50, type: ANIME) {
+      edges {
+        staffRole
+        node { id type format title { romaji english } startDate { year } coverImage { large } popularity }
+      }
+    }
+  }
+}
+"""
+
+
+EPISODE_SCHEDULE_QUERY = """
+query ($id: Int, $page: Int) {
+  Media(id: $id, type: ANIME) {
+    episodes
+    status
+    nextAiringEpisode { episode }
+    airingSchedule(page: $page, perPage: 50) {
+      pageInfo { hasNextPage }
+      nodes { episode airingAt }
+    }
+  }
+}
+"""
+
+# Pages of an airing schedule read at most, fifty episodes each.
+SCHEDULE_MAX_PAGES = 40
 
 
 class AnilistService:
@@ -222,6 +265,51 @@ class AnilistService:
               url
               site
             }
+            tags {
+              name
+              rank
+              isMediaSpoiler
+              isGeneralSpoiler
+              isAdult
+            }
+            trailer {
+              id
+              site
+            }
+            directorStaff: staff(perPage: 25, sort: RELEVANCE) {
+              edges {
+                role
+                node {
+                  id
+                  name {
+                    full
+                  }
+                }
+              }
+            }
+            castCharacters: characters(perPage: 20, sort: [ROLE, RELEVANCE]) {
+              edges {
+                role
+                node {
+                  id
+                  name {
+                    full
+                  }
+                  image {
+                    large
+                  }
+                }
+                voiceActors(language: JAPANESE, sort: RELEVANCE) {
+                  id
+                  name {
+                    full
+                  }
+                  image {
+                    large
+                  }
+                }
+              }
+            }
           }
         }
         """
@@ -420,6 +508,39 @@ class AnilistService:
         data = await self._query(gql_query, {"page": page, "perPage": per_page, "genre": genre})
         return data.get("Page", {}).get("media", [])
 
+    async def getStaff(self, staffId: int) -> Dict[str, Any]:
+        """
+        A staff member's details with their anime filmography, voice roles in characterMedia and
+        staff roles in staffMedia. An unknown id gives an empty dict.
+        """
+        data = await self._query(STAFF_QUERY, {"id": int(staffId)})
+        return (data or {}).get("Staff") or {}
+
+    async def getEpisodeSchedule(self, anilistId: int) -> Dict[str, Any]:
+        """
+        An anime's episode count, airing status, next airing episode and the air date of each
+        scheduled episode, as {episodes, status, nextEpisode, airDates}. airDates maps episode
+        numbers to dates. Pages of the schedule are read until AniList reports no more, at most
+        SCHEDULE_MAX_PAGES of them.
+        """
+        airDates: Dict[int, Any] = {}
+        episodes = None
+        status = None
+        nextEpisode = None
+        for page in range(1, SCHEDULE_MAX_PAGES + 1):
+            data = await self._query(EPISODE_SCHEDULE_QUERY, {"id": int(anilistId), "page": page}, ttl=CACHE_TTL_SHORT)
+            media = (data or {}).get("Media") or {}
+            episodes = media.get("episodes")
+            status = media.get("status")
+            nextEpisode = (media.get("nextAiringEpisode") or {}).get("episode")
+            schedule = media.get("airingSchedule") or {}
+            for node in schedule.get("nodes") or []:
+                if node.get("episode") is not None and node.get("airingAt"):
+                    airDates[int(node["episode"])] = datetime.fromtimestamp(int(node["airingAt"]), timezone.utc).date()
+            if not (schedule.get("pageInfo") or {}).get("hasNextPage"):
+                break
+        return {"episodes": episodes, "status": status, "nextEpisode": nextEpisode, "airDates": airDates}
+
     async def get_all_related_seasons(self, anilist_id: int, visited: set = None) -> List[Dict[str, Any]]:
         """
         Recursively fetch all related seasons (sequels and prequels) for an anime.
@@ -481,7 +602,7 @@ class AnilistService:
 
         studios = [studio.get("name") for studio in anilist_data.get("studios", {}).get("nodes", [])]
 
-        return {
+        parsed = {
             "title": title,
             "original_title": original_title,
             "overview": self._clean_description(anilist_data.get("description")),
@@ -508,6 +629,9 @@ class AnilistService:
             # AniList's airing status (RELEASING, FINISHED). Kinora's own state stays in status.
             "metadata_status": anilist_data.get("status"),
         }
+        # Keywords, the adult rating, directors, cast and trailer when the payload carries tags.
+        parsed.update(parseAnimeExtras(anilist_data))
+        return parsed
 
     def _parse_anilist_date(self, date_obj: Optional[Dict[str, int]]) -> Optional[datetime]:
         """

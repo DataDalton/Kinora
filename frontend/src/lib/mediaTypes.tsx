@@ -34,12 +34,14 @@ export interface MediaTypeCatalog {
 	scopes: MediaScope[];
 }
 
-export function useMediaTypes() {
+// enabled is false where the page may have no session, so the request is not sent there.
+export function useMediaTypes(enabled = true) {
 	return useQuery({
 		queryKey: ["media-types"],
 		queryFn: async () =>
 			(await api.get("/media-types/")).data as MediaTypeCatalog,
 		staleTime: Infinity,
+		enabled,
 	});
 }
 

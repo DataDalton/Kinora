@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Kinora icon for systems without adaptive icons. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="512"
+    android:viewportHeight="512">
+    <path
+        android:fillColor="#0a0a0a"
+        android:pathData="M0,0 L512,0 L512,512 L0,512 Z" />
+    <path
+        android:fillColor="#3b82f6"
+        android:pathData="M150,120 L218,120 L218,392 L150,392 Z" />
+    <path
+        android:fillColor="#3b82f6"
+        android:pathData="M205,268 L318,120 L402,120 L250,318 Z" />
+    <path
+        android:fillColor="#3b82f6"
+        android:pathData="M258,236 L404,392 L318,392 L214,286 Z" />
+</vector>

@@ -37,3 +37,20 @@ const FORM_CARD_MIN_WIDTH = "40rem";
 export const formCardGridStyle: CSSProperties = {
 	gridTemplateColumns: `repeat(auto-fill, minmax(min(100%, ${FORM_CARD_MIN_WIDTH}), 1fr))`,
 };
+
+// The class for the panels beside a detail page's poster column. arrangeDetailPanels in
+// lib/detailPanels.ts places the panels in columns, so a short panel stacks under another
+// beside a tall one instead of leaving a gap. The rules live in globals.css.
+export const DETAIL_PANELS_CLASS = "detail-panels";
+
+// A panel inside the detail panels that spans every column, such as an episode list or a
+// track listing. Spanning applies only to block boxes, so it overrides the inline block
+// display the other panels use.
+export const fullRowStyle: CSSProperties = {
+	columnSpan: "all",
+	display: "block",
+};
+
+// The class for a detail page body, which holds the poster column beside the content.
+// The breakpoints live in globals.css because inline styles cannot respond to the width.
+export const DETAIL_LAYOUT_CLASS = "detail-layout";

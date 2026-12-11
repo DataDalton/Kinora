@@ -1,6 +1,7 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useSyncExternalStore } from "react";
+import { useRouter } from "next/navigation";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import {
@@ -19,9 +20,13 @@ import {
 	Edit,
 } from "lucide-react";
 import PageHeader from "@/components/PageHeader";
+import ConversionHardwarePanel, {
+	pipelineHardwareQueryKey,
+} from "@/components/ConversionHardwarePanel";
 import SelectDropdown from "@/components/SelectDropdown";
 import { useModalDismiss } from "@/hooks/useModalDismiss";
 import { formatBytes, formatDuration } from "@/lib/format";
+import { pageWidthClass } from "@/lib/pageLayout";
 
 interface HardwareDevice {
 	id: number;
@@ -139,10 +144,38 @@ function useTranscodingOptions(): TranscodingOptions | undefined {
 	return data;
 }
 
+type TranscodingTab = "jobs" | "profiles" | "rules" | "hardware";
+
+// Where the tabs that left this page now live, for older links with a tab parameter.
+export const MOVED_TAB_LOCATIONS: Record<string, string> = {
+	settings: "/settings?section=streaming",
+	nowplaying: "/activity",
+	"now-playing": "/activity",
+	pool: "/settings?section=compute-pool",
+};
+
+// The tab named in the link's tab parameter.
+function useLinkedTab(): string | null {
+	const search = useSyncExternalStore(
+		() => () => {},
+		() => window.location.search,
+		() => "",
+	);
+	return new URLSearchParams(search).get("tab");
+}
+
 export default function TranscodingPage() {
-	const [selectedTab, setSelectedTab] = useState<
-		"jobs" | "profiles" | "rules"
-	>("jobs");
+	const router = useRouter();
+	const [pickedTab, setSelectedTab] = useState<TranscodingTab | null>(null);
+	const linkedTab = useLinkedTab();
+	const movedTo = linkedTab ? MOVED_TAB_LOCATIONS[linkedTab] : undefined;
+	const selectedTab: TranscodingTab =
+		pickedTab ??
+		(linkedTab === "profiles" ||
+		linkedTab === "rules" ||
+		linkedTab === "hardware"
+			? linkedTab
+			: "jobs");
 	const [showJobModal, setShowJobModal] = useState(false);
 	const [showProfileModal, setShowProfileModal] = useState(false);
 	const [showRuleModal, setShowRuleModal] = useState(false);
@@ -271,11 +304,25 @@ export default function TranscodingPage() {
 					queryKey: ["hardware-devices"],
 				});
 			}, 2000);
+			// The stream service picks requests up within seconds and the
+			// tests take a few more, so the pipeline view refreshes twice.
+			for (const delay of [8000, 20000]) {
+				setTimeout(() => {
+					queryClient.invalidateQueries({
+						queryKey: pipelineHardwareQueryKey,
+					});
+				}, delay);
+			}
 		},
 	});
 
 	// mutate keeps a stable identity, so the effect still runs only on mount.
 	const { mutate: detectHardware } = detectHardwareMutation;
+
+	// Sends a link to a tab that moved to its new place.
+	useEffect(() => {
+		if (movedTo) router.replace(movedTo);
+	}, [movedTo, router]);
 
 	// Auto-detect hardware on page load
 	useEffect(() => {
@@ -348,6 +395,7 @@ export default function TranscodingPage() {
 	return (
 		<div className="min-h-screen">
 			<PageHeader
+				width="wide"
 				title="Media Transcoding"
 				description="Manage video transcoding jobs, profiles, and automatic rules"
 				gradientFrom="orange-600/10"
@@ -355,9 +403,9 @@ export default function TranscodingPage() {
 				gradientTo="yellow-600/10"
 			/>
 
-			<div className="container mx-auto p-6 max-w-7xl">
+			<div className={`${pageWidthClass("wide")} py-6`}>
 				{/* Tabs */}
-				<div className="flex space-x-1 mb-6 border-b border-border">
+				<div className="flex space-x-1 mb-6 border-b border-border overflow-x-auto">
 					<button
 						className={`px-6 py-3 font-medium transition-all cursor-pointer ${
 							selectedTab === "jobs"
@@ -388,6 +436,16 @@ export default function TranscodingPage() {
 					>
 						Automatic Rules
 					</button>
+					<button
+						className={`px-6 py-3 font-medium transition-all cursor-pointer ${
+							selectedTab === "hardware"
+								? "border-b-2 border-primary text-primary"
+								: "text-muted-foreground hover:text-foreground"
+						}`}
+						onClick={() => setSelectedTab("hardware")}
+					>
+						Hardware
+					</button>
 				</div>
 
 				{/* Jobs Tab */}
@@ -402,20 +460,6 @@ export default function TranscodingPage() {
 							</div>
 							<div className="flex gap-2">
 								<button
-									onClick={() =>
-										detectHardwareMutation.mutate()
-									}
-									disabled={detectHardwareMutation.isPending}
-									className="px-4 py-2 bg-secondary text-secondary-foreground rounded-lg hover:bg-secondary/80 transition flex items-center gap-2 cursor-pointer disabled:cursor-not-allowed"
-								>
-									{detectHardwareMutation.isPending ? (
-										<Loader2 className="w-4 h-4 animate-spin" />
-									) : (
-										<Cpu className="w-4 h-4" />
-									)}
-									Detect Hardware
-								</button>
-								<button
 									onClick={() => setShowJobModal(true)}
 									className="px-4 py-2 bg-primary text-primary-foreground rounded-lg hover:bg-primary/90 transition flex items-center gap-2 cursor-pointer"
 								>
@@ -424,96 +468,6 @@ export default function TranscodingPage() {
 								</button>
 							</div>
 						</div>
-
-						{/* Hardware Info */}
-						{hardwareDevices && hardwareDevices.length > 0 && (
-							<div className="mb-4 p-4 bg-accent/50 rounded-lg border border-border">
-								<h3 className="font-semibold mb-3 flex items-center gap-2">
-									<Cpu className="w-4 h-4" />
-									Available Hardware Acceleration
-								</h3>
-
-								{/* CPU Section */}
-								{hardwareDevices.some(
-									(d) => d.deviceType === "cpu",
-								) && (
-									<div className="mb-3">
-										<h4 className="text-sm font-medium text-muted-foreground mb-2">
-											CPUs
-										</h4>
-										<ul className="space-y-1">
-											{hardwareDevices
-												.filter(
-													(d) =>
-														d.deviceType === "cpu",
-												)
-												.map((device) => (
-													<li
-														key={device.id}
-														className="text-sm flex items-center gap-2 pl-2"
-													>
-														<span className="text-green-500">
-															●
-														</span>
-														<span>
-															{device.deviceName ||
-																"CPU (Software Encoding)"}
-														</span>
-													</li>
-												))}
-										</ul>
-									</div>
-								)}
-
-								{/* GPUs Section */}
-								{hardwareDevices.some(
-									(d) => d.deviceType !== "cpu",
-								) && (
-									<div>
-										<h4 className="text-sm font-medium text-muted-foreground mb-2">
-											GPUs
-										</h4>
-										<ul className="space-y-1">
-											{hardwareDevices
-												.filter(
-													(d) =>
-														d.deviceType !== "cpu",
-												)
-												.map((device) => (
-													<li
-														key={device.id}
-														className="text-sm flex items-center gap-2 pl-2"
-													>
-														<span className="text-green-500">
-															●
-														</span>
-														<span className="font-medium">
-															GPU{" "}
-															{device.deviceIndex}
-															:
-														</span>
-														<span>
-															{device.deviceName}
-														</span>
-														{device.memoryTotal && (
-															<span className="text-muted-foreground text-xs">
-																(
-																{Math.round(
-																	device.memoryTotal /
-																		(1024 *
-																			1024 *
-																			1024),
-																)}
-																GB)
-															</span>
-														)}
-													</li>
-												))}
-										</ul>
-									</div>
-								)}
-							</div>
-						)}
 
 						{/* Jobs List */}
 						{jobsLoading ? (
@@ -731,6 +685,118 @@ export default function TranscodingPage() {
 								</button>
 							</div>
 						)}
+					</div>
+				)}
+
+				{/* Hardware Tab */}
+				{selectedTab === "hardware" && (
+					<div>
+						<div className="flex justify-end items-center mb-4">
+							<button
+								onClick={() => detectHardwareMutation.mutate()}
+								disabled={detectHardwareMutation.isPending}
+								className="px-4 py-2 bg-secondary text-secondary-foreground rounded-lg hover:bg-secondary/80 transition flex items-center gap-2 cursor-pointer disabled:cursor-not-allowed"
+							>
+								{detectHardwareMutation.isPending ? (
+									<Loader2 className="w-4 h-4 animate-spin" />
+								) : (
+									<Cpu className="w-4 h-4" />
+								)}
+								Detect Hardware
+							</button>
+						</div>
+
+						{/* Hardware Info */}
+						{hardwareDevices && hardwareDevices.length > 0 && (
+							<div className="mb-4 p-4 bg-accent/50 rounded-lg border border-border">
+								<h3 className="font-semibold mb-3 flex items-center gap-2">
+									<Cpu className="w-4 h-4" />
+									Available Hardware Acceleration
+								</h3>
+
+								{/* CPU Section */}
+								{hardwareDevices.some(
+									(d) => d.deviceType === "cpu",
+								) && (
+									<div className="mb-3">
+										<h4 className="text-sm font-medium text-muted-foreground mb-2">
+											CPUs
+										</h4>
+										<ul className="space-y-1">
+											{hardwareDevices
+												.filter(
+													(d) =>
+														d.deviceType === "cpu",
+												)
+												.map((device) => (
+													<li
+														key={device.id}
+														className="text-sm flex items-center gap-2 pl-2"
+													>
+														<span className="text-green-500">
+															●
+														</span>
+														<span>
+															{device.deviceName ||
+																"CPU (Software Encoding)"}
+														</span>
+													</li>
+												))}
+										</ul>
+									</div>
+								)}
+
+								{/* GPUs Section */}
+								{hardwareDevices.some(
+									(d) => d.deviceType !== "cpu",
+								) && (
+									<div>
+										<h4 className="text-sm font-medium text-muted-foreground mb-2">
+											GPUs
+										</h4>
+										<ul className="space-y-1">
+											{hardwareDevices
+												.filter(
+													(d) =>
+														d.deviceType !== "cpu",
+												)
+												.map((device) => (
+													<li
+														key={device.id}
+														className="text-sm flex items-center gap-2 pl-2"
+													>
+														<span className="text-green-500">
+															●
+														</span>
+														<span className="font-medium">
+															GPU{" "}
+															{device.deviceIndex}
+															:
+														</span>
+														<span>
+															{device.deviceName}
+														</span>
+														{device.memoryTotal && (
+															<span className="text-muted-foreground text-xs">
+																(
+																{Math.round(
+																	device.memoryTotal /
+																		(1024 *
+																			1024 *
+																			1024),
+																)}
+																GB)
+															</span>
+														)}
+													</li>
+												))}
+										</ul>
+									</div>
+								)}
+							</div>
+						)}
+
+						<ConversionHardwarePanel />
 					</div>
 				)}
 

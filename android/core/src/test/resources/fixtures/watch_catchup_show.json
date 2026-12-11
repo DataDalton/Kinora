@@ -1,0 +1,30 @@
+{
+	"seriesType": "show",
+	"seriesId": 9100077,
+	"title": "Wtst Show One",
+	"posterPath": "/show.jpg",
+	"backdropPath": "/showb.jpg",
+	"premiere": {
+		"date": "2026-12-08",
+		"season": 1,
+		"episode": 4
+	},
+	"targetDate": "2026-12-08",
+	"daysLeft": 2,
+	"episodesLeft": 2,
+	"episodesAired": 3,
+	"missingFiles": 0,
+	"perDay": 1,
+	"dueToday": 1,
+	"watchedToday": 0,
+	"nextEpisodes": [
+		{
+			"mediaType": "episode",
+			"id": 9100902,
+			"code": "S1E2",
+			"title": "Wtst Episode 2"
+		}
+	],
+	"done": false,
+	"planned": false
+}

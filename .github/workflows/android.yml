@@ -1,0 +1,165 @@
+name: Android TV App
+
+on:
+    push:
+        branches:
+            - main
+            - develop
+        paths:
+            - "android/**"
+            - ".github/workflows/android.yml"
+        # Path filters do not apply to tag pushes, so every version tag builds and releases.
+        tags:
+            - "v*"
+    pull_request:
+        branches:
+            - main
+        paths:
+            - "android/**"
+            - ".github/workflows/android.yml"
+    workflow_dispatch:
+
+jobs:
+    build:
+        runs-on: ubuntu-latest
+        permissions:
+            # Write access attaches the APK to the GitHub release on version tags.
+            contents: write
+        defaults:
+            run:
+                working-directory: android
+
+        steps:
+            - name: Checkout repository
+              uses: actions/checkout@v7
+
+            # The same JDK as the Docker build image in android/Dockerfile.
+            - name: Set up JDK
+              uses: actions/setup-java@v6
+              with:
+                  distribution: temurin
+                  java-version: "25"
+
+            # The platform and build tools come from android/Dockerfile, so CI and the local
+            # Docker build compile against the same SDK.
+            - name: Read the SDK packages
+              id: sdk
+              run: |
+                  platform=$(sed -n 's/^ARG PLATFORM_PACKAGE="\(.*\)"$/\1/p' Dockerfile)
+                  buildTools=$(sed -n 's/^ARG BUILD_TOOLS_PACKAGE="\(.*\)"$/\1/p' Dockerfile)
+                  if [ -z "$platform" ] || [ -z "$buildTools" ]; then
+                      echo "::error::android/Dockerfile names no PLATFORM_PACKAGE or BUILD_TOOLS_PACKAGE argument."
+                      exit 1
+                  fi
+                  echo "packages=platform-tools $platform $buildTools" >> "$GITHUB_OUTPUT"
+
+            - name: Set up the Android SDK
+              uses: android-actions/setup-android@v4
+              with:
+                  packages: ${{ steps.sdk.outputs.packages }}
+
+            - name: Set up Gradle
+              uses: gradle/actions/setup-gradle@v6
+
+            - name: Run unit tests and lint
+              run: ./gradlew --no-daemon testDebugUnitTest lintDebug
+
+            - name: Build the debug APK
+              run: ./gradlew --no-daemon assembleDebug
+
+            # The keystore is written outside the checkout and handed to the Android Gradle
+            # Plugin through its injected signing properties in the Gradle user home. Without
+            # the secrets the release APK stays unsigned, which a version tag refuses.
+            - name: Set up release signing
+              id: signing
+              env:
+                  KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+                  KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+                  KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+                  KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+              run: |
+                  if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+                      if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+                          echo "::error::A version tag needs the ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD secrets to sign the release APK."
+                          exit 1
+                      fi
+                      echo "::notice::The signing secrets are not set, so the release APK is unsigned."
+                      echo "signed=false" >> "$GITHUB_OUTPUT"
+                      exit 0
+                  fi
+                  keystore="$RUNNER_TEMP/release.keystore"
+                  printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$keystore"
+                  escape() { printf '%s' "$1" | sed 's/\\/\\\\/g'; }
+                  mkdir -p "$HOME/.gradle"
+                  {
+                      echo "android.injected.signing.store.file=$(escape "$keystore")"
+                      echo "android.injected.signing.store.password=$(escape "$KEYSTORE_PASSWORD")"
+                      echo "android.injected.signing.key.alias=$(escape "$KEY_ALIAS")"
+                      echo "android.injected.signing.key.password=$(escape "$KEY_PASSWORD")"
+                  } >> "$HOME/.gradle/gradle.properties"
+                  echo "signed=true" >> "$GITHUB_OUTPUT"
+
+            # Version tags set the app version, other builds keep the default from app/build.gradle.kts.
+            - name: Build the release APK
+              run: |
+                  versionArgs=()
+                  if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+                      versionArgs=("-PkinoraVersion=${GITHUB_REF_NAME#v}")
+                  fi
+                  ./gradlew --no-daemon "${versionArgs[@]}" assembleRelease
+
+            - name: Remove the signing key
+              if: always()
+              run: |
+                  rm -f "$RUNNER_TEMP/release.keystore"
+                  if [ -f "$HOME/.gradle/gradle.properties" ]; then
+                      sed -i '/^android\.injected\.signing\./d' "$HOME/.gradle/gradle.properties"
+                  fi
+
+            # The APK is named after the tag on version tags and after the commit otherwise,
+            # with a sha256sum file beside it that the TV app page and the in-app updater read.
+            - name: Name the APKs and write the checksum
+              id: apk
+              env:
+                  SIGNED: ${{ steps.signing.outputs.signed }}
+              run: |
+                  shopt -s nullglob
+                  releaseApks=(app/build/outputs/apk/release/*.apk)
+                  debugApks=(app/build/outputs/apk/debug/*.apk)
+                  if [ "${#releaseApks[@]}" -ne 1 ] || [ "${#debugApks[@]}" -ne 1 ]; then
+                      echo "::error::Expected one release APK and one debug APK, found ${#releaseApks[@]} and ${#debugApks[@]}."
+                      exit 1
+                  fi
+                  if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+                      version="${GITHUB_REF_NAME#v}"
+                  else
+                      version="${GITHUB_SHA::7}"
+                  fi
+                  name="kinora-tv-$version.apk"
+                  if [ "$SIGNED" != "true" ]; then
+                      name="kinora-tv-$version-unsigned.apk"
+                  fi
+                  mkdir -p dist
+                  cp "${releaseApks[0]}" "dist/$name"
+                  cp "${debugApks[0]}" "dist/kinora-tv-$version-debug.apk"
+                  (cd dist && sha256sum "$name" > "$name.sha256")
+                  echo "name=$name" >> "$GITHUB_OUTPUT"
+
+            - name: Upload the APKs
+              uses: actions/upload-artifact@v7
+              with:
+                  name: kinora-tv-apks
+                  path: android/dist/
+                  if-no-files-found: error
+
+            - name: Attach the APK to the GitHub release
+              if: github.ref_type == 'tag'
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  GH_REPO: ${{ github.repository }}
+                  APK_NAME: ${{ steps.apk.outputs.name }}
+              run: |
+                  if ! gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+                      gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --title "$GITHUB_REF_NAME"
+                  fi
+                  gh release upload "$GITHUB_REF_NAME" "dist/$APK_NAME" "dist/$APK_NAME.sha256" --clobber

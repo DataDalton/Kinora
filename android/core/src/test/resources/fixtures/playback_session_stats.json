@@ -1,0 +1,29 @@
+{
+	"playSessionId": "54724571-916b-4bca-ab74-1d48b059fce7",
+	"method": "direct",
+	"streamType": "file",
+	"container": "MKV",
+	"sourceBitrate": null,
+	"video": {
+		"codec": "h264",
+		"profile": null,
+		"width": 1920,
+		"height": 1080,
+		"fps": null,
+		"pixFmt": "yuv420p",
+		"hdrType": null
+	},
+	"output": {
+		"videoAction": "copy",
+		"videoCodec": "h264",
+		"height": null,
+		"bitrate": null,
+		"toneMap": false,
+		"burnSubtitle": false,
+		"audioAction": "copy",
+		"audioCodec": "aac",
+		"audioChannels": 2,
+		"audioBitrate": null
+	},
+	"encoder": null
+}

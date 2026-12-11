@@ -90,6 +90,11 @@ def manager(monkeypatch):
         return accounts.get(userId)
 
     monkeypatch.setattr(webtransport, "accountPermissions", accountPermissions)
+
+    async def accountPermissionsMany(userIds):
+        return {userId: await accountPermissions(userId) for userId in userIds}
+
+    monkeypatch.setattr(webtransport, "accountPermissionsMany", accountPermissionsMany)
     return WebTransportManager()
 
 
@@ -175,6 +180,11 @@ async def test_a_demoted_account_stops_receiving_permission_messages(monkeypatch
         return None
 
     monkeypatch.setattr(webtransport, "accountPermissions", accountPermissions)
+
+    async def accountPermissionsMany(userIds):
+        return {userId: await accountPermissions(userId) for userId in userIds}
+
+    monkeypatch.setattr(webtransport, "accountPermissionsMany", accountPermissionsMany)
     monkeypatch.setattr(cache, "getCacheClient", noDragonfly)
     manager = WebTransportManager()
     socket = FakeSocket()
@@ -204,6 +214,11 @@ async def test_a_deactivated_account_socket_is_closed_on_delivery(monkeypatch):
         return None
 
     monkeypatch.setattr(webtransport, "accountPermissions", accountPermissions)
+
+    async def accountPermissionsMany(userIds):
+        return {userId: await accountPermissions(userId) for userId in userIds}
+
+    monkeypatch.setattr(webtransport, "accountPermissionsMany", accountPermissionsMany)
     monkeypatch.setattr(cache, "getCacheClient", noDragonfly)
     manager = WebTransportManager()
     socket = FakeSocket()
@@ -215,6 +230,62 @@ async def test_a_deactivated_account_socket_is_closed_on_delivery(monkeypatch):
     assert socket.texts == []
     assert socket.closed == 1008 and manager.get_session_count() == 0
     assert 1 not in manager.permissionCache
+
+
+async def test_one_delivery_reads_every_uncached_account_in_one_batch(monkeypatch):
+    from app.core import cache, webtransport
+
+    batches = []
+
+    async def accountPermissionsMany(userIds):
+        batches.append(sorted(userIds))
+        return {userId: {NOTIFICATION_PERMISSION} for userId in userIds}
+
+    async def noDragonfly():
+        return None
+
+    monkeypatch.setattr(webtransport, "accountPermissionsMany", accountPermissionsMany)
+    monkeypatch.setattr(cache, "getCacheClient", noDragonfly)
+    manager = WebTransportManager()
+    sockets = {userId: FakeSocket() for userId in (1, 2, 3)}
+    for userId, socket in sockets.items():
+        await manager.connect(f"s{userId}", userId, socket)
+    batches.clear()
+    for userId in sockets:
+        manager.permissionCache[userId] = (0.0, manager.permissionCache[userId][1])
+
+    await manager.broadcast_notification({"id": 9})
+    assert batches == [[1, 2, 3]], "the stale accounts are read together"
+    assert all(len(socket.texts) == 1 for socket in sockets.values())
+    await manager.broadcast_notification({"id": 10})
+    assert batches == [[1, 2, 3]], "a second delivery inside the cache window reads nothing"
+
+
+async def test_a_stalled_socket_is_closed_without_holding_up_the_others(manager, monkeypatch):
+    import asyncio
+
+    from app.core import cache, webtransport
+
+    class StalledSocket(FakeSocket):
+        async def send_text(self, text: str) -> None:
+            await asyncio.sleep(60)
+
+    async def noDragonfly():
+        return None
+
+    monkeypatch.setattr(cache, "getCacheClient", noDragonfly)
+    monkeypatch.setattr(webtransport, "SEND_TIMEOUT_SECONDS", 0.05)
+    stalled, healthy = StalledSocket(), FakeSocket()
+    await manager.connect("s-stalled", 1, stalled)
+    await manager.connect("s-healthy", 1, healthy)
+
+    loop = asyncio.get_running_loop()
+    began = loop.time()
+    await manager.broadcast_notification({"id": 3})
+    assert loop.time() - began < 1
+    assert [json.loads(text)["notification"]["id"] for text in healthy.texts] == [3]
+    assert stalled.closed == 1013
+    assert manager.get_user_session_count(1) == 1
 
 
 async def test_the_stream_endpoint_returns_when_connect_refuses(monkeypatch):
@@ -238,7 +309,7 @@ async def test_the_stream_endpoint_returns_when_connect_refuses(monkeypatch):
         async def close(self, code=1000, reason=""):
             self.closes += 1
 
-    async def refuse(sessionId, userId, socket):
+    async def refuse(sessionId, userId, socket, authSessionId=None):
         await socket.close(code=1008)
         return False
 
@@ -247,3 +318,76 @@ async def test_the_stream_endpoint_returns_when_connect_refuses(monkeypatch):
     socket = RefusedSocket()
     await endpoint.webtransport_endpoint(socket)
     assert socket.reads == 0 and socket.closes == 1
+
+
+async def test_revoking_a_sign_in_session_closes_only_its_sockets(manager, monkeypatch):
+    from app.core import cache
+
+    published = []
+
+    class FakeClient:
+        async def publish(self, channel, data):
+            published.append(data)
+
+    async def dragonfly():
+        return FakeClient()
+
+    monkeypatch.setattr(cache, "getCacheClient", dragonfly)
+    revokedSocket, otherDevice, legacy = FakeSocket(), FakeSocket(), FakeSocket()
+    await manager.connect("s1", 1, revokedSocket, "sid-a")
+    await manager.connect("s2", 1, otherDevice, "sid-b")
+    await manager.connect("s3", 1, legacy)
+
+    await manager.closeAuthSessions(["sid-a"])
+    assert revokedSocket.closed is None, "every process closes the sockets through the subscription"
+    envelope = json.loads(published[0])
+    await manager.closeAuthSessionsLocal(envelope["closeAuthSessions"])
+    assert revokedSocket.closed == 1008
+    assert otherDevice.closed is None and legacy.closed is None
+    assert manager.get_session_count() == 2
+
+
+async def test_the_stream_endpoint_refuses_a_token_of_a_revoked_session(monkeypatch):
+    import contextlib
+
+    from app.api.v1.endpoints import webtransport as endpoint
+    from app.core import auth_cache, security, sessions
+    from app.db import connection
+
+    class Socket:
+        query_params = {"token": "token"}
+
+        def __init__(self):
+            self.closedWith = None
+
+        async def accept(self):
+            pass
+
+        async def close(self, code=1000, reason=""):
+            self.closedWith = (code, reason)
+
+    connects = []
+
+    async def connect(*args):
+        connects.append(args)
+        return False
+
+    async def noState(username, sessionId):
+        return None, {"userId": 1, "revoked": True}
+
+    async def isSessionActive(conn, sessionId, userId, state):
+        return not state["revoked"]
+
+    @contextlib.asynccontextmanager
+    async def fakeConnection():
+        yield None
+
+    sid = "0b6f1c9e-4a5d-4f43-9a7e-2f1c3d4e5f60"
+    monkeypatch.setattr(security, "verify_token", lambda token, kind: {"user_id": 1, "sub": "alice", "sid": sid})
+    monkeypatch.setattr(auth_cache, "getCachedAuthState", noState)
+    monkeypatch.setattr(sessions, "isSessionActive", isSessionActive)
+    monkeypatch.setattr(connection, "getConnection", fakeConnection)
+    monkeypatch.setattr(endpoint.webtransport_manager, "connect", connect)
+    socket = Socket()
+    await endpoint.webtransport_endpoint(socket)
+    assert socket.closedWith == (1008, "Signed out") and connects == []

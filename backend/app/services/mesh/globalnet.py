@@ -117,6 +117,7 @@ import time
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from collections import OrderedDict
+from app.core.client_addresses import normalizeAddress
 from app.core.clock import utcNowNaive
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -1102,7 +1103,7 @@ class GlobalNetwork:
         if not protocol.verifySignature(key, message["sig"], signed):
             await self.node._refuse(writer, "the auth signature does not verify")
         peername = writer.get_extra_info("peername")
-        host = str(peername[0]) if peername else ""
+        host = normalizeAddress(str(peername[0])) if peername else ""
         peer = GlobalPeer(self, reader, writer, key, outbound=False, host=host, port=None)
         if not self.active or not self.register(peer):
             self.stats["busy_sent"] += 1

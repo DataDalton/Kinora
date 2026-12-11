@@ -1,0 +1,48 @@
+{
+	"library": [
+		{
+			"mediaType": "movie",
+			"id": 9100040,
+			"title": "Wtst Alpha Action",
+			"subtitle": null,
+			"year": 1995,
+			"posterPath": "/new.jpg",
+			"backdropPath": "/newb.jpg",
+			"stillPath": null,
+			"frameUrl": null,
+			"progress": {
+				"position": 600.0,
+				"duration": 6000.0,
+				"watched": false
+			},
+			"playable": true,
+			"badge": null
+		},
+		{
+			"mediaType": "movie",
+			"id": 9100041,
+			"title": "Wtst Beta Action",
+			"subtitle": null,
+			"year": 1990,
+			"posterPath": "/old.jpg",
+			"backdropPath": "/oldb.jpg",
+			"stillPath": null,
+			"frameUrl": null,
+			"progress": null,
+			"playable": true,
+			"badge": null
+		}
+	],
+	"requestable": [
+		{
+			"mediaType": "movie",
+			"externalId": 880003,
+			"title": "Wtst Brand New",
+			"year": 2024,
+			"posterPath": null,
+			"overview": "New one",
+			"requestStatus": null,
+			"requestable": true
+		}
+	]
+}

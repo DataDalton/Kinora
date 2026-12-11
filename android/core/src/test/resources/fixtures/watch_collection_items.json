@@ -1,0 +1,39 @@
+{
+	"collection": {
+		"id": 9100005,
+		"name": "Wtst Pinned",
+		"description": null,
+		"kind": "manual",
+		"itemCount": 2,
+		"pinned": true,
+		"posterPath": "/new.jpg",
+		"backdropPath": "/newb.jpg",
+		"isSystem": false,
+		"sort": "manual",
+		"rules": null,
+		"seasonalStart": null,
+		"seasonalEnd": null,
+		"canEdit": false
+	},
+	"items": [
+		{
+			"mediaType": "movie",
+			"id": 9100040,
+			"title": "Wtst Alpha Action",
+			"subtitle": null,
+			"year": 1995,
+			"posterPath": "/new.jpg",
+			"backdropPath": "/newb.jpg",
+			"stillPath": null,
+			"frameUrl": null,
+			"progress": {
+				"position": 600.0,
+				"duration": 6000.0,
+				"watched": false
+			},
+			"playable": true,
+			"badge": null
+		}
+	],
+	"more": true
+}

@@ -103,8 +103,8 @@ SHOW_SQL = f"""
     ORDER BY e.air_date, s.title, e.season_number, e.episode_number
 """
 
-# Anime episodes by air date, plus anime without episode rows (films and specials) by
-# their release date.
+# Anime episodes by air date, plus anime with no dated episode row (films, specials and
+# series AniList keeps no airing schedule for) by their release date.
 ANIME_SQL = f"""
     SELECT ae.id AS episode_id, ae.anime_id AS series_id, a.title, a.poster_path,
            ae.title AS episode_title, ae.season_number, ae.episode_number,
@@ -126,7 +126,7 @@ ANIME_SQL = f"""
     FROM anime a
     WHERE a.release_date::date BETWEEN $1 AND $2
       AND ($4 = FALSE OR a.monitored)
-      AND NOT EXISTS (SELECT 1 FROM anime_episodes ae2 WHERE ae2.anime_id = a.id)
+      AND NOT EXISTS (SELECT 1 FROM anime_episodes ae2 WHERE ae2.anime_id = a.id AND ae2.air_date IS NOT NULL)
     ORDER BY calendar_date, title, season_number NULLS FIRST, episode_number NULLS FIRST
 """
 

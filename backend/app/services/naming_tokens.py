@@ -360,14 +360,34 @@ def build_show_context(
             "TmdbId": str(row["tmdb_id"]) if row.get("tmdb_id") else "",
             "TvdbId": str(row["tvdb_id"]) if row.get("tvdb_id") else "",
             "ImdbId": str(row["imdb_id"]) if row.get("imdb_id") else "",
-            "Season": str(episode_info.get("season_number") or ""),
+            "Season": _seasonToken(episode_info.get("season_number")),
             "Episode": str(episode_info.get("episode_number") or ""),
+            LAST_EPISODE: _lastEpisode(episode_info),
             "Absolute Episode": str(episode_info.get("absolute_episode") or ""),
             "Episode Title": episode_info.get("episode_title") or "",
             "Air Date": episode_info.get("air_date") or "",
         }
     )
     return ctx
+
+
+# Context key for the last episode a multi-episode file covers. It is no format token, so
+# it only extends the Episode token into a range such as S04E15-E16.
+LAST_EPISODE = "_lastEpisode"
+
+
+def _lastEpisode(episodeInfo: Dict[str, Any]) -> str:
+    """The last of episode_numbers when a file covers more than one episode, otherwise empty."""
+    numbers = [int(n) for n in episodeInfo.get("episode_numbers") or () if n is not None]
+    first = episodeInfo.get("episode_number")
+    if len(numbers) < 2 or first is None or max(numbers) <= int(first):
+        return ""
+    return str(max(numbers))
+
+
+def _seasonToken(seasonNumber: Any) -> str:
+    """The Season token. Season 0, a show's specials, renders as 0 so files are named S00Exx."""
+    return "" if seasonNumber is None or seasonNumber == "" else str(seasonNumber)
 
 
 async def buildContext(builder: Callable[..., Dict[str, str]], *args: Any) -> Dict[str, str]:
@@ -405,8 +425,9 @@ def build_anime_context(
             "TmdbId": str(row["tmdb_id"]) if row.get("tmdb_id") else "",
             "AnilistId": str(row["anilist_id"]) if row.get("anilist_id") else "",
             "MalId": str(row["mal_id"]) if row.get("mal_id") else "",
-            "Season": str(episode_info.get("season_number") or ""),
+            "Season": _seasonToken(episode_info.get("season_number")),
             "Episode": str(episode_info.get("episode_number") or ""),
+            LAST_EPISODE: _lastEpisode(episode_info),
             "Absolute Episode": str(episode_info.get("absolute_episode") or ""),
             "Episode Title": episode_info.get("episode_title") or "",
         }
@@ -469,13 +490,16 @@ def _parseGroup(inner: str):
     return match.group("prefix"), match.group("name"), len(pad) if pad else None, match.group("suffix")
 
 
-def _resolve_group(inner: str, context: Dict[str, str], illegal_replacement: str) -> str:
+def _resolve_group(inner: str, context: Dict[str, str], illegal_replacement: str, marker: str = "") -> str:
     """
     Resolve one {...} group. The inner text may carry literal decoration around the
     token name (e.g. '[Quality Full]', '-Release Group', 'Season:00'). If the token has
     a value the decoration is kept. An empty or unknown token renders the whole group
     empty, so stray {tokens} never reach disk. A slash inside a value would start a new
-    folder, so it is replaced like any other illegal character.
+    folder, so it is replaced like any other illegal character. For a file covering several
+    episodes the Episode token renders the range, repeating marker, the letter written just
+    before the token, so S{Season:00}E{Episode:00} gives S04E15-E16 and {Season}x{Episode:00}
+    gives 4x15-16.
     """
     prefix, name, pad, suffix = _parseGroup(inner)
     if name is None:
@@ -489,6 +513,9 @@ def _resolve_group(inner: str, context: Dict[str, str], illegal_replacement: str
             text = str(int(text)).zfill(pad)
         except ValueError, TypeError:
             pass
+    last = context.get(LAST_EPISODE) if name == "Episode" else None
+    if last:
+        text += f"-{marker}{last.zfill(pad) if pad else last}"
     return f"{prefix}{text}{suffix}"
 
 
@@ -620,6 +647,12 @@ def unknown_tokens(fmt: str) -> list:
     return sorted(set(unknown))
 
 
+def _episodeMarker(fmt: str, start: int) -> str:
+    """The E or e written right before a token, repeated inside an episode range, or empty."""
+    before = fmt[start - 1] if start > 0 else ""
+    return before if before in ("E", "e") else ""
+
+
 def render(
     fmt: str,
     context: Dict[str, str],
@@ -634,7 +667,11 @@ def render(
     """
     if not fmt:
         return ""
-    rendered = re.sub(r"\{([^{}]*)\}", lambda m: _resolve_group(m.group(1), context, illegal_replacement), fmt)
+    rendered = re.sub(
+        r"\{([^{}]*)\}",
+        lambda m: _resolve_group(m.group(1), context, illegal_replacement, _episodeMarker(fmt, m.start())),
+        fmt,
+    )
     rendered = _cleanup(rendered)
     rendered = _clean_illegal(rendered, illegal_replacement, colon_replacement)
     rendered = rendered.strip("/ ").rstrip(".")

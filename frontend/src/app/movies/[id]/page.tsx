@@ -13,6 +13,7 @@ import InteractiveSearchModal from "@/components/InteractiveSearchModal";
 import ManualImportModal from "@/components/ManualImportModal";
 import MonitoringOptionsDropdown from "@/components/MonitoringOptionsDropdown";
 import DownloadHistoryPanel from "@/components/DownloadHistoryPanel";
+import { SoundtrackRow } from "@/components/music/Soundtracks";
 import MeshHintsPanel from "@/components/MeshHintsPanel";
 import FileQualityInfo from "@/components/FileQualityInfo";
 import TagsEditor from "@/components/TagsEditor";
@@ -34,11 +35,23 @@ import {
 	ScanLine,
 } from "lucide-react";
 import Link from "next/link";
+import GenreChips from "@/components/GenreChips";
 import { formatBytes, formatRuntime } from "@/lib/format";
 import { MediaStatusBadge } from "@/components/StatusBadge";
+import { MoviePlayActions } from "@/components/player/PlayButtons";
+import MediaAnalysisButton from "@/components/MediaAnalysisButton";
+import {
+	DETAIL_LAYOUT_CLASS,
+	DETAIL_PANELS_CLASS,
+	fullRowStyle,
+	pageWidthClass,
+} from "@/lib/pageLayout";
+import { arrangeDetailPanels } from "@/lib/detailPanels";
+import { watchImageUrl } from "@/lib/api/watch";
 
 interface Movie {
 	id: number;
+	keywords?: string[] | null;
 	title: string;
 	original_title: string;
 	overview: string;
@@ -246,8 +259,9 @@ export default function MovieDetailPage() {
 					gradientFrom="blue-600/10"
 					gradientVia="purple-600/10"
 					gradientTo="pink-600/10"
+					width="wide"
 				/>
-				<div className="container mx-auto px-6 py-8">
+				<div className={`${pageWidthClass("wide")} py-8`}>
 					<div className="flex items-center justify-center py-12">
 						<div className="w-8 h-8 border-2 border-primary border-t-transparent rounded-full animate-spin" />
 					</div>
@@ -265,8 +279,9 @@ export default function MovieDetailPage() {
 					gradientFrom="blue-600/10"
 					gradientVia="purple-600/10"
 					gradientTo="pink-600/10"
+					width="wide"
 				/>
-				<div className="container mx-auto px-6 py-8">
+				<div className={`${pageWidthClass("wide")} py-8`}>
 					<div className="text-center py-12">
 						<p className="text-muted-foreground mb-4">
 							Movie not found
@@ -299,6 +314,8 @@ export default function MovieDetailPage() {
 					gradientFrom="blue-600/10"
 					gradientVia="purple-600/10"
 					gradientTo="pink-600/10"
+					width="wide"
+					backdropUrl={watchImageUrl(movie.backdrop_path, "w1280")}
 				>
 					<Link
 						href="/movies"
@@ -309,10 +326,10 @@ export default function MovieDetailPage() {
 					</Link>
 				</PageHeader>
 
-				<div className="container mx-auto px-6 py-8">
-					<div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-						{/* Left Column - Poster, Status, Actions, Links */}
-						<div className="lg:col-span-1 space-y-6">
+				<div className={`${pageWidthClass("wide")} py-8`}>
+					<div className={DETAIL_LAYOUT_CLASS}>
+						{/* Left Column - Poster and Status */}
+						<div className="space-y-6">
 							<div className="bg-card text-card-foreground rounded-lg shadow border-2 border-border overflow-hidden">
 								<div className="relative aspect-[2/3]">
 									<Image
@@ -350,19 +367,12 @@ export default function MovieDetailPage() {
 										)}
 									</div>
 
-									{/* Genres */}
-									{genres.length > 0 && (
-										<div className="flex flex-wrap gap-2">
-											{genres.map((genre, idx) => (
-												<span
-													key={idx}
-													className="px-2 py-1 text-xs rounded bg-accent text-accent-foreground font-medium"
-												>
-													{genre}
-												</span>
-											))}
-										</div>
-									)}
+									{/* Genres link to the filtered library, themes follow below */}
+									<GenreChips
+										library="movies"
+										genres={genres}
+										keywords={movie.keywords}
+									/>
 
 									{/* Movie Details. Tiles share the row and wrap to a new one when a label would not fit on one line. */}
 									<div className="flex flex-wrap gap-2">
@@ -456,12 +466,39 @@ export default function MovieDetailPage() {
 									/>
 								</div>
 							</div>
+						</div>
+
+						{/* Right Column - Details. Panels flow into as many columns as the width allows. */}
+						<div
+							className={DETAIL_PANELS_CLASS}
+							ref={arrangeDetailPanels}
+						>
+							{/* Overview */}
+							{movie.overview && (
+								<div
+									className="bg-card text-card-foreground rounded-lg shadow border-2 border-border p-6"
+									style={fullRowStyle}
+								>
+									<h3 className="text-lg font-bold mb-3 flex items-center gap-2">
+										<Film className="w-5 h-5" />
+										Overview
+									</h3>
+									<p className="text-muted-foreground leading-relaxed max-w-5xl">
+										{movie.overview}
+									</p>
+								</div>
+							)}
 
 							{/* Action Buttons */}
 							<div className="bg-card text-card-foreground rounded-lg shadow border-2 border-border p-6 space-y-3">
 								<h4 className="text-sm text-muted-foreground">
 									Actions
 								</h4>
+								<MoviePlayActions
+									movieId={movie.id}
+									hasFile={movie.has_file}
+									title={movie.title}
+								/>
 								<button
 									onClick={() =>
 										setShowInteractiveSearch(true)
@@ -488,7 +525,7 @@ export default function MovieDetailPage() {
 										: "Auto Search & Download"}
 								</button>
 
-								<div className="grid grid-cols-3 gap-2">
+								<div className="grid grid-cols-2 md:grid-cols-4 gap-2">
 									{canManageMedia("movies") && (
 										<button
 											onClick={() =>
@@ -528,6 +565,12 @@ export default function MovieDetailPage() {
 										/>
 										Rescan
 									</button>
+									<MediaAnalysisButton
+										mediaType="movie"
+										mediaId={movie.id}
+										title={movie.title}
+										className="flex flex-col items-center justify-center gap-1.5 px-2 py-3 bg-card text-foreground border-2 border-border rounded-lg hover:bg-accent transition text-sm font-medium cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+									/>
 								</div>
 
 								<div className="pt-3 border-t border-border">
@@ -609,22 +652,6 @@ export default function MovieDetailPage() {
 									)}
 								</div>
 							)}
-						</div>
-
-						{/* Right Column - Details */}
-						<div className="lg:col-span-2 space-y-6">
-							{/* Overview */}
-							{movie.overview && (
-								<div className="bg-card text-card-foreground rounded-lg shadow border-2 border-border p-6">
-									<h3 className="text-lg font-bold mb-3 flex items-center gap-2">
-										<Film className="w-5 h-5" />
-										Overview
-									</h3>
-									<p className="text-muted-foreground leading-relaxed">
-										{movie.overview}
-									</p>
-								</div>
-							)}
 
 							{/* File Quality Info */}
 							{movie.has_file && (
@@ -637,16 +664,24 @@ export default function MovieDetailPage() {
 								/>
 							)}
 
+							{/* Download History */}
+							<DownloadHistoryPanel
+								mediaType="movie"
+								mediaId={movie.id}
+							/>
+
 							{/* Cast & Crew */}
 							{credits &&
 								(credits.cast?.length > 0 ||
 									credits.crew?.length > 0) && (
-									<CastCrewSection
-										mediaType="movie"
-										cast={credits.cast || []}
-										crew={credits.crew || []}
-										layout="grid"
-									/>
+									<div style={fullRowStyle}>
+										<CastCrewSection
+											mediaType="movie"
+											cast={credits.cast || []}
+											crew={credits.crew || []}
+											layout="grid"
+										/>
+									</div>
 								)}
 
 							{/* Better releases mesh members have */}
@@ -659,59 +694,54 @@ export default function MovieDetailPage() {
 								}}
 							/>
 
-							{/* Download History */}
-							<DownloadHistoryPanel
+							{/* Soundtrack albums in the music library */}
+							<SoundtrackRow
 								mediaType="movie"
 								mediaId={movie.id}
 							/>
 
 							{/* Tags & Production Companies */}
-							<div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-start">
-								<TagsEditor
-									mediaType="movie"
-									mediaId={movie.id}
-								/>
+							<TagsEditor mediaType="movie" mediaId={movie.id} />
 
-								{movie.production_companies &&
-									Array.isArray(movie.production_companies) &&
-									movie.production_companies.length > 0 && (
-										<div className="bg-card text-card-foreground rounded-lg shadow border-2 border-border p-6">
-											<h3 className="text-lg font-bold mb-4">
-												Production Companies
-											</h3>
-											<div className="flex flex-wrap gap-4">
-												{movie.production_companies.map(
-													(company: any) => (
-														<div
-															key={
-																company.id ||
-																company.name
-															}
-															className="flex items-center gap-2 px-3 py-2 bg-muted rounded-lg"
-														>
-															{company.logo_path ? (
-																// eslint-disable-next-line @next/next/no-img-element -- Studio logo sized with w-auto has no fixed aspect for next/image to reserve space with.
-																<img
-																	src={getPosterUrl(
-																		company.logo_path,
-																		"w92",
-																	)}
-																	alt={
-																		company.name
-																	}
-																	className="h-6 w-auto object-contain"
-																/>
-															) : null}
-															<span className="text-sm font-medium">
-																{company.name}
-															</span>
-														</div>
-													),
-												)}
-											</div>
+							{movie.production_companies &&
+								Array.isArray(movie.production_companies) &&
+								movie.production_companies.length > 0 && (
+									<div className="bg-card text-card-foreground rounded-lg shadow border-2 border-border p-6">
+										<h3 className="text-lg font-bold mb-4">
+											Production Companies
+										</h3>
+										<div className="flex flex-wrap gap-4">
+											{movie.production_companies.map(
+												(company: any) => (
+													<div
+														key={
+															company.id ||
+															company.name
+														}
+														className="flex items-center gap-2 px-3 py-2 bg-muted rounded-lg"
+													>
+														{company.logo_path ? (
+															// eslint-disable-next-line @next/next/no-img-element -- Studio logo sized with w-auto has no fixed aspect for next/image to reserve space with.
+															<img
+																src={getPosterUrl(
+																	company.logo_path,
+																	"w92",
+																)}
+																alt={
+																	company.name
+																}
+																className="h-6 w-auto object-contain"
+															/>
+														) : null}
+														<span className="text-sm font-medium">
+															{company.name}
+														</span>
+													</div>
+												),
+											)}
 										</div>
-									)}
-							</div>
+									</div>
+								)}
 						</div>
 					</div>
 				</div>
@@ -719,6 +749,7 @@ export default function MovieDetailPage() {
 
 			{/* Modals */}
 			<DeleteConfirmModal
+				keepsExtras
 				isOpen={showDeleteModal}
 				onCancel={() => setShowDeleteModal(false)}
 				onConfirm={handleDeleteConfirm}

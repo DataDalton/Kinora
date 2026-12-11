@@ -21,7 +21,15 @@ import {
 	Filter,
 } from "lucide-react";
 import Link from "next/link";
+import GenreChips from "@/components/GenreChips";
+import { ListeningPanel } from "@/components/music/ItemListening";
 import PageHeader from "@/components/PageHeader";
+import {
+	DETAIL_PANELS_CLASS,
+	pageWidthClass,
+	posterGridStyle,
+} from "@/lib/pageLayout";
+import { arrangeDetailPanels } from "@/lib/detailPanels";
 import ConfirmModal from "@/components/ConfirmModal";
 import DeleteConfirmModal from "@/components/DeleteConfirmModal";
 import InteractiveSearchModal from "@/components/InteractiveSearchModal";
@@ -47,6 +55,7 @@ interface Artist {
 	root_folder_path: string | null;
 	created_at: string;
 	updated_at: string;
+	genres?: { id?: number; name: string }[] | null;
 }
 
 interface Album {
@@ -342,8 +351,9 @@ export default function ArtistDetailPage() {
 					gradientFrom="purple-600/10"
 					gradientVia="pink-600/10"
 					gradientTo="rose-600/10"
+					width="wide"
 				/>
-				<div className="container mx-auto px-6 py-8">
+				<div className={`${pageWidthClass("wide")} py-8`}>
 					<div className="flex items-center justify-center py-12">
 						<div className="w-8 h-8 border-2 border-primary border-t-transparent rounded-full animate-spin" />
 					</div>
@@ -361,8 +371,9 @@ export default function ArtistDetailPage() {
 					gradientFrom="purple-600/10"
 					gradientVia="pink-600/10"
 					gradientTo="rose-600/10"
+					width="wide"
 				/>
-				<div className="container mx-auto px-6 py-8">
+				<div className={`${pageWidthClass("wide")} py-8`}>
 					<div className="text-center py-12">
 						<p className="text-muted-foreground mb-4">
 							Artist not found
@@ -410,6 +421,7 @@ export default function ArtistDetailPage() {
 				gradientFrom="purple-600/10"
 				gradientVia="pink-600/10"
 				gradientTo="rose-600/10"
+				width="wide"
 			>
 				<Link
 					href="/music"
@@ -420,7 +432,7 @@ export default function ArtistDetailPage() {
 				</Link>
 			</PageHeader>
 
-			<div className="container mx-auto px-6 py-8">
+			<div className={`${pageWidthClass("wide")} py-8`}>
 				{/* Artist Info Section */}
 				<div className="bg-card text-card-foreground rounded-lg shadow border-2 border-border p-6 mb-8">
 					<div className="flex flex-col md:flex-row gap-6">
@@ -463,6 +475,19 @@ export default function ArtistDetailPage() {
 												{albums.length} downloaded
 											</div>
 										)}
+									</div>
+									<div className="mt-3">
+										<GenreChips
+											library="music"
+											genres={artist.genres}
+										/>
+									</div>
+									<div className="mt-3">
+										<ListeningPanel
+											kind="artist"
+											id={artist.id}
+											title={artist.name}
+										/>
 									</div>
 								</div>
 								<MonitoringOptionsDropdown
@@ -607,8 +632,11 @@ export default function ArtistDetailPage() {
 					</div>
 				</div>
 
-				{/* External Links & Tags Row */}
-				<div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-8">
+				{/* External Links, Tags and Download History, side by side when the width allows */}
+				<div
+					className={`${DETAIL_PANELS_CLASS} mb-8`}
+					ref={arrangeDetailPanels}
+				>
 					{/* External Links */}
 					<div className="bg-muted/30 rounded-lg border border-border p-4">
 						<h4 className="font-medium mb-3 flex items-center gap-2">
@@ -674,10 +702,8 @@ export default function ArtistDetailPage() {
 
 					{/* Tags */}
 					<TagsEditor mediaType="artist" mediaId={artist.id} />
-				</div>
 
-				{/* Download History */}
-				<div className="mb-8">
+					{/* Download History */}
 					<DownloadHistoryPanel
 						mediaType="artist"
 						mediaId={artist.id}
@@ -774,7 +800,7 @@ export default function ArtistDetailPage() {
 							)}
 						</div>
 					) : (
-						<div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
+						<div className="grid gap-4" style={posterGridStyle}>
 							{albums.map((album) => (
 								<div
 									key={album.id}
@@ -884,7 +910,7 @@ export default function ArtistDetailPage() {
 						</p>
 					</div>
 				) : (
-					<div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
+					<div className="grid gap-4" style={posterGridStyle}>
 						{discography.map((album) => (
 							<div
 								key={album.deezer_id}

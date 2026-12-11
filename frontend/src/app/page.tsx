@@ -5,6 +5,7 @@ import { api } from "@/lib/api";
 import Link from "next/link";
 import Image from "next/image";
 import PageHeader from "@/components/PageHeader";
+import StartInWatchModeRedirect from "@/components/watch/StartInWatchModeRedirect";
 import { mediaItemPath, mediaTypeIcon, useMediaTypes } from "@/lib/mediaTypes";
 import { Film, Tv, Sparkles, Music2 } from "lucide-react";
 import { pageWidthClass, posterGridStyle } from "@/lib/pageLayout";
@@ -132,6 +133,7 @@ export default function HomePage() {
 
 	return (
 		<div className="min-h-screen">
+			<StartInWatchModeRedirect />
 			<PageHeader
 				width="wide"
 				title="Dashboard"

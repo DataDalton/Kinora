@@ -1,0 +1,71 @@
+{
+	"backdrops": [
+		{
+			"aspect_ratio": 1.778,
+			"height": 2160,
+			"iso_639_1": null,
+			"file_path": "/fNG7i7RqMErkcqhohV2a6cV1Ehy.jpg",
+			"vote_average": 5.522,
+			"vote_count": 12,
+			"width": 3840
+		}
+	],
+	"logos": [
+		{
+			"aspect_ratio": 3.364,
+			"height": 330,
+			"iso_639_1": "en",
+			"file_path": "/zAyA6wq5bqeGfJ3B5fdkdtYCB8G.png",
+			"vote_average": 5.454,
+			"vote_count": 3,
+			"width": 1110
+		},
+		{
+			"aspect_ratio": 3.37,
+			"height": 297,
+			"iso_639_1": "en",
+			"file_path": "/u4oZsmmoNVsD48yA4z2qGmNYdlW.svg",
+			"vote_average": 5.322,
+			"vote_count": 2,
+			"width": 1001
+		},
+		{
+			"aspect_ratio": 2.995,
+			"height": 401,
+			"iso_639_1": "de",
+			"file_path": "/xc9C6jxDPQr2gn7Uuc7bJpfsiJ3.png",
+			"vote_average": 5.312,
+			"vote_count": 1,
+			"width": 1201
+		},
+		{
+			"aspect_ratio": 3.091,
+			"height": 330,
+			"iso_639_1": "en",
+			"file_path": "/qyUQtElvylG7ZfvSyXvbJ8RvLUa.jpg",
+			"vote_average": 5.8,
+			"vote_count": 4,
+			"width": 1020
+		},
+		{
+			"aspect_ratio": 2.5,
+			"height": 400,
+			"iso_639_1": null,
+			"file_path": "/nY5FLZcbx5kdc6Yc4MfnX3tScWJ.png",
+			"vote_average": 5.9,
+			"vote_count": 6,
+			"width": 1000
+		}
+	],
+	"posters": [
+		{
+			"aspect_ratio": 0.667,
+			"height": 3000,
+			"iso_639_1": "en",
+			"file_path": "/f89U3ADr1oiB1s9GkdPOEpXUk5H.jpg",
+			"vote_average": 5.708,
+			"vote_count": 20,
+			"width": 2000
+		}
+	]
+}

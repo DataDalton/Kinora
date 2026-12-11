@@ -8,6 +8,8 @@ from curl_cffi.requests.errors import RequestsError
 import json
 
 from app.db import get_db
+from app.db.connection import getConnection
+from app.services.profiles import createDefaultProfile
 from app.core.security import (
     verify_password,
     get_password_hash,
@@ -68,6 +70,9 @@ from app.schemas.user import (
     UserPreferencesUpdate,
     CurrentUser,
     AccountRules,
+    UserSessionInfo,
+    SessionRevokeResult,
+    LogoutRequest,
 )
 from app.core.two_factor import (
     BACKUP_CODE_LENGTH,
@@ -79,7 +84,17 @@ from app.core.two_factor import (
     recordFailedAttempt,
     verifyTotpOrBackupCode,
 )
-from app.core.auth_cache import getCachedAuthUser, setCachedAuthUser
+from app.core.auth_cache import getCachedAuthState, setCachedAuthUser
+from app.core.sessions import (
+    createSession,
+    isSessionActive,
+    listSessions,
+    loadSessionOwner,
+    parseSessionId,
+    revokeSessions,
+    revokeUserSessions,
+    touchSession,
+)
 
 router = APIRouter()
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
@@ -142,6 +157,7 @@ async def createSelfServiceUser(
         markLoggedIn,
     )
 
+    await createDefaultProfile(conn, userRow["id"], username)
     group = await getGroupByName(conn, FIRST_USER_GROUP if isFirstUser else SELF_REGISTERED_GROUP)
     if group:
         await assignUserToGroup(conn, userRow["id"], group["id"])
@@ -157,7 +173,9 @@ async def get_current_user(
     Get current authenticated user from token with groups and permissions.
     The resolved identity is cached for AUTH_CACHE_TTL and invalidated by version
     bump on any user/group/permission mutation, so the per-request cost is one
-    cache read instead of three database queries.
+    cache read instead of three database queries. A token naming a session (the sid
+    claim) is refused once that session is revoked. The session state comes from the
+    same cache read. A token without sid is accepted until it expires.
     """
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
@@ -179,7 +197,18 @@ async def get_current_user(
         headers={"WWW-Authenticate": "Bearer"},
     )
 
-    cached = await getCachedAuthUser(username)
+    sessionId = None
+    if "sid" in payload:
+        sessionId = parseSessionId(payload.get("sid"))
+        if sessionId is None:
+            raise credentials_exception
+
+    cached, sessionState = await getCachedAuthState(username, sessionId)
+    if sessionId is not None:
+        if not await isSessionActive(conn, sessionId, payload.get("user_id"), sessionState):
+            raise credentials_exception
+        await touchSession(conn, sessionId)
+
     if cached:
         try:
             user = UserWithPermissions.model_validate(cached)
@@ -190,6 +219,7 @@ async def get_current_user(
         if user is not None:
             if not user.isActive:
                 raise disabled_exception
+            user.sessionId = sessionId
             return user
 
     user_row = await conn.fetchrow("SELECT * FROM users WHERE username = $1", username)
@@ -215,6 +245,7 @@ async def get_current_user(
 
     user = UserWithPermissions(**user_data)
     await setCachedAuthUser(username, user.model_dump(mode="json"))
+    user.sessionId = sessionId
     return user
 
 
@@ -292,10 +323,18 @@ async def register(user_data: UserCreate, conn: asyncpg.Connection = Depends(get
     return User(**dict(user_row))
 
 
-def issueTokens(userId: int, username: str) -> Token:
-    """A new access and refresh token pair for a user."""
+def issueTokens(userId: int, username: str, sessionId: Optional[str]) -> Token:
+    """A new access and refresh token pair for a user, naming the session in the sid claim."""
     claims = {"sub": username, "user_id": userId}
+    if sessionId:
+        claims["sid"] = sessionId
     return Token(access_token=create_access_token(data=claims), refresh_token=create_refresh_token(data=claims))
+
+
+async def signIn(conn: asyncpg.Connection, request: Request, userId: int, username: str) -> Token:
+    """Start a session for the requesting device and issue its token pair."""
+    sessionId = await createSession(conn, userId, request.headers.get("user-agent"), clientAddress(request))
+    return issueTokens(userId, username, sessionId)
 
 
 async def webauthnCredentialIds(conn: asyncpg.Connection, userId: int) -> List[str]:
@@ -372,7 +411,7 @@ async def login(
     )
     await clearFailures([usernameKey(form_data.username, address)])
 
-    tokens = issueTokens(user["id"], user["username"])
+    tokens = await signIn(conn, request, user["id"], user["username"])
     return LoginResponse(
         requires_2fa=False,
         access_token=tokens.access_token,
@@ -478,14 +517,15 @@ async def verify_two_factor(
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=detail)
 
     await clearFailures([secondFactorCounter, signInCounters[0]])
-    return issueTokens(user["id"], user["username"])
+    return await signIn(conn, request, user["id"], user["username"])
 
 
 @router.post("/refresh", response_model=Token)
-async def refresh_tokens(body: RefreshRequest, conn: asyncpg.Connection = Depends(get_db)):
+async def refresh_tokens(body: RefreshRequest, request: Request, conn: asyncpg.Connection = Depends(get_db)):
     """
-    Exchange a refresh token for a new token pair. Refused when the token is not a valid refresh
-    token or its account no longer exists or is disabled.
+    Exchange a refresh token for a new token pair in the same session. Refused when the token is
+    not a valid refresh token, its account no longer exists or is disabled, or its session was
+    revoked. A token issued without a session gets a new one.
     """
     refused = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
@@ -500,7 +540,15 @@ async def refresh_tokens(body: RefreshRequest, conn: asyncpg.Connection = Depend
     if user_row is None or not user_row["is_active"] or user_row["id"] != payload.get("user_id"):
         raise refused
 
-    return issueTokens(user_row["id"], user_row["username"])
+    if "sid" not in payload:
+        return await signIn(conn, request, user_row["id"], user_row["username"])
+
+    sessionId = parseSessionId(payload.get("sid"))
+    owner = await loadSessionOwner(conn, sessionId) if sessionId else None
+    if owner is None or owner["revoked"] or owner["userId"] != user_row["id"]:
+        raise refused
+    await conn.execute("UPDATE user_sessions SET last_seen_at = NOW() WHERE id = $1", sessionId)
+    return issueTokens(user_row["id"], user_row["username"], sessionId)
 
 
 async def providerEmail(conn: asyncpg.Connection, userId: int) -> Optional[str]:
@@ -671,7 +719,7 @@ async def forward_auth_login(request: Request, conn: asyncpg.Connection = Depend
     if not user.isActive:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Inactive user")
 
-    return issueTokens(user.id, user.username)
+    return await signIn(conn, request, user.id, user.username)
 
 
 # OIDC Provider Management (Admin only)
@@ -857,20 +905,25 @@ async def oidc_authorize(
 
 async def optionalCurrentUser(
     token: Optional[str] = Depends(optional_oauth2_scheme),
-    conn: asyncpg.Connection = Depends(get_db),
 ) -> Optional[UserWithPermissions]:
-    """The signed-in user when a valid bearer token is sent, otherwise None."""
+    """
+    The signed-in user when a valid bearer token is sent, otherwise None. A database connection
+    is taken only when a token is sent, so requests proven by a stream link, such as progress
+    beacons, never wait for one.
+    """
     if not token:
         return None
-    try:
-        return await get_current_user(token, conn)
-    except HTTPException:
-        return None
+    async with getConnection() as conn:
+        try:
+            return await get_current_user(token, conn)
+        except HTTPException:
+            return None
 
 
 @router.post("/oidc/callback", response_model=OIDCCallbackResult)
 async def oidc_callback(
     callback_data: OIDCCallbackRequest,
+    request: Request,
     conn: asyncpg.Connection = Depends(get_db),
     current_user: Optional[UserWithPermissions] = Depends(optionalCurrentUser),
 ):
@@ -941,7 +994,7 @@ async def oidc_callback(
     if not user.isActive:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Inactive user")
 
-    signedIn = issueTokens(user.id, user.username)
+    signedIn = await signIn(conn, request, user.id, user.username)
     return OIDCCallbackResult(access_token=signedIn.access_token, refresh_token=signedIn.refresh_token)
 
 
@@ -1096,5 +1149,77 @@ async def change_password(
         new_hashed_password,
         current_user.id,
     )
+    # Every other device signs in again with the new password. This device stays signed in.
+    await revokeUserSessions(conn, current_user.id, exceptSessionId=current_user.sessionId)
 
     return {"message": "Password changed successfully"}
+
+
+# Signed-in devices
+
+
+def sessionInfos(sessions: List[dict], currentSessionId: Optional[str]) -> List[UserSessionInfo]:
+    """Session rows as the devices list shows them, flagging the one the request came from."""
+    return [UserSessionInfo(**session, current=session["id"] == currentSessionId) for session in sessions]
+
+
+@router.get("/sessions", response_model=List[UserSessionInfo])
+async def list_my_sessions(
+    conn: asyncpg.Connection = Depends(get_db),
+    current_user: UserWithPermissions = Depends(get_current_user),
+):
+    """
+    The devices signed in to the current account, most recently active first, with the one
+    making this request flagged as current
+    """
+    return sessionInfos(await listSessions(conn, current_user.id), current_user.sessionId)
+
+
+@router.delete("/sessions/{session_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def revoke_my_session(
+    session_id: str,
+    conn: asyncpg.Connection = Depends(get_db),
+    current_user: UserWithPermissions = Depends(get_current_user),
+):
+    """
+    Sign out one device of the current account. Its tokens stop working at once.
+    """
+    sessionId = parseSessionId(session_id)
+    owner = await loadSessionOwner(conn, sessionId) if sessionId else None
+    if owner is None or owner["userId"] != current_user.id:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Session not found")
+    await revokeSessions(conn, [sessionId])
+
+
+@router.post("/sessions/revoke-others", response_model=SessionRevokeResult)
+async def revoke_my_other_sessions(
+    conn: asyncpg.Connection = Depends(get_db),
+    current_user: UserWithPermissions = Depends(get_current_user),
+):
+    """
+    Sign out every device of the current account except the one making this request
+    """
+    revoked = await revokeUserSessions(conn, current_user.id, exceptSessionId=current_user.sessionId)
+    return SessionRevokeResult(revoked=len(revoked))
+
+
+@router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
+async def logout(
+    body: Optional[LogoutRequest] = None,
+    conn: asyncpg.Connection = Depends(get_db),
+    current_user: Optional[UserWithPermissions] = Depends(optionalCurrentUser),
+):
+    """
+    End the session of this device. The session comes from the access token, or from the
+    refresh token in the body when the access token has expired. Always answers 204, so a
+    sign-out that finds nothing to end still lets the client clear its tokens.
+    """
+    sessionId = current_user.sessionId if current_user else None
+    if sessionId is None and body and body.refresh_token:
+        payload = verify_token(body.refresh_token, "refresh")
+        candidate = parseSessionId(payload.get("sid")) if payload else None
+        owner = await loadSessionOwner(conn, candidate) if candidate else None
+        if owner is not None and owner["userId"] == payload.get("user_id"):
+            sessionId = candidate
+    if sessionId:
+        await revokeSessions(conn, [sessionId])

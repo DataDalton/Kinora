@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, status, Query
-from typing import Optional
+from typing import List, Optional
 from pydantic import BaseModel
 import asyncpg
 import os
@@ -8,14 +8,17 @@ import shutil
 from app.services.jellyfin import queueLibraryUpdate, UPDATE_DELETED
 from app.db import get_db
 from app.db.listing import MAX_OFFSET, MAX_PAGE
-from app.services import file_types
+from app.services import extras_detection, file_types, media_extras
 from app.db.repositories import MovieRepository
 from app.schemas.movie import Movie, MovieCreate, MovieUpdate
 from app.api.v1.endpoints.auth import get_current_user, require_permission
 from app.schemas.user import UserWithPermissions
 from app.services.metadata.tmdb import tmdb_service
+from app.services.metadata.extras import withDetailExtras
+from app.services.library_genres import libraryGenres
 from app.core.permissions import userHasPermission
 from app.services import library_paths
+from app.services.playback.active_streams import removePath
 
 router = APIRouter()
 
@@ -40,15 +43,25 @@ async def get_movies(
     status: Optional[str] = None,
     search: Optional[str] = Query(None, description="Case-insensitive title match"),
     monitored_only: bool = False,
+    genre: Optional[List[str]] = Query(None, description="Genre the movie must have. Repeat to require several."),
     current_user: UserWithPermissions = Depends(require_permission("movies.view")),
     conn: asyncpg.Connection = Depends(get_db),
 ):
-    """Get movies from the library with their tags, filtered by status and title and paginated."""
+    """Get movies from the library with their tags, filtered by status, title and genres and paginated."""
     offset = skip if skip is not None else (page - 1) * limit
     repo = MovieRepository(conn)
     return await repo.listWithTags(
-        limit=limit, offset=offset, monitoredOnly=monitored_only, status=status, search=search
+        limit=limit, offset=offset, monitoredOnly=monitored_only, status=status, search=search, genres=genre
     )
+
+
+@router.get("/genres")
+async def get_movie_genres(
+    current_user: UserWithPermissions = Depends(require_permission("movies.view")),
+    conn: asyncpg.Connection = Depends(get_db),
+):
+    """Every genre of the library's movies with how many movies carry it, for the genre filter."""
+    return {"genres": await libraryGenres(conn, ["movies"])}
 
 
 @router.get("/{movie_id}")
@@ -67,7 +80,7 @@ async def get_movie(
             detail="Movie not found",
         )
 
-    return movie
+    return withDetailExtras(movie)
 
 
 @router.post("/", status_code=status.HTTP_201_CREATED)
@@ -264,7 +277,7 @@ async def delete_movie_with_files(
         filePath = movie.file_path
         try:
             if os.path.isfile(filePath):
-                os.remove(filePath)
+                await removePath(filePath)
                 filesDeleted.append(filePath)
                 parentDir = os.path.dirname(filePath)
                 if parentDir and os.path.isdir(parentDir):
@@ -272,10 +285,10 @@ async def delete_movie_with_files(
                     if not remaining or all(
                         file_types.extensionOf(f) in file_types.VIDEO_COMPANION_EXTENSIONS for f in remaining
                     ):
-                        shutil.rmtree(parentDir)
+                        await removePath(parentDir)
                         filesDeleted.append(parentDir)
             elif os.path.isdir(filePath):
-                shutil.rmtree(filePath)
+                await removePath(filePath)
                 filesDeleted.append(filePath)
         except Exception as e:
             errors.append(f"Failed to delete {filePath}: {str(e)}")
@@ -351,12 +364,13 @@ async def rescan_movie_files(
             fileSize = os.path.getsize(filePath)
         elif os.path.isdir(filePath):
             for f in os.listdir(filePath):
-                if file_types.isVideo(f):
+                if file_types.isVideo(f) and not extras_detection.isExcludedVersion(f):
                     hasFile = True
                     fullPath = os.path.join(filePath, f)
                     fileSize = os.path.getsize(fullPath)
                     break
 
+    await media_extras.indexQuietly(conn, "movie", movie_id)
     return await repo.updateFileInfo(movie_id, hasFile, fileSize=fileSize)
 
 

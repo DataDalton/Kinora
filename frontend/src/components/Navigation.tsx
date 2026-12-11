@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter, usePathname } from "next/navigation";
 import { useState, useEffect, useRef } from "react";
 import { useIsHydrated } from "@/lib/useIsHydrated";
+import { useShellCovered } from "@/lib/shellCover";
 import {
 	LogOut,
 	ChevronLeft,
@@ -15,21 +16,24 @@ import {
 	Activity,
 	CalendarDays,
 	Compass,
-	PlusCircle,
 	Settings,
 	FileVideo,
 	Wrench,
 	Inbox,
 	Download,
+	MonitorPlay,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { useSidebar } from "@/contexts/SidebarContext";
 import { usePermissions } from "@/contexts/PermissionContext";
 import { getRequestCounts } from "@/lib/api/requests";
+import { logoutSession } from "@/lib/api/sessions";
 import { api } from "@/lib/api";
 import { SCOPE_ICONS, useMediaTypes } from "@/lib/mediaTypes";
+import { matchesPath, openPaths } from "@/lib/openPaths";
 import NotificationBell from "./NotificationBell";
+import KidsProfileLock from "./watch/KidsProfileLock";
 
 interface NavLink {
 	href: string;
@@ -59,9 +63,20 @@ export default function Navigation() {
 	const [showDropdown, setShowDropdown] = useState(false);
 	const [isSearching, setIsSearching] = useState(false);
 	const searchRef = useRef<HTMLDivElement>(null);
+	// The player and Watch mode cover this bar, so its polling pauses until they close.
+	const covered = useShellCovered();
+
+	// The bar shows only with a session and never on open pages, so the library list is
+	// fetched only then. Open pages such as a shared clip are viewed without an account.
+	const hasSession =
+		mounted &&
+		document.cookie
+			.split("; ")
+			.some((row) => row.startsWith("access_token="));
+	const showsBar = hasSession && !matchesPath(pathname, openPaths);
 
 	// One link per media library, from the scopes the backend serves.
-	const { data: mediaCatalog } = useMediaTypes();
+	const { data: mediaCatalog } = useMediaTypes(showsBar);
 	const libraryScopes = mediaCatalog?.scopes ?? [];
 	const libraryLinks = libraryScopes.map((scope) => ({
 		href: scope.path,
@@ -88,7 +103,7 @@ export default function Navigation() {
 		queryKey: ["request-counts"],
 		queryFn: getRequestCounts,
 		refetchInterval: 30000,
-		enabled: !permissionsLoading && hasAnyApprovePermission,
+		enabled: !permissionsLoading && hasAnyApprovePermission && !covered,
 	});
 
 	useEffect(() => {
@@ -151,7 +166,19 @@ export default function Navigation() {
 		};
 	}, [searchQuery]);
 
-	const handleLogout = () => {
+	// Ends this device's session on the server first. A failed request still signs out
+	// locally, because the cookies are cleared either way.
+	const handleLogout = async () => {
+		const refreshToken =
+			document.cookie
+				.split("; ")
+				.find((entry) => entry.startsWith("refresh_token="))
+				?.slice("refresh_token=".length) || null;
+		try {
+			await logoutSession(refreshToken);
+		} catch {
+			// The server may be unreachable or the session already ended.
+		}
 		document.cookie = "access_token=; path=/; max-age=0";
 		document.cookie = "refresh_token=; path=/; max-age=0";
 		router.push("/login");
@@ -220,12 +247,6 @@ export default function Navigation() {
 					icon: Compass,
 					visible: true,
 				},
-				{
-					href: "/search",
-					label: "Search",
-					icon: PlusCircle,
-					visible: true,
-				},
 			],
 		},
 		{
@@ -271,9 +292,11 @@ export default function Navigation() {
 
 	return (
 		<>
+			{/* Sends a kids profile back to Watch mode from manage pages. */}
+			<KidsProfileLock pathname={pathname} />
 			{/* Desktop Sidebar */}
 			<aside
-				className={`hidden md:flex flex-col fixed left-0 top-0 h-screen bg-background border-r-2 border-border transition-all duration-300 ${collapsed ? "w-20" : "w-64"}`}
+				className={`hidden md:flex flex-col fixed left-0 top-0 z-40 h-screen bg-background border-r-2 border-border transition-all duration-300 ${collapsed ? "w-20" : "w-64"}`}
 			>
 				{/* Logo and Collapse Button */}
 				<div className="flex items-center justify-between p-4 border-b-2 border-border">
@@ -286,6 +309,14 @@ export default function Navigation() {
 						</Link>
 					)}
 					<div className="flex items-center gap-1 ml-auto">
+						<Link
+							href="/watch"
+							className="p-2 rounded-lg hover:bg-accent transition cursor-pointer"
+							aria-label="Watch"
+							title="Watch"
+						>
+							<MonitorPlay className="w-5 h-5" />
+						</Link>
 						{hasPermission("system.downloads") && (
 							<NotificationBell collapsed={collapsed} />
 						)}
@@ -590,6 +621,14 @@ export default function Navigation() {
 					</Link>
 
 					<div className="flex items-center gap-1">
+						<Link
+							href="/watch"
+							className="p-2 rounded-md hover:bg-accent cursor-pointer"
+							aria-label="Watch"
+							title="Watch"
+						>
+							<MonitorPlay className="w-6 h-6" />
+						</Link>
 						{hasPermission("system.downloads") && (
 							<NotificationBell />
 						)}

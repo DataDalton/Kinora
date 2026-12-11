@@ -2,11 +2,18 @@
 
 import Image from "next/image";
 import { usePermissions } from "@/contexts/PermissionContext";
-import { useState, useRef, useEffect } from "react";
+import { useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import PageHeader from "@/components/PageHeader";
+import {
+	DETAIL_LAYOUT_CLASS,
+	DETAIL_PANELS_CLASS,
+	fullRowStyle,
+	pageWidthClass,
+} from "@/lib/pageLayout";
+import { arrangeDetailPanels } from "@/lib/detailPanels";
 import DeleteConfirmModal from "@/components/DeleteConfirmModal";
 import InteractiveSearchModal from "@/components/InteractiveSearchModal";
 import ManualImportModal from "@/components/ManualImportModal";
@@ -33,8 +40,21 @@ import {
 	Volume2,
 } from "lucide-react";
 import Link from "next/link";
+import GenreChips from "@/components/GenreChips";
+import { useListening } from "@/components/music/Listening";
+import {
+	ListeningPanel,
+	TrackRowListening,
+} from "@/components/music/ItemListening";
+import { SoundtrackFor } from "@/components/music/Soundtracks";
+import DeviceDownloadButton from "@/components/offline/DeviceDownloadButton";
 import { formatClock, formatRuntime } from "@/lib/format";
 import { MediaStatusBadge } from "@/components/StatusBadge";
+import {
+	useMusicPlayer,
+	type MusicTrack,
+} from "@/components/player/MusicPlayerContext";
+import { usePreviewAudio } from "@/components/player/usePreviewAudio";
 
 interface Album {
 	id: number;
@@ -58,6 +78,7 @@ interface Album {
 	record_type: string | null;
 	upc: string | null;
 	explicit_lyrics: boolean | null;
+	genres?: { id?: number; name: string }[] | null;
 }
 
 interface Track {
@@ -93,17 +114,15 @@ export default function AlbumDetailPage() {
 	const albumId = parseInt(params.id as string);
 	const queryClient = useQueryClient();
 
-	const [currentlyPlaying, setCurrentlyPlaying] = useState<number | null>(
-		null,
-	);
 	const [showDeleteModal, setShowDeleteModal] = useState(false);
 	const [showInteractiveSearch, setShowInteractiveSearch] = useState(false);
 	const [showManualImport, setShowManualImport] = useState(false);
-	const { canManage: canManageMedia } = usePermissions();
-	const [volume, setVolume] = useState(0.7);
-	const [currentTime, setCurrentTime] = useState(0);
-	const [duration, setDuration] = useState(0);
-	const audioRef = useRef<HTMLAudioElement | null>(null);
+	const { canManage: canManageMedia, hasPermission } = usePermissions();
+	const canPlayMusic = hasPermission("music.play");
+	const musicPlayer = useMusicPlayer();
+	const preview = usePreviewAudio();
+	const currentlyPlaying = preview.playingId;
+	const { volume, currentTime, duration } = preview;
 
 	const { data: album, isLoading: albumLoading } = useQuery({
 		queryKey: ["album", albumId],
@@ -121,6 +140,13 @@ export default function AlbumDetailPage() {
 			return response.data as Track[];
 		},
 	});
+
+	// The profile's like and plays of each track, read in one request.
+	const listening = useListening(
+		tracks?.map((track) => track.id) ?? [],
+		[],
+		canPlayMusic,
+	);
 
 	const { data: files } = useQuery({
 		queryKey: ["files", "album", albumId],
@@ -237,73 +263,46 @@ export default function AlbumDetailPage() {
 		return track.track_position.toString();
 	};
 
-	const resetPlayback = () => {
-		setCurrentTime(0);
-		setDuration(0);
-	};
-
-	const handlePlayPreview = async (track: Track) => {
+	const handlePlayPreview = (track: Track) => {
 		if (!track.preview) return;
-
-		if (currentlyPlaying === track.id) {
-			audioRef.current?.pause();
-			resetPlayback();
-			setCurrentlyPlaying(null);
-		} else {
-			if (audioRef.current) {
-				audioRef.current.pause();
-			}
-			resetPlayback();
-
-			// Create audio without crossOrigin to avoid CORS issues with Deezer CDN
-			const audio = new Audio(track.preview);
-			audio.volume = volume;
-
-			// Track time updates for progress bar
-			audio.addEventListener("timeupdate", () => {
-				setCurrentTime(audio.currentTime);
-				setDuration(audio.duration || 30);
-			});
-			audio.addEventListener("loadedmetadata", () => {
-				setDuration(audio.duration || 30);
-			});
-			audio.addEventListener("ended", () => {
-				resetPlayback();
-				setCurrentlyPlaying(null);
-			});
-			audio.addEventListener("error", () => {
-				resetPlayback();
-				setCurrentlyPlaying(null);
-				console.error("Failed to load audio preview");
-			});
-
-			try {
-				await audio.play();
-				audioRef.current = audio;
-				setCurrentlyPlaying(track.id);
-			} catch (err) {
-				console.error("Failed to play preview:", err);
-				resetPlayback();
-				setCurrentlyPlaying(null);
-			}
-		}
+		void preview.toggle(track.id, track.preview);
 	};
 
-	// Cleanup on unmount
-	useEffect(() => {
-		return () => {
-			if (audioRef.current) {
-				audioRef.current.pause();
-			}
-		};
-	}, []);
+	const handleVolumeChange = preview.setVolume;
 
-	const handleVolumeChange = (newVolume: number) => {
-		setVolume(newVolume);
-		if (audioRef.current) {
-			audioRef.current.volume = newVolume;
+	// Queues the album's downloaded tracks in the music bar, starting at the chosen one.
+	const handlePlayTrack = (track: Track) => {
+		if (!album || !tracks) return;
+		if (musicPlayer.current?.id === track.id) {
+			musicPlayer.toggle();
+			return;
 		}
+		const owned = tracks.filter((item) => item.has_file);
+		const queue: MusicTrack[] = owned.map((item) => ({
+			id: item.id,
+			title: item.title,
+			artist: item.artist_name || album.artist_name,
+			album: album.title,
+			artworkUrl:
+				album.cover_xl ||
+				album.cover_big ||
+				album.cover_medium ||
+				album.cover,
+			duration: item.duration,
+			albumId: album.id,
+			artistId: album.artist_id || null,
+		}));
+		preview.stop();
+		musicPlayer.playQueue(
+			queue,
+			Math.max(
+				owned.findIndex((item) => item.id === track.id),
+				0,
+			),
+		);
 	};
+
+	const ownedTracks = tracks?.filter((track) => track.has_file) ?? [];
 
 	const handleDeleteConfirm = (deleteFiles: boolean) => {
 		setShowDeleteModal(false);
@@ -326,8 +325,9 @@ export default function AlbumDetailPage() {
 					gradientFrom="purple-600/10"
 					gradientVia="pink-600/10"
 					gradientTo="rose-600/10"
+					width="wide"
 				/>
-				<div className="container mx-auto px-6 py-8">
+				<div className={`${pageWidthClass("wide")} py-8`}>
 					<div className="flex items-center justify-center py-12">
 						<div className="w-8 h-8 border-2 border-primary border-t-transparent rounded-full animate-spin" />
 					</div>
@@ -345,8 +345,9 @@ export default function AlbumDetailPage() {
 					gradientFrom="purple-600/10"
 					gradientVia="pink-600/10"
 					gradientTo="rose-600/10"
+					width="wide"
 				/>
-				<div className="container mx-auto px-6 py-8">
+				<div className={`${pageWidthClass("wide")} py-8`}>
 					<div className="text-center py-12">
 						<p className="text-muted-foreground mb-4">
 							Album not found
@@ -379,6 +380,7 @@ export default function AlbumDetailPage() {
 				gradientFrom="purple-600/10"
 				gradientVia="pink-600/10"
 				gradientTo="rose-600/10"
+				width="wide"
 			>
 				<Link
 					href={backLink}
@@ -389,10 +391,10 @@ export default function AlbumDetailPage() {
 				</Link>
 			</PageHeader>
 
-			<div className="container mx-auto px-6 py-8">
-				<div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+			<div className={`${pageWidthClass("wide")} py-8`}>
+				<div className={DETAIL_LAYOUT_CLASS}>
 					{/* Album Info Card */}
-					<div className="lg:col-span-1 space-y-6">
+					<div className="space-y-6">
 						<div className="bg-card text-card-foreground rounded-lg shadow border-2 border-border overflow-hidden sticky top-8">
 							<div className="relative aspect-square">
 								<Image
@@ -435,6 +437,19 @@ export default function AlbumDetailPage() {
 										</p>
 									)}
 								</div>
+
+								<GenreChips
+									library="music"
+									view="albums"
+									genres={album.genres}
+								/>
+
+								<ListeningPanel
+									kind="album"
+									id={album.id}
+									title={album.title}
+									artistId={album.artist_id}
+								/>
 
 								<div className="space-y-2 text-sm">
 									<div className="flex justify-between">
@@ -612,8 +627,11 @@ export default function AlbumDetailPage() {
 						</div>
 					</div>
 
-					{/* Right Column - Tracks & Info */}
-					<div className="lg:col-span-2 space-y-6">
+					{/* Right Column - Tracks & Info. Panels flow into as many columns as the width allows. */}
+					<div
+						className={DETAIL_PANELS_CLASS}
+						ref={arrangeDetailPanels}
+					>
 						{/* File Quality Info */}
 						{album.has_file && (
 							<FileQualityInfo
@@ -634,14 +652,43 @@ export default function AlbumDetailPage() {
 							mediaId={album.id}
 						/>
 
+						{/* Movies and shows this album is the soundtrack of */}
+						<SoundtrackFor albumId={album.id} />
+
 						{/* Tracks Listing */}
-						<div className="bg-card text-card-foreground rounded-lg shadow border-2 border-border overflow-hidden">
+						<div
+							className="bg-card text-card-foreground rounded-lg shadow border-2 border-border overflow-hidden"
+							style={fullRowStyle}
+						>
 							<div className="p-6 border-b border-border">
 								<div className="flex justify-between items-center">
 									<h3 className="text-xl font-bold flex items-center gap-2">
 										<Music2 className="w-6 h-6" />
 										Track Listing
 									</h3>
+									{canPlayMusic && ownedTracks.length > 0 && (
+										<div className="flex items-center gap-2">
+											<DeviceDownloadButton
+												variant="icon"
+												target={{
+													kind: "album",
+													albumId: album.id,
+												}}
+												title={album.title}
+											/>
+											<button
+												onClick={() =>
+													handlePlayTrack(
+														ownedTracks[0],
+													)
+												}
+												className="flex items-center gap-2 px-4 py-2 bg-primary text-primary-foreground rounded-lg hover:opacity-90 transition font-medium cursor-pointer"
+											>
+												<Play className="w-4 h-4" />
+												Play album
+											</button>
+										</div>
+									)}
 									{tracks && tracks.length === 0 && (
 										<button
 											onClick={() =>
@@ -698,6 +745,16 @@ export default function AlbumDetailPage() {
 												<th className="px-6 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wider">
 													<Clock className="w-4 h-4 inline" />
 												</th>
+												{canPlayMusic && (
+													<th className="px-6 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wider">
+														Play
+													</th>
+												)}
+												{canPlayMusic && (
+													<th className="px-6 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wider">
+														Yours
+													</th>
+												)}
 												<th className="px-6 py-3 text-center text-xs font-medium text-muted-foreground uppercase tracking-wider">
 													Preview
 												</th>
@@ -742,6 +799,78 @@ export default function AlbumDetailPage() {
 															"--:--",
 														)}
 													</td>
+													{canPlayMusic && (
+														<td className="px-6 py-4 whitespace-nowrap text-center">
+															{track.has_file ? (
+																<button
+																	onClick={() =>
+																		handlePlayTrack(
+																			track,
+																		)
+																	}
+																	className={`p-2 rounded-full transition cursor-pointer ${
+																		musicPlayer
+																			.current
+																			?.id ===
+																			track.id &&
+																		musicPlayer.playing
+																			? "bg-primary text-primary-foreground"
+																			: "bg-primary/20 text-primary hover:bg-primary hover:text-primary-foreground"
+																	}`}
+																	title={
+																		musicPlayer
+																			.current
+																			?.id ===
+																			track.id &&
+																		musicPlayer.playing
+																			? "Pause"
+																			: "Play track"
+																	}
+																	aria-label={`Play ${track.title}`}
+																>
+																	{musicPlayer
+																		.current
+																		?.id ===
+																		track.id &&
+																	musicPlayer.playing ? (
+																		<Pause className="w-4 h-4" />
+																	) : (
+																		<Play className="w-4 h-4" />
+																	)}
+																</button>
+															) : (
+																<span className="text-xs text-muted-foreground">
+																	-
+																</span>
+															)}
+														</td>
+													)}
+													{canPlayMusic && (
+														<td className="px-2 py-4 whitespace-nowrap text-center">
+															<TrackRowListening
+																trackId={
+																	track.id
+																}
+																title={
+																	track.title
+																}
+																albumId={
+																	album.id
+																}
+																artistId={
+																	album.artist_id
+																}
+																state={
+																	listening
+																		.tracks[
+																		String(
+																			track.id,
+																		)
+																	]
+																}
+															/>
+														</td>
+													)}
 													<td className="px-6 py-4 whitespace-nowrap text-center">
 														{track.preview ? (
 															<button

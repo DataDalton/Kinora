@@ -11,7 +11,7 @@ from app.services.download_clients.base import (
     TorrentState,
 )
 from app.core.config import settings
-from app.core.http_client import http_get, http_post
+from app.core.http_client import UnreachableHold, http_get, http_post
 
 # The only tag on a metadata-only torrent the mesh malware check added. Seeding rules and the
 # VPN kill switch never resume one, and a real download of the same hash replaces it.
@@ -94,6 +94,8 @@ class QBittorrentClient(BaseDownloadClient):
             self.base_url = f"{protocol}://{self.host}:{self.port}/api/v2"
 
         self._cookie: Optional[str] = None
+        # Fails requests at once for a while after one could not reach qBittorrent.
+        self._hold = UnreachableHold(f"qBittorrent at {self.base_url}")
         # The download_clients row values this client was built from, set by get_qbittorrent_client.
         self._builtFrom: Optional[Tuple] = None
 
@@ -110,7 +112,8 @@ class QBittorrentClient(BaseDownloadClient):
         return False
 
     async def _try_login(self) -> bool:
-        response = await http_post(
+        response = await self._hold.send(
+            http_post,
             f"{self.base_url}/auth/login",
             data={"username": self.username, "password": self.password},
         )
@@ -158,9 +161,10 @@ class QBittorrentClient(BaseDownloadClient):
         cookies = {"SID": self._cookie} if self._cookie else None
 
         if method == "GET":
-            response = await http_get(f"{self.base_url}/{endpoint}", params=data, cookies=cookies)
+            response = await self._hold.send(http_get, f"{self.base_url}/{endpoint}", params=data, cookies=cookies)
         else:
-            response = await http_post(
+            response = await self._hold.send(
+                http_post,
                 f"{self.base_url}/{endpoint}",
                 data=data,
                 files=files,
@@ -313,7 +317,8 @@ class QBittorrentClient(BaseDownloadClient):
             )
             try:
                 client = await get_http_client()
-                response = await client.post(
+                response = await self._hold.send(
+                    client.post,
                     f"{self.base_url}/torrents/add",
                     data=dict(data),
                     multipart=mime,
@@ -545,6 +550,19 @@ class QBittorrentClient(BaseDownloadClient):
         await self._request("POST", "torrents/toggleSequentialDownload", data={"hashes": hash})
         return True
 
+    async def get_torrent_raw(self, hash: str) -> Optional[Dict[str, Any]]:
+        """One torrent as qBittorrent lists it, with fields TorrentInfo leaves out such as download_path."""
+        data = await self._request("GET", "torrents/info", data={"hashes": hash})
+        return data[0] if isinstance(data, list) and data else None
+
+    async def set_first_last_piece_priority(self, hash: str, enabled: bool) -> bool:
+        """Download the first and last pieces of each file first. qBittorrent only exposes a toggle."""
+        raw = await self.get_torrent_raw(hash)
+        if raw is not None and bool(raw.get("f_l_piece_prio")) == enabled:
+            return True
+        await self._request("POST", "torrents/toggleFirstLastPiecePrio", data={"hashes": hash})
+        return True
+
     async def set_queue_priority(self, hash: str, action: str) -> bool:
         """Change queue priority. action: 'top' | 'bottom' | 'up' | 'down'."""
         endpoint_map = {
@@ -624,7 +642,8 @@ class QBittorrentClient(BaseDownloadClient):
             if not self._cookie:
                 await self._login()
             client = await get_http_client()
-            response = await client.get(
+            response = await self._hold.send(
+                client.get,
                 f"{self.base_url}/torrents/export",
                 params={"hash": hash},
                 cookies={"SID": self._cookie} if self._cookie else None,

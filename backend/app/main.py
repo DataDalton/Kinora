@@ -9,6 +9,7 @@ from app.core.config import settings
 from app.db import init_pool, close_pool
 from app.core.http_client import close_http_client
 from app.api.v1.router import api_router
+from app.core.integer_range import installIntegerRangeHandlers
 
 
 class ForwardedProtoMiddleware:
@@ -47,6 +48,13 @@ async def lifespan(app: FastAPI):
 
     async with (await get_pool()).acquire() as conn:
         await syncSystemGroups(conn)
+        # Creates the server id on first boot and hands the identity to the LAN announcer.
+        from app.services.server_identity import publishIdentity
+
+        try:
+            await publishIdentity(conn)
+        except Exception as e:
+            print(f"The server identity for the LAN announcer was not written. {e}")
     # Register the bundled qBittorrent and create the root folders on first boot (Docker
     # only, never overriding a manually configured client or existing folders).
     from app.api.v1.endpoints.setup import (
@@ -67,6 +75,14 @@ async def lifespan(app: FastAPI):
     from app.services.jellyfin_setup import startLinking
 
     jellyfinTask = startLinking()
+    # Puts the fingerprint of Caddy's root certificate into the LAN announcement once Caddy serves it.
+    from app.services.server_identity import publishRootFingerprint
+
+    rootFingerprintTask = asyncio.create_task(publishRootFingerprint())
+    # Writes Caddy's configuration from Settings > Network and keeps the domain's DNS record current.
+    from app.services.caddy_site import keepCaddySite
+
+    caddySiteTask = asyncio.create_task(keepCaddySite())
     # Forwards realtime messages published by Celery workers and other API processes to the
     # WebSockets this process holds.
     from app.core.webtransport import webtransport_manager
@@ -82,6 +98,8 @@ async def lifespan(app: FastAPI):
     yield
     # Shutdown: stop the pending binding retry, then close the pool and HTTP client
     bindingTask.cancel()
+    rootFingerprintTask.cancel()
+    caddySiteTask.cancel()
     hardeningTask.cancel()
     realtimeTask.cancel()
     if jellyfinTask:
@@ -119,6 +137,9 @@ app.add_middleware(ForwardedProtoMiddleware)
 
 # Include API router
 app.include_router(api_router, prefix="/api/v1")
+
+# Oversized integer ids answer 404 or 422 instead of failing in asyncpg with a 500.
+installIntegerRangeHandlers(app)
 
 
 @app.get("/health")
