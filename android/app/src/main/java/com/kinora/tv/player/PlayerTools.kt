@@ -89,8 +89,9 @@ class SubtitleTools(private val api: PlaybackApi, private val scope: CoroutineSc
         scope.launch {
             try {
                 val track = api.downloadSubtitle(mediaType, mediaId, result.id, playSessionId)
-                searchState.update { it?.copy(downloading = null, downloaded = it.downloaded + result.id) }
+                // The track joins the session before the result reads as added.
                 onTrack(track)
+                searchState.update { it?.copy(downloading = null, downloaded = it.downloaded + result.id) }
             } catch (error: IOException) {
                 searchState.update { it?.copy(downloading = null, downloadError = messageOf(error, "The subtitle could not be downloaded.")) }
             }
@@ -131,14 +132,14 @@ class SubtitleTools(private val api: PlaybackApi, private val scope: CoroutineSc
         }
     }
 
-    /** A finished job hands its track over once, in the same update that marks it done. */
+    /** A finished job hands its track over once, before the state marks it done. */
     private fun apply(job: SubtitleSyncJob) {
-        syncState.value = SubtitleSyncState(job)
         val track = job.track
         if (job.state == SyncState.DONE && track != null && handedOver != job.taskId) {
             handedOver = job.taskId
             onTrack(track)
         }
+        syncState.value = SubtitleSyncState(job)
     }
 
     /** Another item started, so the search and the sync of the last one are dropped. */

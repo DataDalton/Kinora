@@ -445,7 +445,7 @@ class PlayerToolsTest {
         server.on("POST", "/parties/1/move", code = 403) { """{"detail":"Only the host can move the party."}""" }
         val starter = PartyStarter(server.parties, scope) {}
         starter.addTo(1, "movie", 40)
-        assertEquals(1L, starter.start.await { it.queuedIn != null }.queuedIn)
+        assertEquals(1L, starter.start.await { it.queuedIn != null && !it.starting }.queuedIn)
         starter.playIn(1, "movie", 40)
         assertEquals("Only the host can move the party.", starter.start.await { it.error != null }.error)
         assertEquals("Then the next 3 episodes", startQueueLabel(EpisodeChoice.NextThree))
