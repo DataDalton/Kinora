@@ -5,6 +5,7 @@ import {
 	useCallback,
 	useContext,
 	useMemo,
+	useState,
 	useSyncExternalStore,
 	ReactNode,
 } from "react";
@@ -27,15 +28,37 @@ const sidebarStore = createLocalStorageStore<boolean>({
 	serialize: (collapsed) => collapsed.toString(),
 });
 
+// A screen wide enough for the sidebar but short, such as a phone held sideways.
+const SHORT_SCREEN_QUERY = "(min-width: 768px) and (max-height: 500px)";
+
+function subscribeShortScreen(listener: () => void) {
+	const query = window.matchMedia?.(SHORT_SCREEN_QUERY);
+	query?.addEventListener("change", listener);
+	return () => query?.removeEventListener("change", listener);
+}
+
+const isShortScreen = () =>
+	window.matchMedia?.(SHORT_SCREEN_QUERY).matches ?? false;
+
 export function SidebarProvider({ children }: { children: ReactNode }) {
-	const collapsed = useSyncExternalStore(
+	const saved = useSyncExternalStore(
 		sidebarStore.subscribe,
 		sidebarStore.getSnapshot,
 		sidebarStore.getServerSnapshot,
 	);
+	const shortScreen = useSyncExternalStore(
+		subscribeShortScreen,
+		isShortScreen,
+		() => false,
+	);
+	// A short screen starts with the sidebar collapsed, which leaves the page most of the
+	// width. Opening it there lasts until the page reloads and leaves the saved choice alone.
+	const [shortScreenCollapsed, setShortScreenCollapsed] = useState(true);
+	const collapsed = shortScreen ? shortScreenCollapsed : saved;
 
 	const toggleCollapsed = useCallback(() => {
-		sidebarStore.set(!sidebarStore.getSnapshot());
+		if (isShortScreen()) setShortScreenCollapsed((current) => !current);
+		else sidebarStore.set(!sidebarStore.getSnapshot());
 	}, []);
 
 	const value = useMemo(

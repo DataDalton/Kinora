@@ -65,14 +65,22 @@ export default function PageHeader({
 			>
 				<div
 					className={
-						children ? "flex justify-between items-start" : ""
+						children
+							? "flex flex-wrap justify-between items-start gap-4"
+							: ""
 					}
 				>
-					<div>
+					{/* The basis lets the actions drop below the title on a narrow screen. */}
+					<div
+						className="min-w-0"
+						style={children ? { flex: "1 1 16rem" } : undefined}
+					>
 						<h1 className="text-4xl font-bold mb-2">{title}</h1>
 						<p className="text-muted-foreground">{description}</p>
 					</div>
-					{children && <div className="flex gap-2">{children}</div>}
+					{children && (
+						<div className="flex flex-wrap gap-2">{children}</div>
+					)}
 				</div>
 			</div>
 		</div>

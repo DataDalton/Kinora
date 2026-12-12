@@ -43,7 +43,7 @@ function CapacityTable({ run }: { run: BenchmarkRun }) {
 	if (!run.capacity.length) return null;
 	return (
 		<div className="overflow-x-auto mb-4">
-			<table className="w-full">
+			<table className="stack-table w-full">
 				<thead className="bg-accent/50">
 					<tr>
 						<th className={headerCell}>Kind</th>
@@ -87,7 +87,7 @@ function TestTable({ run }: { run: BenchmarkRun }) {
 	if (!run.tests.length) return null;
 	return (
 		<div className="overflow-x-auto">
-			<table className="w-full">
+			<table className="stack-table w-full">
 				<thead className="bg-accent/50">
 					<tr>
 						<th className={headerCell}>Test</th>

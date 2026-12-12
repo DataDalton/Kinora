@@ -1412,7 +1412,7 @@ export default function MediaDetailModal({
 					className="fixed inset-0 backdrop-blur-sm bg-background/50 z-[60] flex items-center justify-center p-4"
 					{...addBackdropProps}
 				>
-					<div className="bg-background rounded-lg max-w-2xl w-full border border-border shadow-2xl p-6">
+					<div className="bg-background rounded-lg max-w-2xl w-full border border-border shadow-2xl p-6 max-h-[90vh] overflow-y-auto">
 						<h2 className="text-2xl font-bold mb-4">
 							Add to Library
 						</h2>
@@ -1785,7 +1785,7 @@ export default function MediaDetailModal({
 					className="fixed inset-0 backdrop-blur-sm bg-background/50 z-[60] flex items-center justify-center p-4"
 					{...requestBackdropProps}
 				>
-					<div className="bg-background rounded-lg max-w-md w-full border border-border shadow-2xl p-6">
+					<div className="bg-background rounded-lg max-w-md w-full border border-border shadow-2xl p-6 max-h-[90vh] overflow-y-auto">
 						<h2 className="text-2xl font-bold mb-2">
 							Request {mediaDetails.title || mediaDetails.name}
 						</h2>

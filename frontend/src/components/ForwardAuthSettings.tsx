@@ -205,7 +205,7 @@ export default function ForwardAuthSettings() {
 								e.key === "Enter" && handleAddProxy()
 							}
 							placeholder="e.g., 172.18.0.1 or 10.0.0.0/8"
-							className="flex-1 px-4 py-2 border border-border bg-background text-foreground rounded-lg focus:ring-2 focus:ring-primary"
+							className="flex-1 min-w-0 px-4 py-2 border border-border bg-background text-foreground rounded-lg focus:ring-2 focus:ring-primary"
 						/>
 						<button
 							onClick={handleAddProxy}

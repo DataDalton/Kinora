@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { LogIn, Loader2, Film, Globe, Smartphone } from "lucide-react";
@@ -34,6 +34,9 @@ export function safeNextPath(value: string | null): string {
 	if (value.includes("\\") || value.startsWith("/login")) return "/";
 	return value;
 }
+
+// How long a complete authenticator code waits for more typing before it is sent.
+const AUTHENTICATOR_SUBMIT_DELAY_MS = 500;
 
 export default function LoginPage() {
 	const router = useRouter();
@@ -173,7 +176,7 @@ export default function LoginPage() {
 		}
 	};
 
-	const handleVerify2FA = async () => {
+	const handleVerify2FA = async (code: string = totpCode) => {
 		setLoading(true);
 		setError("");
 
@@ -181,7 +184,7 @@ export default function LoginPage() {
 			const response = await api.post("/auth/verify-2fa", {
 				username,
 				login_token: loginToken,
-				code: totpCode || undefined,
+				code: code || undefined,
 			});
 
 			const { access_token, refresh_token } = response.data;
@@ -197,6 +200,33 @@ export default function LoginPage() {
 			setLoading(false);
 		}
 	};
+
+	// A complete code submits without a press of the button. An authenticator code waits a
+	// moment first, since a backup code can begin with as many digits and is still being typed.
+	// A code that was already sent is not sent again until it changes.
+	const verifyRef = useRef(handleVerify2FA);
+	const sentCodeRef = useRef("");
+	useEffect(() => {
+		verifyRef.current = handleVerify2FA;
+	});
+	useEffect(() => {
+		if (
+			totpCode.length === 0 ||
+			totpCode === sentCodeRef.current ||
+			!isCompleteTwoFactorCode(totpCode, codeLengths)
+		) {
+			return;
+		}
+		const delay =
+			totpCode.length === codeLengths.backupCodeLength
+				? 0
+				: AUTHENTICATOR_SUBMIT_DELAY_MS;
+		const timer = setTimeout(() => {
+			sentCodeRef.current = totpCode;
+			verifyRef.current(totpCode);
+		}, delay);
+		return () => clearTimeout(timer);
+	}, [totpCode, codeLengths]);
 
 	const handleWebAuthnAuth = async () => {
 		setLoading(true);
@@ -511,6 +541,19 @@ export default function LoginPage() {
 											type="text"
 											autoComplete="one-time-code"
 											autoCapitalize="characters"
+											enterKeyHint="go"
+											onKeyDown={(event) => {
+												if (
+													event.key === "Enter" &&
+													!loading &&
+													isCompleteTwoFactorCode(
+														totpCode,
+														codeLengths,
+													)
+												) {
+													handleVerify2FA();
+												}
+											}}
 											value={totpCode}
 											onChange={(e) =>
 												setTotpCode(
@@ -540,7 +583,7 @@ export default function LoginPage() {
 									</div>
 									<button
 										type="button"
-										onClick={handleVerify2FA}
+										onClick={() => handleVerify2FA()}
 										disabled={
 											loading ||
 											!isCompleteTwoFactorCode(

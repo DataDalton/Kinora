@@ -1728,7 +1728,7 @@ export default function InteractiveSearchModal({
 					{...pendingDownloadBackdropProps}
 				>
 					<div
-						className="w-full max-w-md rounded-lg border border-border bg-card p-5 shadow-xl"
+						className="w-full max-w-md rounded-lg border border-border bg-card p-5 shadow-xl max-h-[90vh] overflow-y-auto"
 						onClick={(e) => e.stopPropagation()}
 					>
 						<h3 className="text-base font-semibold mb-1">

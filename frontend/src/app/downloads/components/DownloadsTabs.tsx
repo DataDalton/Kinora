@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useEffect, useRef } from "react";
 import { usePathname } from "next/navigation";
 import { useQuery } from "@tanstack/react-query";
 import { Activity, Inbox, Archive, Settings } from "lucide-react";
@@ -32,8 +33,25 @@ export default function DownloadsTabs() {
 	});
 	const importCount = importItems?.length ?? 0;
 
+	// Brings the open tab into view where the bar is wider than the screen.
+	const activeTabRef = useRef<HTMLAnchorElement>(null);
+	useEffect(() => {
+		activeTabRef.current?.scrollIntoView?.({
+			block: "nearest",
+			inline: "nearest",
+		});
+	}, [pathname]);
+
 	return (
-		<div className="flex gap-1 border-b border-border">
+		// Scrolls sideways on a narrow screen, so the tabs never widen the page.
+		<div
+			className="flex gap-1 border-b border-border"
+			style={{
+				overflowX: "auto",
+				overflowY: "hidden",
+				scrollbarWidth: "none",
+			}}
+		>
 			{TABS.map((tab) => {
 				const active = pathname === tab.href;
 				const badge = tab.badgeKey === "import" ? importCount : 0;
@@ -41,13 +59,14 @@ export default function DownloadsTabs() {
 					<Link
 						key={tab.href}
 						href={tab.href}
-						className={`relative flex items-center gap-2 px-4 py-3 text-sm font-medium border-b-2 -mb-px transition ${
+						ref={active ? activeTabRef : undefined}
+						className={`relative shrink-0 whitespace-nowrap flex items-center gap-2 px-3 py-3 text-sm font-medium border-b-2 transition ${
 							active
 								? "border-primary text-foreground"
 								: "border-transparent text-muted-foreground hover:text-foreground hover:border-border"
 						}`}
 					>
-						<tab.icon className="w-4 h-4" />
+						<tab.icon className="w-4 h-4 hidden sm:block" />
 						{tab.label}
 						{badge > 0 && (
 							<span className="ml-1 bg-amber-500 text-white text-xs rounded-full h-5 min-w-5 px-1.5 flex items-center justify-center font-medium">

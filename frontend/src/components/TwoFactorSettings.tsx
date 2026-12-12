@@ -371,14 +371,22 @@ export default function TwoFactorSettings() {
 								<input
 									type="text"
 									value={verifyCode}
-									onChange={(e) =>
-										setVerifyCode(
-											e.target.value.replace(
-												/[^0-9]/g,
-												"",
-											),
-										)
-									}
+									onChange={(e) => {
+										const next = e.target.value.replace(
+											/[^0-9]/g,
+											"",
+										);
+										setVerifyCode(next);
+										// The last digit sends the code.
+										if (
+											next.length ===
+												codeLengths.totpCodeLength &&
+											next !== verifyCode &&
+											!verifyTOTPMutation.isPending
+										) {
+											verifyTOTPMutation.mutate(next);
+										}
+									}}
 									inputMode="numeric"
 									autoComplete="one-time-code"
 									placeholder={"0".repeat(
@@ -506,7 +514,7 @@ export default function TwoFactorSettings() {
 									setWebauthnName(e.target.value)
 								}
 								placeholder="Key name (optional)"
-								className="flex-1 px-4 py-2 border border-border bg-background text-foreground rounded-lg focus:ring-2 focus:ring-primary"
+								className="flex-1 min-w-0 px-4 py-2 border border-border bg-background text-foreground rounded-lg focus:ring-2 focus:ring-primary"
 							/>
 							<button
 								onClick={() =>
@@ -535,7 +543,7 @@ export default function TwoFactorSettings() {
 					className="fixed inset-0 backdrop-blur-sm bg-background/50 z-50 flex items-center justify-center p-4"
 					{...disableBackdropProps}
 				>
-					<div className="bg-background rounded-lg max-w-md w-full border border-border shadow-2xl p-6">
+					<div className="bg-background rounded-lg max-w-md w-full border border-border shadow-2xl p-6 max-h-[90vh] overflow-y-auto">
 						<h2 className="text-2xl font-bold mb-4">
 							Disable TOTP
 						</h2>

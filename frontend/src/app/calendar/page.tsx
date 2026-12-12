@@ -484,7 +484,7 @@ function CalendarContent() {
 
 			<div className={`${pageWidthClass("wide")} py-8`}>
 				{/* Range navigation and view switch */}
-				<div className="flex flex-col md:flex-row md:items-center gap-4 mb-6">
+				<div className="flex flex-wrap items-center gap-4 mb-6">
 					<div className="flex items-center gap-2">
 						<button
 							onClick={() => step(-1)}
@@ -507,7 +507,12 @@ function CalendarContent() {
 							<ChevronRight className="w-4 h-4" />
 						</button>
 					</div>
-					<h2 className="text-2xl font-bold flex-1">{rangeLabel}</h2>
+					<h2
+						className="text-2xl font-bold min-w-0"
+						style={{ flex: "1 1 12rem" }}
+					>
+						{rangeLabel}
+					</h2>
 					<div className="flex gap-2">
 						<button
 							onClick={() => viewStore.set("month")}

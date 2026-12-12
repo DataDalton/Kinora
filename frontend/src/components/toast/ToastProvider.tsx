@@ -144,6 +144,9 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 					<section
 						aria-label="Notifications"
 						className="pointer-events-none fixed right-4 bottom-4 left-4 z-100 flex flex-col gap-2.5 sm:left-auto sm:w-95"
+						style={{
+							bottom: "calc(1rem + var(--tabbar) + var(--below-bars))",
+						}}
 					>
 						{waitingCount > 0 && (
 							<div className="pointer-events-auto flex items-center gap-2 self-end rounded-full border border-border bg-card px-3 py-1 text-xs text-muted-foreground shadow-lg">

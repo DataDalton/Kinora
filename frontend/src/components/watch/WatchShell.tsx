@@ -39,7 +39,10 @@ export default function WatchShell({ children }: { children: ReactNode }) {
 			ref={containerRef}
 			data-watch-root
 			className="min-h-full"
-			style={{ paddingBottom: musicPlayer.current ? 96 : 0 }}
+			style={{
+				paddingTop: "var(--safe-top)",
+				paddingBottom: musicPlayer.current ? 96 : 0,
+			}}
 		>
 			<WatchStyles />
 			{loading ? (

@@ -478,12 +478,14 @@ export default function MoviesPage() {
 										key={collectionId}
 										className="space-y-3"
 									>
-										<div className="flex items-center gap-3 pb-2 border-b border-border">
-											<Layers className="w-5 h-5 text-primary" />
-											<h2 className="text-lg font-semibold">
+										<div className="flex flex-wrap items-center gap-x-3 gap-y-1 pb-2 border-b border-border">
+											{/* The icon rides inside the heading, so a long name wraps under
+											    itself and the count and controls drop to the next line. */}
+											<h2 className="text-lg font-semibold min-w-0 max-w-full flex items-center gap-3">
+												<Layers className="w-5 h-5 shrink-0 text-primary" />
 												{collection.name}
 											</h2>
-											<span className="text-sm text-muted-foreground">
+											<span className="text-sm text-muted-foreground whitespace-nowrap">
 												({collection.movies.length}{" "}
 												movies)
 											</span>

@@ -161,7 +161,7 @@ function AddMachineDialog({
 				role="dialog"
 				aria-modal="true"
 				aria-label="Add a machine"
-				className="bg-background rounded-lg max-w-2xl w-full border border-border shadow-2xl p-6"
+				className="bg-background rounded-lg max-w-2xl w-full border border-border shadow-2xl p-6 max-h-[90vh] overflow-y-auto"
 			>
 				<div className="flex items-center justify-between mb-4">
 					<h2 className="text-xl font-bold">Add a machine</h2>

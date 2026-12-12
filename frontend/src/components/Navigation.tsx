@@ -21,6 +21,7 @@ import {
 	Wrench,
 	Inbox,
 	Download,
+	Menu,
 	MonitorPlay,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
@@ -42,6 +43,9 @@ interface NavLink {
 	visible: boolean;
 	badge?: number;
 }
+
+// Sections shown in the phone tab bar, beside its More button.
+const TAB_BAR_LINKS = 4;
 
 export default function Navigation() {
 	const router = useRouter();
@@ -74,6 +78,32 @@ export default function Navigation() {
 			.split("; ")
 			.some((row) => row.startsWith("access_token="));
 	const showsBar = hasSession && !matchesPath(pathname, openPaths);
+
+	// The phone tab bar is fixed to the bottom edge. This mark on the root element lets the
+	// stylesheet reserve its height under the page, the music bar and pop-up messages.
+	const tabBarShown =
+		showsBar &&
+		!covered &&
+		pathname !== "/login" &&
+		pathname !== "/register";
+	useEffect(() => {
+		const root = document.documentElement;
+		if (tabBarShown) root.dataset.tabbar = "";
+		else delete root.dataset.tabbar;
+		return () => {
+			delete root.dataset.tabbar;
+		};
+	}, [tabBarShown]);
+
+	// Escape closes the phone menu, which is also how the back gesture closes it.
+	useEffect(() => {
+		if (!mobileMenuOpen) return;
+		const onKeyDown = (event: KeyboardEvent) => {
+			if (event.key === "Escape") setMobileMenuOpen(false);
+		};
+		document.addEventListener("keydown", onKeyDown);
+		return () => document.removeEventListener("keydown", onKeyDown);
+	}, [mobileMenuOpen]);
 
 	// One link per media library, from the scopes the backend serves.
 	const { data: mediaCatalog } = useMediaTypes(showsBar);
@@ -281,6 +311,30 @@ export default function Navigation() {
 		}))
 		.filter((section) => section.links.length > 0);
 
+	// The phone tab bar holds the sections opened most, in this order, and More opens the
+	// full menu. A section the account cannot see gives its place to the next one.
+	const visibleLinks = navSections.flatMap((section) => section.links);
+	const tabLinks = [
+		"/",
+		...libraryLinks
+			.filter((link) => link.visible)
+			.slice(0, 2)
+			.map((link) => link.href),
+		"/downloads",
+		"/requests",
+		"/discover",
+		"/calendar",
+		"/activity",
+	]
+		.map((href) => visibleLinks.find((link) => link.href === href))
+		.filter((link): link is NavLink => link !== undefined)
+		.slice(0, TAB_BAR_LINKS);
+	// A tab stays lit on the pages under it, such as a movie's own page under Movies.
+	const isTabActive = (path: string) =>
+		path === "/"
+			? pathname === "/"
+			: pathname === path || pathname.startsWith(`${path}/`);
+
 	if (!mounted) return null;
 
 	const token = document.cookie
@@ -308,7 +362,11 @@ export default function Navigation() {
 							Kinora
 						</Link>
 					)}
-					<div className="flex items-center gap-1 ml-auto">
+					{/* Collapsed, the three buttons stack, since side by side they are wider
+					    than the bar. */}
+					<div
+						className={`flex gap-1 ${collapsed ? "flex-col items-center mx-auto" : "items-center ml-auto"}`}
+					>
 						<Link
 							href="/watch"
 							className="p-2 rounded-lg hover:bg-accent transition cursor-pointer"
@@ -318,7 +376,7 @@ export default function Navigation() {
 							<MonitorPlay className="w-5 h-5" />
 						</Link>
 						{hasPermission("system.downloads") && (
-							<NotificationBell collapsed={collapsed} />
+							<NotificationBell />
 						)}
 						<button
 							onClick={toggleCollapsed}
@@ -614,7 +672,14 @@ export default function Navigation() {
 			</aside>
 
 			{/* Mobile Top Nav */}
-			<nav className="md:hidden bg-background text-card-foreground shadow-lg border-b-2 border-border fixed top-0 left-0 right-0 z-50">
+			<nav
+				className="md:hidden bg-background text-card-foreground shadow-lg border-b-2 border-border fixed top-0 left-0 right-0 z-50"
+				style={{
+					paddingTop: "var(--safe-top)",
+					paddingLeft: "var(--safe-left)",
+					paddingRight: "var(--safe-right)",
+				}}
+			>
 				<div className="flex justify-between items-center h-16 px-4">
 					<Link href="/" className="text-xl font-bold logo-gradient">
 						Kinora
@@ -635,6 +700,10 @@ export default function Navigation() {
 						<button
 							onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
 							className="p-2 rounded-md hover:bg-accent cursor-pointer"
+							aria-label={
+								mobileMenuOpen ? "Close menu" : "Open menu"
+							}
+							aria-expanded={mobileMenuOpen}
 						>
 							<svg
 								className="w-6 h-6"
@@ -664,8 +733,22 @@ export default function Navigation() {
 
 				{/* Mobile Menu */}
 				{mobileMenuOpen && (
-					<div className="border-t-2 border-border bg-background">
-						<div className="px-2 pt-2 pb-3 space-y-4 max-h-[calc(100vh-4rem)] overflow-y-auto">
+					<div
+						data-back-closes
+						className="border-t-2 border-border bg-background"
+					>
+						{/* Sized to the visible screen, so the last items are reachable while the
+						    browser's own bars are showing. */}
+						<div
+							className="px-2 pt-2 pb-3 space-y-4 max-h-[calc(100vh-4rem)] overflow-y-auto"
+							style={{
+								maxHeight:
+									"calc(100dvh - 4rem - var(--safe-top) - var(--tabbar))",
+								paddingBottom:
+									"calc(0.75rem + var(--safe-bottom))",
+								overscrollBehavior: "contain",
+							}}
+						>
 							{navSections.map((section) => (
 								<div key={section.label}>
 									<h3 className="px-3 mb-2 text-xs font-semibold text-muted-foreground uppercase tracking-wider">
@@ -760,6 +843,83 @@ export default function Navigation() {
 						</div>
 					</div>
 				)}
+			</nav>
+
+			{/* Phone tab bar */}
+			<nav
+				aria-label="Main sections"
+				className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-background text-card-foreground border-t-2 border-border"
+				style={{
+					paddingBottom: "var(--safe-bottom)",
+					paddingLeft: "var(--safe-left)",
+					paddingRight: "var(--safe-right)",
+				}}
+			>
+				<div className="flex" style={{ height: "3.5rem" }}>
+					{tabLinks.map((link) => {
+						const active =
+							!mobileMenuOpen && isTabActive(link.href);
+						return (
+							<Link
+								key={link.href}
+								href={link.href}
+								onClick={() => setMobileMenuOpen(false)}
+								aria-current={active ? "page" : undefined}
+								className={`flex-1 min-w-0 flex flex-col items-center justify-center gap-1 transition ${
+									active
+										? "text-primary"
+										: "text-muted-foreground hover:text-foreground"
+								}`}
+							>
+								<span className="relative">
+									<link.icon className="w-5 h-5" />
+									{link.badge !== undefined &&
+										link.badge > 0 && (
+											<span
+												className="absolute bg-red-500 text-white rounded-full flex items-center justify-center font-medium"
+												style={{
+													top: -6,
+													right: -10,
+													minWidth: 16,
+													height: 16,
+													padding: "0 4px",
+													fontSize: 10,
+												}}
+											>
+												{link.badge > 99
+													? "99+"
+													: link.badge}
+											</span>
+										)}
+								</span>
+								<span
+									className="font-medium truncate max-w-full px-1"
+									style={{ fontSize: 11, lineHeight: 1 }}
+								>
+									{link.label}
+								</span>
+							</Link>
+						);
+					})}
+					<button
+						type="button"
+						onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
+						aria-expanded={mobileMenuOpen}
+						className={`flex-1 min-w-0 flex flex-col items-center justify-center gap-1 transition cursor-pointer ${
+							mobileMenuOpen
+								? "text-primary"
+								: "text-muted-foreground hover:text-foreground"
+						}`}
+					>
+						<Menu className="w-5 h-5" />
+						<span
+							className="font-medium"
+							style={{ fontSize: 11, lineHeight: 1 }}
+						>
+							More
+						</span>
+					</button>
+				</div>
 			</nav>
 		</>
 	);

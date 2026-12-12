@@ -84,7 +84,7 @@ export default function IndexerTestPanel({
 
 			{result.results.length > 0 && (
 				<div className="overflow-x-auto">
-					<table className="w-full text-xs">
+					<table className="stack-table w-full text-xs">
 						<thead>
 							<tr className="text-left text-muted-foreground border-b border-border">
 								<th className="py-1 pr-3 font-medium">Title</th>

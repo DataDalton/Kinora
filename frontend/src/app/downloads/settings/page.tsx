@@ -159,9 +159,12 @@ function Row({
 	}
 
 	return (
-		<div className="flex items-center justify-between gap-6 py-4">
-			{labelBlock}
-			<div className="shrink-0 flex flex-wrap items-center justify-end gap-2">
+		<div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 py-4">
+			{/* The basis keeps the label beside its control until the row is too narrow for both. */}
+			<div className="min-w-0" style={{ flex: "1 1 14rem" }}>
+				{labelBlock}
+			</div>
+			<div className="flex flex-wrap items-center justify-end gap-2">
 				{children}
 			</div>
 		</div>
@@ -438,7 +441,7 @@ function SliderWithInput({
 				step={step ?? 1}
 				value={Math.min(Math.max(value, min), max)}
 				onChange={(e) => onChange(parseFloat(e.target.value))}
-				className="flex-1 accent-primary cursor-pointer"
+				className="flex-1 min-w-0 accent-primary cursor-pointer"
 			/>
 			<div className="flex items-center gap-1.5 shrink-0">
 				<input
@@ -839,7 +842,7 @@ function LimitSlider({
 					setEditing(false);
 					commit(parseFloat(e.target.value));
 				}}
-				className="flex-1 accent-primary cursor-pointer"
+				className="flex-1 min-w-0 accent-primary cursor-pointer"
 			/>
 			<div className="flex items-center gap-1.5 shrink-0">
 				<input
@@ -2117,7 +2120,7 @@ function DownloadSettingsForm({ settings }: { settings: DownloadSettings }) {
 					className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
 					{...addRuleBackdropProps}
 				>
-					<div className="bg-card text-card-foreground rounded-lg border border-border shadow-xl w-full max-w-md">
+					<div className="bg-card text-card-foreground rounded-lg border border-border shadow-xl w-full max-w-md max-h-[90vh] overflow-y-auto">
 						<div className="flex items-center justify-between px-6 py-4 border-b border-border">
 							<h3 className="text-base font-semibold">
 								{editingId != null
@@ -2232,7 +2235,7 @@ function DownloadSettingsForm({ settings }: { settings: DownloadSettings }) {
 					className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
 					{...pendingNavBackdropProps}
 				>
-					<div className="bg-card text-card-foreground rounded-lg border border-border shadow-xl w-full max-w-md p-6 space-y-4">
+					<div className="bg-card text-card-foreground rounded-lg border border-border shadow-xl w-full max-w-md p-6 space-y-4 max-h-[90vh] overflow-y-auto">
 						<h3 className="text-base font-semibold">
 							Discard unsaved changes?
 						</h3>
@@ -2269,7 +2272,7 @@ function DownloadSettingsForm({ settings }: { settings: DownloadSettings }) {
 					className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
 					{...confirmSaveBackdropProps}
 				>
-					<div className="bg-card text-card-foreground rounded-lg border border-border shadow-xl w-full max-w-md p-6 space-y-4">
+					<div className="bg-card text-card-foreground rounded-lg border border-border shadow-xl w-full max-w-md p-6 space-y-4 max-h-[90vh] overflow-y-auto">
 						<div className="flex items-center gap-2">
 							<AlertTriangle className="w-5 h-5 text-amber-600" />
 							<h3 className="text-base font-semibold">

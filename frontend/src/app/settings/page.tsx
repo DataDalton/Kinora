@@ -1133,10 +1133,10 @@ function SettingsPageContent() {
 	return (
 		<div className="min-h-screen bg-background">
 			<div className="flex">
-				{/* Left Navigation, on screens wider than a phone */}
+				{/* Left Navigation, on screens with room for it beside the app sidebar */}
 				<div
 					data-settings-sidebar
-					className="hidden md:block w-64 shrink-0 bg-card border-r border-border p-6 sticky top-0 h-screen overflow-y-auto"
+					className="settings-sidebar w-64 shrink-0 bg-card border-r border-border p-6 sticky top-0 h-screen overflow-y-auto"
 				>
 					<h2 className="text-xl font-bold mb-6">Settings</h2>
 					<nav className="space-y-4">
@@ -1204,8 +1204,8 @@ function SettingsPageContent() {
 
 				{/* Main Content. min-w-0 keeps wide children such as tab strips inside the window. */}
 				<div className="flex-1 min-w-0">
-					{/* Section picker on phones, where the sidebar does not fit beside the content */}
-					<div className="md:hidden p-4 bg-card border-b border-border">
+					{/* Section picker on phones and tablets, where the sidebar does not fit beside the content */}
+					<div className="settings-picker p-4 bg-card border-b border-border">
 						<SelectDropdown
 							value={selectedSection}
 							onChange={openSection}
@@ -1256,7 +1256,7 @@ function SettingsPageContent() {
 
 									{users && users.length > 0 ? (
 										<div className="bg-card text-card-foreground border border-border rounded-lg overflow-x-auto shadow-sm">
-											<table className="w-full">
+											<table className="stack-table w-full">
 												<thead className="bg-muted">
 													<tr>
 														<th className="px-6 py-3 text-left text-xs font-medium uppercase tracking-wider">
@@ -1896,7 +1896,7 @@ function SettingsPageContent() {
 																		</span>
 																	)}
 																</div>
-																<div className="grid grid-cols-2 gap-2 text-sm">
+																<div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-sm">
 																	<div>
 																		<span className="text-muted-foreground">
 																			Type:
@@ -1911,7 +1911,7 @@ function SettingsPageContent() {
 																		<span className="text-muted-foreground">
 																			Host:
 																		</span>
-																		<span className="ml-2 font-mono text-sm">
+																		<span className="ml-2 font-mono text-sm break-all">
 																			{client.use_ssl
 																				? "https://"
 																				: "http://"}
@@ -2475,7 +2475,7 @@ function SettingsPageContent() {
 					className="fixed inset-0 backdrop-blur-sm bg-background/50 z-50 flex items-center justify-center p-4"
 					{...resetPasswordBackdropProps}
 				>
-					<div className="bg-background rounded-lg max-w-md w-full border border-border shadow-2xl p-6">
+					<div className="bg-background rounded-lg max-w-md w-full border border-border shadow-2xl p-6 max-h-[90vh] overflow-y-auto">
 						<h2 className="text-2xl font-bold mb-4">
 							Reset Password: {selectedUser.username}
 						</h2>

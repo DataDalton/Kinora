@@ -1154,7 +1154,7 @@ export default function TranscodingPage() {
 						className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4"
 						{...deleteConfirmBackdropProps}
 					>
-						<div className="bg-card rounded-lg max-w-md w-full border border-border">
+						<div className="bg-card rounded-lg max-w-md w-full border border-border max-h-[90vh] overflow-y-auto">
 							<div className="p-6">
 								<h2 className="text-xl font-bold mb-2">
 									Confirm Deletion
@@ -1275,7 +1275,7 @@ function JobCreationModal({
 								value={inputPath}
 								onChange={(e) => setInputPath(e.target.value)}
 								placeholder="/media/movies/Movie.mkv"
-								className="flex-1 px-3 py-2 border border-border rounded-lg bg-background"
+								className="flex-1 min-w-0 px-3 py-2 border border-border rounded-lg bg-background"
 								required
 							/>
 							<button

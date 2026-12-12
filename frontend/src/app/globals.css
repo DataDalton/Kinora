@@ -31,9 +31,189 @@ html {
 	color-scheme: dark;
 }
 
+/* Space taken by a notch, a status bar or a home indicator. Zero on screens without one. */
+:root {
+	--safe-top: env(safe-area-inset-top, 0px);
+	--safe-bottom: env(safe-area-inset-bottom, 0px);
+	--safe-left: env(safe-area-inset-left, 0px);
+	--safe-right: env(safe-area-inset-right, 0px);
+	/* Height of the phone tab bar, and the space left below the lowest bar. Without the
+	   tab bar the lowest bar itself clears the home indicator. */
+	--tabbar: 0px;
+	--below-bars: var(--safe-bottom);
+}
+
+/* Navigation marks the root element while the phone tab bar is on screen. */
+@media (max-width: 767px) {
+	:root[data-tabbar] {
+		--tabbar: calc(3.5rem + var(--safe-bottom));
+		--below-bars: 0px;
+	}
+}
+
 body {
 	background-color: var(--color-background);
 	color: var(--color-foreground);
+	/* A word longer than its line, such as an address or a release name, breaks onto the
+	   next line, so it never widens the page past the screen. */
+	overflow-wrap: break-word;
+	padding-left: var(--safe-left);
+	padding-right: var(--safe-right);
+}
+
+/* The page content starts below the phone navigation bar, which is fixed to the top. */
+@media (max-width: 767px) {
+	.app-main {
+		margin-top: calc(4rem + var(--safe-top));
+		padding-bottom: var(--tabbar);
+	}
+}
+
+/* The settings section list shows as a sidebar where the screen has room for it beside
+   the app sidebar, and as a picker above the section everywhere narrower. */
+.settings-sidebar {
+	display: none;
+}
+@media (min-width: 1024px) {
+	.settings-sidebar {
+		display: block;
+	}
+	.settings-picker {
+		display: none;
+	}
+}
+
+/* On a phone a stack-table shows each row as a card. Every value sits beside its column
+   name, which TableCardLabels copies into data-label. */
+@media (max-width: 639px) {
+	table.stack-table,
+	table.stack-table tbody,
+	table.stack-table tr,
+	table.stack-table td {
+		display: block;
+		width: 100%;
+	}
+	table.stack-table thead {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+	}
+	table.stack-table tr {
+		padding: 0.75rem 1rem;
+		border-bottom: 1px solid var(--color-border);
+	}
+	table.stack-table tbody tr:last-child {
+		border-bottom: 0;
+	}
+	table.stack-table td {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 1rem;
+		padding: 0.25rem 0;
+		text-align: right;
+		white-space: normal;
+		min-width: 0;
+	}
+	table.stack-table td::before {
+		content: attr(data-label);
+		flex-shrink: 0;
+		font-size: 0.75rem;
+		font-weight: 500;
+		text-transform: uppercase;
+		letter-spacing: 0.05em;
+		text-align: left;
+		color: var(--color-muted-foreground);
+	}
+	table.stack-table td[data-label=""],
+	table.stack-table td:not([data-label]) {
+		justify-content: flex-end;
+	}
+	table.stack-table td[data-label=""]::before,
+	table.stack-table td:not([data-label])::before {
+		content: none;
+	}
+}
+
+/* On a phone a dialog rises from the bottom edge at full width, with its buttons in reach
+   of a thumb, and scrolls within the visible screen. */
+@media (max-width: 639px) {
+	.fixed.inset-0.flex.items-center.justify-center:has(> [class*="max-w-"]) {
+		align-items: flex-end;
+		padding: 0;
+	}
+	.fixed.inset-0.flex.items-center.justify-center > [class*="max-w-"] {
+		width: 100%;
+		max-width: 100%;
+		max-height: calc(100dvh - 2rem - var(--safe-top));
+		margin: 0;
+		overflow-y: auto;
+		overscroll-behavior: contain;
+		border-bottom-left-radius: 0;
+		border-bottom-right-radius: 0;
+		border-bottom: var(--safe-bottom) solid transparent;
+	}
+}
+
+/* On a short screen, such as a phone held sideways, a dialog stays within the visible
+   height and scrolls inside it. */
+@media (max-height: 600px) {
+	.fixed.inset-0.flex.items-center.justify-center > [class*="max-w-"] {
+		max-height: calc(100dvh - 1rem);
+		overflow-y: auto;
+		overscroll-behavior: contain;
+	}
+}
+
+/* Dialogs sized by screen height follow the visible height, which on a phone shrinks while
+   the browser's own bars are showing. */
+@supports (height: 100dvh) {
+	.max-h-\[90vh\] {
+		max-height: 90dvh;
+	}
+	.max-h-\[80vh\] {
+		max-height: 80dvh;
+	}
+}
+
+/* iOS zooms the page when a focused field's text is smaller than this size. Fields that
+   set a small text size get the size that avoids the zoom on touch screens. */
+@media (pointer: coarse) {
+	@layer base {
+		input:not([type="checkbox"], [type="radio"], [type="range"]),
+		textarea,
+		select {
+			font-size: 16px;
+		}
+	}
+	input.text-xs,
+	input.text-sm,
+	textarea.text-xs,
+	textarea.text-sm,
+	select.text-xs,
+	select.text-sm {
+		font-size: 16px;
+	}
+}
+
+/* Icon buttons with little padding get a larger tap area on touch screens. */
+@media (pointer: coarse) {
+	button.p-0\.5,
+	button.p-1,
+	button.p-1\.5 {
+		min-width: 36px;
+		min-height: 36px;
+		justify-content: center;
+	}
+	/* Small text chips and range buttons grow to a height a finger can hit. */
+	button.px-2.py-1.text-xs:not(.hidden),
+	a.px-2.py-1.text-xs:not(.hidden) {
+		min-height: 32px;
+		display: inline-flex;
+		align-items: center;
+	}
 }
 
 /* Tailwind v4 dropped the pointer cursor on buttons, so any enabled button that does not

@@ -23,6 +23,9 @@ export const metadata: Metadata = {
 
 export const viewport: Viewport = {
 	themeColor: "#0a0a0a",
+	// The page draws under a notch and the home indicator, and the --safe-* variables in
+	// globals.css keep bars and content clear of them.
+	viewportFit: "cover",
 };
 
 export default function RootLayout({

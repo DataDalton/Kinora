@@ -301,7 +301,7 @@ export default function IndexersSection({
 										</div>
 										<div className="flex items-center gap-3 flex-shrink-0">
 											<div
-												className="flex items-center gap-1 text-xs text-muted-foreground"
+												className="flex items-center gap-1 py-2 text-xs text-muted-foreground"
 												title="Search"
 											>
 												<Search className="w-3.5 h-3.5" />

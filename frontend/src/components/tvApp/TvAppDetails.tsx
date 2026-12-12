@@ -234,7 +234,7 @@ function ReleaseCard({
 				className={
 					watch
 						? "flex flex-wrap gap-8 items-center"
-						: "flex flex-col md:flex-row gap-6 items-center"
+						: "flex flex-wrap gap-6 items-center justify-center"
 				}
 			>
 				{release.qrCode && (
@@ -247,7 +247,9 @@ function ReleaseCard({
 							className="rounded-2xl"
 							style={{
 								width: "min(320px, 70vw)",
-								height: "min(320px, 70vw)",
+								maxWidth: "100%",
+								height: "auto",
+								aspectRatio: "1 / 1",
 								imageRendering: "pixelated",
 								background: "#ffffff",
 							}}
@@ -259,7 +261,7 @@ function ReleaseCard({
 				)}
 				<div
 					className="flex-1 min-w-0 space-y-4 w-full"
-					style={watch ? { flex: "1 1 360px" } : undefined}
+					style={{ flex: watch ? "1 1 360px" : "1 1 280px" }}
 				>
 					<div>
 						<p className="text-sm text-muted-foreground">
@@ -314,9 +316,9 @@ function ReleaseCard({
 						{release.downloadUrl && (
 							<a
 								href={release.downloadUrl}
-								className="inline-flex items-center gap-2 px-4 py-2 bg-primary text-primary-foreground rounded-lg hover:bg-primary/90 transition text-sm cursor-pointer"
+								className="inline-flex items-center gap-2 px-4 py-2 bg-primary text-primary-foreground rounded-lg hover:bg-primary/90 transition text-sm cursor-pointer max-w-full break-all"
 							>
-								<Download className="w-4 h-4" />
+								<Download className="w-4 h-4 shrink-0" />
 								Download {release.fileName}
 							</a>
 						)}
@@ -469,7 +471,7 @@ function ReleaseSource({ layout }: { layout: TvAppLayout }) {
 					onChange={(event) => setDraft(event.target.value)}
 					aria-label="GitHub repository"
 					spellCheck={false}
-					className="w-64 px-3 py-2 rounded-lg bg-background border border-border text-sm focus:outline-none"
+					className="w-64 max-w-full px-3 py-2 rounded-lg bg-background border border-border text-sm focus:outline-none"
 				/>
 				<button
 					type="submit"

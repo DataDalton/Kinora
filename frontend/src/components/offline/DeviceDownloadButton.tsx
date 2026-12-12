@@ -168,7 +168,7 @@ export function DownloadDialog({
 				role="dialog"
 				aria-modal="true"
 				aria-label="Download to this device"
-				className="bg-background rounded-lg max-w-md w-full border border-border shadow-2xl p-6 space-y-4"
+				className="bg-background rounded-lg max-w-md w-full border border-border shadow-2xl p-6 space-y-4 max-h-[90vh] overflow-y-auto"
 			>
 				<div className="flex items-start gap-3">
 					<HardDriveDownload className="w-6 h-6 text-primary shrink-0" />

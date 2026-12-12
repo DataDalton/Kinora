@@ -203,7 +203,7 @@ function StopDialog({
 			className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4"
 			{...backdropProps}
 		>
-			<div className="bg-card rounded-lg max-w-md w-full border border-border">
+			<div className="bg-card rounded-lg max-w-md w-full border border-border max-h-[90vh] overflow-y-auto">
 				<div className="p-6">
 					<h2 className="text-xl font-bold mb-2">Stop playback</h2>
 					<p className="text-muted-foreground mb-4">

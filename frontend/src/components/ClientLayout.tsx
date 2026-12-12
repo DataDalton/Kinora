@@ -9,6 +9,9 @@ import { RealtimeProvider } from "@/contexts/RealtimeContext";
 import { ToastProvider } from "@/components/toast/ToastProvider";
 import Navigation from "@/components/Navigation";
 import ServiceWorkerRegistrar from "@/components/ServiceWorkerRegistrar";
+import TableCardLabels from "./TableCardLabels";
+import BackClosesOverlays from "./BackClosesOverlays";
+import PullToRefresh from "./PullToRefresh";
 import OfflineAgent from "@/components/offline/OfflineAgent";
 import {
 	MusicPlayerProvider,
@@ -35,7 +38,7 @@ function MainContent({ children }: { children: ReactNode }) {
 
 	return (
 		<main
-			className={`flex-1 min-w-0 transition-all duration-300 mt-16 md:mt-0 ${collapsed ? "md:ml-20" : "md:ml-64"}`}
+			className={`app-main flex-1 min-w-0 transition-all duration-300 mt-16 md:mt-0 ${collapsed ? "md:ml-20" : "md:ml-64"}`}
 		>
 			{children}
 		</main>
@@ -46,12 +49,15 @@ export function ClientLayout({ children }: { children: ReactNode }) {
 	return (
 		<ThemeProvider>
 			<ServiceWorkerRegistrar />
+			<TableCardLabels />
+			<BackClosesOverlays />
 			<OfflineAgent />
 			<PermissionProvider>
 				{/* Outside RealtimeProvider so server notifications can raise toasts. */}
 				<ToastProvider>
 					<RealtimeProvider>
 						<PartyInviteToasts />
+						<PullToRefresh />
 						<SidebarProvider>
 							{/* The music queue lives here so it keeps playing across pages. */}
 							<MusicPlayerProvider>

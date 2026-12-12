@@ -152,6 +152,10 @@ function isCurrent(pathname: string, href: string): boolean {
 	return pathname === href || pathname.startsWith(`${href}/`);
 }
 
+// Where the profile menu opens below the bar, and the space it keeps above the bottom of the screen.
+const PROFILE_MENU_TOP = 64;
+const PROFILE_MENU_BOTTOM_GAP = 16;
+
 function ProfileMenu({
 	profile,
 	onClose,
@@ -186,7 +190,17 @@ function ProfileMenu({
 				aria-modal="true"
 				aria-label="Profile menu"
 				className="absolute bg-card text-card-foreground border border-border rounded-xl shadow-2xl p-2"
-				style={{ top: 64, right: "var(--watch-gutter)", width: 260 }}
+				// On a phone the menu also holds the pages the bar has no room for, so it
+				// scrolls inside the screen and never grows wider than it.
+				style={{
+					top: `calc(${PROFILE_MENU_TOP}px + var(--safe-top))`,
+					right: "var(--watch-gutter)",
+					width: 260,
+					maxWidth: "calc(100vw - 2 * var(--watch-gutter))",
+					maxHeight: `calc(100dvh - ${PROFILE_MENU_TOP + PROFILE_MENU_BOTTOM_GAP}px - var(--safe-top) - var(--safe-bottom))`,
+					overflowY: "auto",
+					overscrollBehavior: "contain",
+				}}
 			>
 				{profile && (
 					<div className="flex items-center gap-3 px-4 py-3 border-b border-border mb-1">
@@ -321,6 +335,7 @@ export default function WatchTopBar({
 			className="fixed top-0 left-0 right-0 z-30"
 			style={{
 				background: scrolled ? BAR_SCROLLED : BAR_AT_TOP,
+				paddingTop: "var(--safe-top)",
 			}}
 		>
 			<style>{TOP_BAR_CSS}</style>

@@ -45,6 +45,20 @@ const primaryButtonClass =
 const secondaryButtonClass =
 	"w-full flex items-center justify-center gap-2 py-3 px-4 rounded-lg bg-background border-2 border-input text-foreground font-medium text-base hover:bg-accent hover:border-primary focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 disabled:opacity-50 disabled:cursor-not-allowed transition-all cursor-pointer";
 
+// Whether the device types with an on-screen keyboard of its own, read from its primary pointer.
+function useTouchKeyboard(): boolean {
+	const [touch, setTouch] = useState(false);
+	useEffect(() => {
+		if (typeof window.matchMedia !== "function") return;
+		const query = window.matchMedia("(pointer: coarse)");
+		const update = () => setTouch(query.matches);
+		update();
+		query.addEventListener("change", update);
+		return () => query.removeEventListener("change", update);
+	}, []);
+	return touch;
+}
+
 function isTextField(element: Element | null): boolean {
 	return (
 		element instanceof HTMLInputElement ||
@@ -63,6 +77,9 @@ interface CodeEntryProps {
 // and the arrow keys of a remote.
 function CodeEntry({ code, onChange, onSubmit, error }: CodeEntryProps) {
 	const complete = code.length === USER_CODE_LENGTH;
+	// A phone or tablet types the code with its own keyboard, so the keypad is left out there.
+	// A TV browser driven by a remote has no keyboard and keeps it.
+	const touchKeyboard = useTouchKeyboard();
 	const codeRef = useRef(code);
 	const changeRef = useRef(onChange);
 	const submitRef = useRef(onSubmit);
@@ -118,6 +135,9 @@ function CodeEntry({ code, onChange, onSubmit, error }: CodeEntryProps) {
 					type="text"
 					autoComplete="off"
 					autoCapitalize="characters"
+					autoCorrect="off"
+					enterKeyHint="go"
+					autoFocus={touchKeyboard}
 					spellCheck={false}
 					value={formatUserCode(code)}
 					onChange={(event) =>
@@ -141,57 +161,79 @@ function CodeEntry({ code, onChange, onSubmit, error }: CodeEntryProps) {
 				{error ?? ""}
 			</p>
 
-			<div
-				className="grid gap-3"
-				style={{ gridTemplateColumns: "repeat(6, minmax(0, 1fr))" }}
-			>
-				{USER_CODE_ALPHABET.split("").map((character, index) => (
-					<button
-						key={character}
-						type="button"
-						onClick={() =>
-							onChange(normalizeUserCode(code + character))
-						}
-						disabled={complete}
-						data-spatial-default={index === 0 || undefined}
-						className={keyClass}
-						style={keyStyle}
-					>
-						{character}
-					</button>
-				))}
-			</div>
-			<div className="grid grid-cols-3 gap-3">
-				<button
-					type="button"
-					onClick={() => onChange("")}
-					disabled={code.length === 0}
-					className={keyClass}
-					style={keyStyle}
-					aria-label="Clear the code"
-				>
-					<X className="w-6 h-6" />
-				</button>
-				<button
-					type="button"
-					onClick={() => onChange(code.slice(0, -1))}
-					disabled={code.length === 0}
-					className={keyClass}
-					style={keyStyle}
-					aria-label="Delete last character"
-				>
-					<Delete className="w-6 h-6" />
-				</button>
+			{touchKeyboard && (
 				<button
 					type="submit"
 					disabled={!complete}
-					className="flex items-center justify-center rounded-xl bg-primary text-primary-foreground hover:opacity-90 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-					style={keyStyle}
-					aria-label="Continue"
+					className={primaryButtonClass}
 				>
-					<ArrowRight className="w-6 h-6" />
+					Continue
+					<ArrowRight className="w-5 h-5" />
 				</button>
-			</div>
+			)}
+			{!touchKeyboard && (
+				<>
+					<div
+						className="grid gap-3"
+						style={{
+							gridTemplateColumns: "repeat(6, minmax(0, 1fr))",
+						}}
+					>
+						{USER_CODE_ALPHABET.split("").map(
+							(character, index) => (
+								<button
+									key={character}
+									type="button"
+									onClick={() =>
+										onChange(
+											normalizeUserCode(code + character),
+										)
+									}
+									disabled={complete}
+									data-spatial-default={
+										index === 0 || undefined
+									}
+									className={keyClass}
+									style={keyStyle}
+								>
+									{character}
+								</button>
+							),
+						)}
+					</div>
+					<div className="grid grid-cols-3 gap-3">
+						<button
+							type="button"
+							onClick={() => onChange("")}
+							disabled={code.length === 0}
+							className={keyClass}
+							style={keyStyle}
+							aria-label="Clear the code"
+						>
+							<X className="w-6 h-6" />
+						</button>
+						<button
+							type="button"
+							onClick={() => onChange(code.slice(0, -1))}
+							disabled={code.length === 0}
+							className={keyClass}
+							style={keyStyle}
+							aria-label="Delete last character"
+						>
+							<Delete className="w-6 h-6" />
+						</button>
+						<button
+							type="submit"
+							disabled={!complete}
+							className="flex items-center justify-center rounded-xl bg-primary text-primary-foreground hover:opacity-90 transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+							style={keyStyle}
+							aria-label="Continue"
+						>
+							<ArrowRight className="w-6 h-6" />
+						</button>
+					</div>
+				</>
+			)}
 		</form>
 	);
 }
@@ -542,6 +584,14 @@ export default function LinkPage() {
 				onChange={(next) => {
 					setEntryError(null);
 					setCode(next);
+					// The last character sends the code. A full code that was
+					// refused stays in the field and is not sent again by itself.
+					if (
+						next.length === USER_CODE_LENGTH &&
+						code.length < USER_CODE_LENGTH
+					) {
+						setSubmitted(next);
+					}
 				}}
 				onSubmit={() => setSubmitted(code)}
 				error={entryError}

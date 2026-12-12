@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useLayoutEffect } from "react";
 import Link from "next/link";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bell, Check, Trash2 } from "lucide-react";
@@ -16,17 +16,40 @@ import { relativeTime } from "@/lib/format";
 import { usePermissions } from "@/contexts/PermissionContext";
 import { useShellCovered } from "@/lib/shellCover";
 
-export default function NotificationBell({
-	collapsed,
-}: {
-	collapsed?: boolean;
-}) {
+// The width of the notification panel, and the space it keeps from the edge of the screen.
+const PANEL_WIDTH = 320;
+const PANEL_EDGE_GAP = 8;
+
+export default function NotificationBell() {
 	const queryClient = useQueryClient();
 	// Notifications are shared by every user, so only administrators delete them.
 	const { hasPermission } = usePermissions();
 	const canDelete = hasPermission("system.admin");
 	const [open, setOpen] = useState(false);
 	const ref = useRef<HTMLDivElement>(null);
+	// How far the panel is moved left so it stays on screen. The bell sits at the right
+	// edge of the phone header, where a panel opening to the right would run off it.
+	const [panelShift, setPanelShift] = useState(0);
+	useLayoutEffect(() => {
+		if (!open || !ref.current) return;
+		const place = () => {
+			if (!ref.current) return;
+			const viewportWidth = document.documentElement.clientWidth;
+			const panelWidth = Math.min(
+				PANEL_WIDTH,
+				viewportWidth - 2 * PANEL_EDGE_GAP,
+			);
+			const left = ref.current.getBoundingClientRect().left;
+			const overflow =
+				left + panelWidth - (viewportWidth - PANEL_EDGE_GAP);
+			setPanelShift(
+				Math.max(0, Math.min(overflow, left - PANEL_EDGE_GAP)),
+			);
+		};
+		place();
+		window.addEventListener("resize", place);
+		return () => window.removeEventListener("resize", place);
+	}, [open]);
 
 	// The player and Watch mode cover the bell, so it stops fetching until they close.
 	const covered = useShellCovered();
@@ -94,9 +117,12 @@ export default function NotificationBell({
 
 			{open && (
 				<div
-					className={`absolute top-full mt-2 z-[70] w-80 max-w-[85vw] bg-card text-card-foreground rounded-lg shadow-2xl border border-border ${
-						collapsed ? "left-0" : "left-0"
-					}`}
+					className="absolute top-full mt-2 z-[70] bg-card text-card-foreground rounded-lg shadow-2xl border border-border"
+					style={{
+						left: -panelShift,
+						width: PANEL_WIDTH,
+						maxWidth: `calc(100vw - ${2 * PANEL_EDGE_GAP}px)`,
+					}}
 				>
 					<div className="flex items-center justify-between px-4 py-3 border-b border-border">
 						<span className="font-semibold text-sm">

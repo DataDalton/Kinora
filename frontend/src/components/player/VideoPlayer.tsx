@@ -18,6 +18,7 @@ import {
 	Captions,
 	CaptionsOff,
 	Ellipsis,
+	FastForward,
 	Headphones,
 	Loader2,
 	Maximize,
@@ -95,7 +96,7 @@ import {
 	type SessionReporter,
 } from "@/lib/playback/sessionReporter";
 import { clamp, formatTimecode } from "@/lib/playback/time";
-import { PLAYBACK_SPEEDS } from "@/lib/playback/labels";
+import { PLAYBACK_SPEEDS, speedLabel } from "@/lib/playback/labels";
 import { useVolumeSetting, volumeStore } from "@/lib/playback/volumeStore";
 import { useIsHydrated } from "@/lib/useIsHydrated";
 import PlayOnButton from "@/components/remote/PlayOnButton";
@@ -212,6 +213,11 @@ const CONTROLS_HIDE_MS = 3000;
 const OFFSET_NOTICE_MS = 1500;
 // A second tap on the same side within this time seeks, on touch screens.
 const DOUBLE_TAP_MS = 300;
+// A touch held on the picture this long plays at HOLD_SPEED_RATE until it lifts.
+const HOLD_SPEED_MS = 500;
+const HOLD_SPEED_RATE = 2;
+// A touch that moves further than this before the hold begins is a drag, and never a hold.
+const HOLD_MOVE_PX = 10;
 // Mouse events browsers send after a touch within this time are ignored.
 const TOUCH_MOUSE_MS = 800;
 // Space kept above the second subtitle while the top bar shows.
@@ -589,6 +595,18 @@ export default function VideoPlayer({
 	const surfaceRef = useRef<HTMLDivElement>(null);
 	const tapRef = useRef<{ at: number; zone: TapZone } | null>(null);
 	const tapTimerRef = useRef<number | null>(null);
+	// Holding a finger on the picture plays faster until it lifts. The timer runs while a
+	// touch waits to become a hold, and the ref keeps where it began and the speed to return to.
+	const [holdSpeed, setHoldSpeed] = useState(false);
+	const holdTimerRef = useRef<number | null>(null);
+	const holdRef = useRef({ x: 0, y: 0, active: false, rate: 1 });
+	useEffect(
+		() => () => {
+			if (holdTimerRef.current !== null)
+				window.clearTimeout(holdTimerRef.current);
+		},
+		[],
+	);
 	const lastTouchAtRef = useRef(0);
 
 	const duration = session?.duration || mediaDuration;
@@ -1778,6 +1796,40 @@ export default function VideoPlayer({
 			toggleControls();
 		}, DOUBLE_TAP_MS);
 	};
+	const cancelHoldTimer = () => {
+		if (holdTimerRef.current === null) return;
+		window.clearTimeout(holdTimerRef.current);
+		holdTimerRef.current = null;
+	};
+	// A watch party shares one speed, so a hold there would speed up everyone. A paused
+	// video has nothing to speed up, and a long press on it opens the menu as before.
+	const startHold = (event: ReactPointerEvent<HTMLDivElement>) => {
+		const video = videoRef.current;
+		if (party || !video || video.paused) return;
+		cancelHoldTimer();
+		holdRef.current = {
+			x: event.clientX,
+			y: event.clientY,
+			active: false,
+			rate: playbackRate,
+		};
+		holdTimerRef.current = window.setTimeout(() => {
+			holdTimerRef.current = null;
+			holdRef.current.active = true;
+			setPlaybackRate(HOLD_SPEED_RATE);
+			setHoldSpeed(true);
+		}, HOLD_SPEED_MS);
+	};
+	// Ends a hold or a touch still waiting to become one. True when a hold was running, in
+	// which case lifting the finger is not a tap.
+	const endHold = () => {
+		cancelHoldTimer();
+		if (!holdRef.current.active) return false;
+		holdRef.current.active = false;
+		setPlaybackRate(holdRef.current.rate);
+		setHoldSpeed(false);
+		return true;
+	};
 	const recentTouch = () =>
 		Date.now() - lastTouchAtRef.current < TOUCH_MOUSE_MS;
 
@@ -1837,6 +1889,9 @@ export default function VideoPlayer({
 				// Text fields keep the browser's own menu for paste.
 				if (isTypingTarget(event.target)) return;
 				event.preventDefault();
+				// A long press that is a hold for speed opens no menu.
+				if (holdTimerRef.current !== null || holdRef.current.active)
+					return;
 				openContextMenu(event);
 			}}
 			style={{
@@ -1932,8 +1987,22 @@ export default function VideoPlayer({
 				ref={surfaceRef}
 				className="absolute inset-0"
 				data-testid="player-surface"
+				style={{ touchAction: "none" }}
+				onPointerDown={(event) => {
+					if (event.pointerType === "touch") startHold(event);
+				}}
+				onPointerMove={(event) => {
+					if (holdTimerRef.current === null) return;
+					const moved = Math.hypot(
+						event.clientX - holdRef.current.x,
+						event.clientY - holdRef.current.y,
+					);
+					if (moved > HOLD_MOVE_PX) cancelHoldTimer();
+				}}
+				onPointerCancel={endHold}
 				onPointerUp={(event) => {
-					if (event.pointerType === "touch") tapSurface(event);
+					if (event.pointerType !== "touch") return;
+					if (!endHold()) tapSurface(event);
 				}}
 				onClick={() => {
 					if (recentTouch()) return;
@@ -1945,6 +2014,19 @@ export default function VideoPlayer({
 				}}
 			/>
 
+			{holdSpeed && (
+				<div
+					className="absolute left-0 right-0 flex justify-center pointer-events-none"
+					style={{ top: "calc(1rem + var(--safe-top))" }}
+					role="status"
+					data-testid="hold-speed"
+				>
+					<span className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-black/70 text-white text-sm font-medium">
+						<FastForward className="w-4 h-4" />
+						{speedLabel(HOLD_SPEED_RATE)}
+					</span>
+				</div>
+			)}
 			{offsetPresence.mounted && offsetText && (
 				<div
 					className="absolute left-0 right-0 flex justify-center pointer-events-none"
@@ -2137,6 +2219,9 @@ export default function VideoPlayer({
 				className={`${FADE_CLASS} absolute top-0 left-0 right-0 px-4 pt-4 flex items-start gap-3`}
 				style={{
 					...fadeStyle(controlsShown, 0, -12, CONTROLS_FADE_MS),
+					paddingTop: "calc(1rem + var(--safe-top))",
+					paddingLeft: "calc(1rem + var(--safe-left))",
+					paddingRight: "calc(1rem + var(--safe-right))",
 					right: partyPanelInset,
 					paddingBottom: 48,
 					backgroundImage:
@@ -2179,6 +2264,9 @@ export default function VideoPlayer({
 				className={`${FADE_CLASS} absolute bottom-0 left-0 right-0 bg-gradient-to-t from-black/90 via-black/40 to-transparent px-4 pb-4`}
 				style={{
 					...fadeStyle(controlsShown, 0, 12, CONTROLS_FADE_MS),
+					paddingBottom: "calc(1rem + var(--safe-bottom))",
+					paddingLeft: "calc(1rem + var(--safe-left))",
+					paddingRight: "calc(1rem + var(--safe-right))",
 					right: partyPanelInset,
 					paddingTop: 64,
 				}}

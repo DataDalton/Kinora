@@ -535,7 +535,7 @@ function ExtensionSection({
 						}
 					}}
 					placeholder="e.g., .mkv"
-					className="flex-1 px-3 py-2 border-input bg-background text-foreground border rounded-lg text-sm"
+					className="flex-1 min-w-0 px-3 py-2 border-input bg-background text-foreground border rounded-lg text-sm"
 				/>
 				<button
 					type="button"

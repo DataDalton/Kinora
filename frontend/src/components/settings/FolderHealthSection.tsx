@@ -130,8 +130,8 @@ export default function FolderHealthSection() {
 			<div className="px-6 py-8">
 				<div>
 					{/* Controls */}
-					<div className="flex items-center justify-between mb-6">
-						<div className="flex items-center gap-4">
+					<div className="flex flex-wrap items-center justify-between gap-3 mb-6">
+						<div className="flex flex-wrap items-center gap-4">
 							<button
 								onClick={handleManualRefresh}
 								disabled={isLoading}
@@ -406,7 +406,7 @@ export default function FolderHealthSection() {
 							</h2>
 							<Link
 								href="/settings/root-folders"
-								className="text-sm text-primary hover:underline"
+								className="text-sm text-primary hover:underline py-2"
 							>
 								Manage Folders
 							</Link>
@@ -430,8 +430,8 @@ export default function FolderHealthSection() {
 								</Link>
 							</div>
 						) : (
-							<div className="bg-card border border-border rounded-lg overflow-hidden">
-								<table className="w-full">
+							<div className="bg-card border border-border rounded-lg overflow-x-auto">
+								<table className="stack-table w-full">
 									<thead className="bg-muted">
 										<tr>
 											<th className="px-4 py-3 text-left text-xs font-medium uppercase tracking-wider">

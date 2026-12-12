@@ -513,12 +513,12 @@ export default function RootFoldersSection() {
 			<div className="px-6 py-8">
 				<div>
 					{/* Media Type Tabs */}
-					<div className="flex gap-2 mb-6">
+					<div className="flex flex-wrap gap-2 mb-6">
 						{mediaTypes.map((type) => (
 							<button
 								key={type.id}
 								onClick={() => setSelectedMediaType(type.id)}
-								className={`px-4 py-2 rounded-lg font-medium transition-colors cursor-pointer ${
+								className={`px-4 py-2 rounded-lg font-medium whitespace-nowrap transition-colors cursor-pointer ${
 									selectedMediaType === type.id
 										? "bg-primary text-primary-foreground"
 										: "bg-muted hover:bg-muted/80 text-foreground"
@@ -818,7 +818,7 @@ export default function RootFoldersSection() {
 												rootPath: e.target.value,
 											})
 										}
-										className="flex-1 px-4 py-3 border border-border bg-background text-foreground rounded-lg focus:ring-2 focus:ring-primary"
+										className="flex-1 min-w-0 px-4 py-3 border border-border bg-background text-foreground rounded-lg focus:ring-2 focus:ring-primary"
 										placeholder="e.g., D:\Media\Movies"
 									/>
 									<button
@@ -847,7 +847,7 @@ export default function RootFoldersSection() {
 												downloadPath: e.target.value,
 											})
 										}
-										className="flex-1 px-4 py-3 border border-border bg-background text-foreground rounded-lg focus:ring-2 focus:ring-primary"
+										className="flex-1 min-w-0 px-4 py-3 border border-border bg-background text-foreground rounded-lg focus:ring-2 focus:ring-primary"
 										placeholder="Auto-generated if empty"
 									/>
 									<button

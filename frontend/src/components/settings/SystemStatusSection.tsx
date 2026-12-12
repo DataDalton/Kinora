@@ -331,7 +331,7 @@ function CeleryTasksTable({ tasks }: { tasks: CeleryTaskStatus[] }) {
 
 	return (
 		<div className="bg-card border border-border rounded-lg overflow-x-auto">
-			<table className="w-full">
+			<table className="stack-table w-full">
 				<thead className="bg-muted">
 					<tr>
 						<th className="px-4 py-3 text-left text-xs font-medium uppercase tracking-wider">
@@ -483,8 +483,8 @@ export default function SystemStatusSection() {
 			<div className={`${pageWidthClass("wide")} py-8`}>
 				<div>
 					{/* Controls */}
-					<div className="flex items-center justify-between mb-6">
-						<div className="flex items-center gap-4">
+					<div className="flex flex-wrap items-center justify-between gap-3 mb-6">
+						<div className="flex flex-wrap items-center gap-4">
 							<button
 								onClick={handleManualRefresh}
 								disabled={isLoading || isRefreshing}

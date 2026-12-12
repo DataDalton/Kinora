@@ -50,6 +50,7 @@ export default function WatchMusicStrip() {
 			<div
 				ref={stripRef}
 				className="fixed bottom-0 left-0 right-0 z-40 bg-card text-card-foreground border-t-2 border-border shadow-2xl"
+				style={{ paddingBottom: "var(--safe-bottom)" }}
 				role="region"
 				aria-label="Music player"
 			>

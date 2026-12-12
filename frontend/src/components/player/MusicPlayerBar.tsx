@@ -56,6 +56,11 @@ export default function MusicPlayerBar() {
 				role="region"
 				aria-label="Music player"
 				className={`fixed bottom-0 left-0 right-0 z-40 h-20 bg-card text-card-foreground border-t-2 border-border shadow-2xl transition-all duration-300 ${collapsed ? "md:ml-20" : "md:ml-64"}`}
+				style={{
+					bottom: "var(--tabbar)",
+					height: "calc(5rem + var(--below-bars))",
+					paddingBottom: "var(--below-bars)",
+				}}
 			>
 				<div className="h-full flex flex-col px-4">
 					<div className="flex items-center gap-2">

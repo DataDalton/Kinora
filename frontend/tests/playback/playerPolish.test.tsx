@@ -311,6 +311,98 @@ describe("touch", () => {
 		await waitFor(() => expect(topBar.style.opacity).toBe("1"));
 		expect(video.paused).toBe(false);
 	});
+
+	// Longer than the time a touch must rest on the picture to count as a hold.
+	const HOLD_WAIT_MS = 700;
+
+	test("holding the picture plays at 2x until the finger lifts", async () => {
+		const { video } = await renderPlayer();
+		act(() => {
+			void video.play();
+		});
+		pressKey(">");
+		const speedBefore = video.playbackRate;
+		expect(speedBefore).not.toBe(2);
+		const target = surface();
+		const timeBefore = video.currentTime;
+
+		vi.useFakeTimers();
+		try {
+			fireEvent.pointerDown(target, {
+				clientX: 150,
+				clientY: 100,
+				pointerType: "touch",
+			});
+			expect(screen.queryByTestId("hold-speed")).toBeNull();
+			act(() => {
+				vi.advanceTimersByTime(HOLD_WAIT_MS);
+			});
+			expect(video.playbackRate).toBe(2);
+			expect(screen.getByTestId("hold-speed").textContent).toBe("2x");
+
+			fireEvent.pointerUp(target, {
+				clientX: 150,
+				clientY: 100,
+				pointerType: "touch",
+			});
+		} finally {
+			vi.useRealTimers();
+		}
+		// The speed chosen before the hold comes back, and lifting is not a tap or a seek.
+		expect(video.playbackRate).toBe(speedBefore);
+		expect(screen.queryByTestId("hold-speed")).toBeNull();
+		expect(video.currentTime).toBe(timeBefore);
+		expect(video.paused).toBe(false);
+	});
+
+	test("a touch that moves or lifts early is not a hold", async () => {
+		const { video } = await renderPlayer();
+		act(() => {
+			void video.play();
+		});
+		const target = surface();
+		vi.useFakeTimers();
+		try {
+			fireEvent.pointerDown(target, {
+				clientX: 150,
+				clientY: 100,
+				pointerType: "touch",
+			});
+			fireEvent.pointerMove(target, {
+				clientX: 150,
+				clientY: 160,
+				pointerType: "touch",
+			});
+			act(() => {
+				vi.advanceTimersByTime(HOLD_WAIT_MS);
+			});
+			expect(video.playbackRate).toBe(1);
+			expect(screen.queryByTestId("hold-speed")).toBeNull();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	test("a paused video does not speed up when held", async () => {
+		const { video } = await renderPlayer();
+		expect(video.paused).toBe(true);
+		const target = surface();
+		vi.useFakeTimers();
+		try {
+			fireEvent.pointerDown(target, {
+				clientX: 150,
+				clientY: 100,
+				pointerType: "touch",
+			});
+			act(() => {
+				vi.advanceTimersByTime(HOLD_WAIT_MS);
+			});
+			expect(video.playbackRate).toBe(1);
+			expect(screen.queryByTestId("hold-speed")).toBeNull();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 });
 
 describe("show preferences", () => {

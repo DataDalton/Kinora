@@ -198,7 +198,7 @@ export default function BlocklistSection() {
 								className="w-full pl-12 pr-4 py-3 bg-card border-2 border-border rounded-lg focus:outline-none focus:border-primary transition-colors"
 							/>
 						</div>
-						<div className="flex gap-2">
+						<div className="flex flex-wrap gap-2">
 							{SCOPE_FILTERS.map((filter) => (
 								<button
 									key={filter.id}
@@ -232,7 +232,7 @@ export default function BlocklistSection() {
 						</div>
 					) : (
 						<div className="bg-card border border-border rounded-lg overflow-x-auto">
-							<table className="w-full">
+							<table className="stack-table w-full">
 								<thead className="bg-muted">
 									<tr>
 										<th className="px-4 py-3 text-left text-xs font-medium uppercase tracking-wider">

@@ -126,10 +126,9 @@ describe("link page", () => {
 		fireEvent.keyDown(document, { key: "Backspace" });
 		expect(field.value).toBe("CDFG-23");
 		fireEvent.keyDown(document, { key: "4" });
+		expect(get).not.toHaveBeenCalledWith("/auth/device/CDFG2346");
+		// The last character sends the code, with no press of Continue.
 		fireEvent.keyDown(document, { key: "6" });
-		expect(field.value).toBe("CDFG-2346");
-
-		fireEvent.click(screen.getByRole("button", { name: "Continue" }));
 		expect(await screen.findByText("Samsung TV")).toBeTruthy();
 		expect(
 			screen.getByText("Samsung Internet on Linux · 10.0.0.5"),
@@ -236,6 +235,59 @@ describe("link page", () => {
 		expect(screen.queryByText("Sign in the TV")).toBeNull();
 		expect(screen.queryByLabelText("Profile for the TV")).toBeNull();
 		expect(screen.getByText("Deny")).toBeTruthy();
+	});
+
+	test("a phone types the code with its own keyboard and gets no keypad", async () => {
+		const matchMedia = window.matchMedia;
+		window.matchMedia = ((query: string) => ({
+			matches: query === "(pointer: coarse)",
+			addEventListener: () => {},
+			removeEventListener: () => {},
+		})) as unknown as typeof window.matchMedia;
+		try {
+			serve();
+			renderWithClient(<LinkPage />);
+			const field = screen.getByLabelText(
+				"Code shown on the TV",
+			) as HTMLInputElement;
+			await waitFor(() =>
+				expect(screen.queryByRole("button", { name: "C" })).toBeNull(),
+			);
+			expect(
+				screen.getByRole("button", { name: /Continue/ }),
+			).toBeTruthy();
+
+			fireEvent.change(field, { target: { value: "cdfg-2346" } });
+			expect(await screen.findByText("Samsung TV")).toBeTruthy();
+		} finally {
+			window.matchMedia = matchMedia;
+		}
+	});
+
+	test("a refused code stays in the field and is not sent again until it changes", async () => {
+		serve();
+		renderWithClient(<LinkPage />);
+		const field = screen.getByLabelText(
+			"Code shown on the TV",
+		) as HTMLInputElement;
+		fireEvent.change(field, { target: { value: "HJKM7899" } });
+		expect(
+			await screen.findByText(
+				"That code is not valid or has expired. Check the code on the TV and try again.",
+			),
+		).toBeTruthy();
+		const requests = get.mock.calls.filter(
+			([url]) => url === "/auth/device/HJKM7899",
+		).length;
+		expect(
+			(screen.getByLabelText("Code shown on the TV") as HTMLInputElement)
+				.value,
+		).toBe("HJKM-7899");
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		expect(
+			get.mock.calls.filter(([url]) => url === "/auth/device/HJKM7899")
+				.length,
+		).toBe(requests);
 	});
 
 	test("goes back to the keypad with the reason when the code is wrong", async () => {

@@ -516,7 +516,7 @@ function InviteMembersDialog({
 				role="dialog"
 				aria-modal="true"
 				aria-label="Invite people"
-				className="bg-background rounded-lg max-w-md w-full border border-border shadow-2xl p-6 space-y-4"
+				className="bg-background rounded-lg max-w-md w-full border border-border shadow-2xl p-6 space-y-4 max-h-[90vh] overflow-y-auto"
 			>
 				<div className="flex items-center justify-between">
 					<h2 className="text-lg font-semibold">Invite people</h2>

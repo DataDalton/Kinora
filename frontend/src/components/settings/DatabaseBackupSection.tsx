@@ -651,7 +651,7 @@ export default function DatabaseBackupSection() {
 											ref={scrollRootRef}
 											className="overflow-x-auto border border-border rounded-lg max-h-[32rem] overflow-y-auto"
 										>
-											<table className="w-full text-xs">
+											<table className="stack-table w-full text-xs">
 												<thead className="bg-muted sticky top-0 z-10">
 													<tr>
 														{tableColumns.map(
