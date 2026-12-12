@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from app.services import rename_plan
 from app.services.download_clients.base import TorrentState
 from app.services.download_clients import qbittorrent
 
@@ -372,3 +373,15 @@ def test_rename_plan_fills_the_air_date_token(tmp_path):
     entries = rename_plan.planRow("show", row, naming, str(tmp_path))
     assert any(e.newPath and e.newPath.endswith("Example Show - 2024-03-05.mkv") for e in entries), entries
     assert "Air Date" in naming_tokens.KNOWN_TOKENS
+
+
+def test_a_rename_removes_only_the_folders_it_emptied(tmp_path):
+    root = tmp_path / "shows"
+    emptied = root / "Old Name" / "Season 01"
+    kept = root / "Other Show" / "Season 01"
+    emptied.mkdir(parents=True)
+    kept.mkdir(parents=True)
+    (kept / "left.mkv").write_bytes(b"x")
+    rename_plan._removeEmptiedFolders([str(emptied / "moved.mkv"), str(kept / "moved.mkv")], [str(root)])
+    assert not (root / "Old Name").exists()
+    assert (kept / "left.mkv").is_file() and root.is_dir()

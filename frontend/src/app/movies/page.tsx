@@ -14,6 +14,7 @@ import { MediaStatusBadge } from "@/components/StatusBadge";
 import { pageWidthClass, posterGridStyle } from "@/lib/pageLayout";
 import GenreFilter, { useGenreFilter } from "@/components/GenreFilter";
 import { REPEATED_PARAMS } from "@/lib/genres";
+import MonitoringOptionsDropdown from "@/components/MonitoringOptionsDropdown";
 
 interface Tag {
 	id: number;
@@ -37,6 +38,13 @@ interface Movie {
 	collection_name?: string | null;
 }
 
+// A TMDB collection the library owns a movie of, with the choice of which of its movies are monitored.
+interface MovieSeries {
+	tmdb_collection_id: number;
+	monitored: boolean;
+	monitoring: "all" | "none" | "future" | "existing";
+}
+
 export default function MoviesPage() {
 	const [page, setPage] = useState(1);
 	const [statusFilter, setStatusFilter] = useState<string>("all");
@@ -53,9 +61,20 @@ export default function MoviesPage() {
 	const queryClient = useQueryClient();
 
 	const { data, isLoading } = useQuery({
-		queryKey: ["movies", page, statusFilter, searchQuery, genreFilter],
+		queryKey: [
+			"movies",
+			page,
+			statusFilter,
+			searchQuery,
+			genreFilter,
+			groupByCollection,
+		],
 		queryFn: async () => {
 			const params: any = { page, limit: 20 };
+			// A grouped page holds whole collections, so none is split over two pages.
+			if (groupByCollection) {
+				params.group_collections = true;
+			}
 			if (statusFilter !== "all") {
 				params.status = statusFilter;
 			}
@@ -97,6 +116,21 @@ export default function MoviesPage() {
 	};
 	// Items removed elsewhere can leave the current page past the last one.
 	if (data && page > totalPages) setPage(totalPages);
+
+	// The monitoring choice of every movie series, by TMDB collection id. A series the sync
+	// has not tracked yet has no entry and shows no control.
+	const { data: seriesData } = useQuery({
+		queryKey: ["movie-series"],
+		queryFn: async () => {
+			const response = await api.get("/movies/series");
+			return response.data;
+		},
+		enabled: groupByCollection,
+	});
+	const seriesById: Record<string, MovieSeries> = {};
+	for (const series of (seriesData?.series || []) as MovieSeries[]) {
+		seriesById[series.tmdb_collection_id.toString()] = series;
+	}
 
 	// Group movies by collection
 	const groupedMovies = () => {
@@ -380,7 +414,11 @@ export default function MoviesPage() {
 						/>
 					</div>
 					<button
-						onClick={() => setGroupByCollection(!groupByCollection)}
+						onClick={() => {
+							// Grouped pages count collections, so the page numbers differ.
+							setGroupByCollection(!groupByCollection);
+							setPage(1);
+						}}
 						className={`flex items-center gap-2 px-4 py-2 rounded-lg font-medium transition cursor-pointer ${
 							groupByCollection
 								? "bg-primary text-primary-foreground shadow-lg"
@@ -449,6 +487,31 @@ export default function MoviesPage() {
 												({collection.movies.length}{" "}
 												movies)
 											</span>
+											{seriesById[collectionId] && (
+												<div className="ml-auto">
+													<MonitoringOptionsDropdown
+														mediaType="movie"
+														mediaId={Number(
+															collectionId,
+														)}
+														currentState={{
+															monitored:
+																seriesById[
+																	collectionId
+																].monitored,
+															upgradeAllowed:
+																null,
+															seasonMonitoring:
+																seriesById[
+																	collectionId
+																].monitoring,
+														}}
+														showSeasonOptions={true}
+														section="monitoring"
+														movieSeries={true}
+													/>
+												</div>
+											)}
 										</div>
 										<div
 											className="grid gap-4"

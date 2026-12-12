@@ -34,7 +34,32 @@ interface MonitoringOptionsDropdownProps {
 	// all shows one control holding every option. monitoring and upgrades split it into
 	// two controls, each with its own button and menu.
 	section?: "all" | "monitoring" | "upgrades";
+	// A movie series reads its monitoring choice the way a show does. mediaId is then the
+	// series' TMDB collection id, and mediaType movie names the permission it needs.
+	movieSeries?: boolean;
 }
+
+// The words the choice of what to monitor uses for the parts of a show and of a movie series.
+const SERIES_WORDS = {
+	seasons: {
+		heading: "Season Monitoring",
+		all: "Monitor All Seasons",
+		allDescription: "Monitor all existing and future seasons",
+		futureDescription: "Only monitor new seasons as they air",
+		existingDescription: "Only monitor currently available seasons",
+		none: "Monitor No Seasons",
+		noneDescription: "Do not monitor any seasons",
+	},
+	movies: {
+		heading: "Series Monitoring",
+		all: "Monitor All Movies",
+		allDescription: "Monitor all released and future movies",
+		futureDescription: "Only monitor new movies as they release",
+		existingDescription: "Only monitor movies already released",
+		none: "Monitor No Movies",
+		noneDescription: "Do not monitor any movies",
+	},
+};
 
 interface MonitoringOption {
 	id: string;
@@ -52,7 +77,9 @@ export default function MonitoringOptionsDropdown({
 	showSeasonOptions = false,
 	onUpdate,
 	section = "all",
+	movieSeries = false,
 }: MonitoringOptionsDropdownProps) {
+	const words = movieSeries ? SERIES_WORDS.movies : SERIES_WORDS.seasons;
 	const [isOpen, setIsOpen] = useState(false);
 	const [buttonRect, setButtonRect] = useState<DOMRect | null>(null);
 	const buttonRef = useRef<HTMLButtonElement>(null);
@@ -74,7 +101,9 @@ export default function MonitoringOptionsDropdown({
 			);
 			// Anime endpoint is singular (/anime/), others are plural (/movies/, /shows/)
 			let endpoint: string;
-			if (isMusicType) {
+			if (movieSeries) {
+				endpoint = `/movies/series/${mediaId}/monitoring`;
+			} else if (isMusicType) {
 				endpoint = `/music/${mediaType}s/${mediaId}/monitoring`;
 			} else if (mediaType === "anime") {
 				endpoint = `/anime/${mediaId}/monitoring`;
@@ -89,6 +118,9 @@ export default function MonitoringOptionsDropdown({
 			// Monitoring cascades to seasons and episodes, and the library list and
 			// dashboard show the monitored state, so every view of the item refetches.
 			invalidateMediaItem(queryClient, mediaType, mediaId);
+			if (movieSeries) {
+				queryClient.invalidateQueries({ queryKey: ["movie-series"] });
+			}
 			onUpdate?.(newState);
 		},
 	});
@@ -197,8 +229,8 @@ export default function MonitoringOptionsDropdown({
 		? [
 				{
 					id: "all",
-					label: "Monitor All Seasons",
-					description: "Monitor all existing and future seasons",
+					label: words.all,
+					description: words.allDescription,
 					icon: <CalendarCheck className="w-4 h-4" />,
 					action: () => handleSeasonMonitoring("all"),
 					active: currentState.seasonMonitoring === "all",
@@ -206,7 +238,7 @@ export default function MonitoringOptionsDropdown({
 				{
 					id: "future",
 					label: "Monitor Future Only",
-					description: "Only monitor new seasons as they air",
+					description: words.futureDescription,
 					icon: <Calendar className="w-4 h-4" />,
 					action: () => handleSeasonMonitoring("future"),
 					active: currentState.seasonMonitoring === "future",
@@ -214,15 +246,15 @@ export default function MonitoringOptionsDropdown({
 				{
 					id: "existing",
 					label: "Monitor Existing Only",
-					description: "Only monitor currently available seasons",
+					description: words.existingDescription,
 					icon: <CalendarCheck className="w-4 h-4" />,
 					action: () => handleSeasonMonitoring("existing"),
 					active: currentState.seasonMonitoring === "existing",
 				},
 				{
 					id: "none",
-					label: "Monitor No Seasons",
-					description: "Do not monitor any seasons",
+					label: words.none,
+					description: words.noneDescription,
 					icon: <CalendarX className="w-4 h-4" />,
 					action: () => handleSeasonMonitoring("none"),
 					active: currentState.seasonMonitoring === "none",
@@ -408,7 +440,7 @@ export default function MonitoringOptionsDropdown({
 							seasonOptions.length > 0 && (
 								<div className="border-t border-border p-2">
 									<div className="text-xs font-medium text-muted-foreground px-2 py-1 mb-1">
-										Season Monitoring
+										{words.heading}
 									</div>
 									{seasonOptions.map((option) => (
 										<button

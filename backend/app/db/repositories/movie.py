@@ -25,11 +25,16 @@ class MovieRepository(BaseRepository[Movie]):
         status: Optional[str] = None,
         search: Optional[str] = None,
         genres: Optional[List[str]] = None,
+        groupCollections: bool = False,
     ) -> Dict[str, Any]:
         """
         Fetch movies with their tags in a single query using JSON aggregation. search matches
         the title without regard to case, and every genre in genres must be among the movie's.
         The total counts every movie matching the same filters, so pagination spans the filtered set.
+
+        With groupCollections a page holds whole groups, a group being every matching movie of
+        one collection or a single movie outside any. limit, offset and the total then count
+        groups, so a collection is never split over two pages.
         """
         conditions = []
         filterParams: List[Any] = []
@@ -59,7 +64,33 @@ class MovieRepository(BaseRepository[Movie]):
             LIMIT ${limitParam} OFFSET ${limitParam + 1}
         """
 
-        total = await self.conn.fetchval(f"SELECT COUNT(*) FROM movies m {whereClause}", *filterParams)
+        groupKey = "COALESCE('c' || m.collection_id, 'm' || m.id)"
+        if groupCollections:
+            # A group sorts by its newest movie, and its movies stay together in that order.
+            query = f"""
+                WITH matching AS (
+                    SELECT m.*, {groupKey} AS group_key FROM movies m {whereClause}
+                ),
+                paged AS (
+                    SELECT group_key, MAX(created_at) AS newest FROM matching
+                    GROUP BY group_key ORDER BY newest DESC, group_key
+                    LIMIT ${limitParam} OFFSET ${limitParam + 1}
+                )
+                SELECT m.*,
+                       COALESCE(
+                       (SELECT json_agg(json_build_object('id', t.id, 'name', t.name, 'color', t.color))
+                        FROM media_tags mt JOIN tags t ON t.id = mt.tag_id
+                        WHERE mt.media_id = m.id AND mt.media_type = 'movie'),
+                       '[]'::json
+                   ) as tags
+                FROM matching m JOIN paged ON paged.group_key = m.group_key
+                ORDER BY paged.newest DESC, m.group_key, m.created_at DESC
+            """
+            total = await self.conn.fetchval(
+                f"SELECT COUNT(DISTINCT {groupKey}) FROM movies m {whereClause}", *filterParams
+            )
+        else:
+            total = await self.conn.fetchval(f"SELECT COUNT(*) FROM movies m {whereClause}", *filterParams)
 
         rows = await self.conn.fetch(query, *filterParams, limit, offset)
         movies = [dict(row) for row in rows]

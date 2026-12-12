@@ -234,3 +234,9 @@ def test_episode_title_ends_at_the_release_tags():
         "Show (2022) - S03E03 - The Secret Fire [WEBDL-2160p][EAC3 5.1][x265]-Group.mkv"
     )
     assert (parsed["season"], parsed["episode"], parsed["episode_title"]) == (3, 3, "The Secret Fire")
+
+
+def test_a_part_number_is_read_ahead_of_bracketed_release_tags():
+    name = "Star Wars Rebels (2014) - S02E20 - Twilight of the Apprentice 2 [Bluray-1080p][AC3 5.1][x265]-RCVR.mkv"
+    ref = episode_matching.parseFile(name)
+    assert (ref.title, episode_matching.trailingNumber(ref.title)) == ("Twilight of the Apprentice 2", 2)

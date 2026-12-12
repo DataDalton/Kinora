@@ -969,6 +969,12 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
                     episodeInfo["air_date"] = await naming_tokens.episodeAirDate(
                         conn, media_id, episodeInfo["season_number"], episodeInfo["episode_number"]
                     )
+                    episodeInfo["episode_title"] = (
+                        await naming_tokens.episodeTitle(
+                            conn, media_id, episodeInfo["season_number"], episodeInfo["episode_number"]
+                        )
+                        or episodeInfo["episode_title"]
+                    )
                     nameContext = await naming_tokens.buildContext(
                         naming_tokens.build_show_context, showRow, episodeInfo, source_path, Path(source_path).name
                     )

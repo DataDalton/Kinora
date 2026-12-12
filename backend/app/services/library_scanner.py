@@ -4,15 +4,28 @@ Recursively scans directories, extracts metadata, and prepares files for import.
 """
 
 import os
+import re
 from typing import List, Dict, Any, Optional
 from pathlib import Path
 import logging
 
-from app.services import extras_detection
+from app.services import extras_detection, file_types
 from app.services.metadata_extractor import MetadataExtractor
 from app.services.filename_parser import FilenameParser
 
 logger = logging.getLogger(__name__)
+
+_FOLDER_YEAR = re.compile(r"\(((?:19|20)\d{2})\)")
+
+
+def _folderYear(file_path: str) -> Optional[int]:
+    """The year in parentheses on the folder holding a file or on the one above it, the nearer one winning."""
+    folder = os.path.dirname(file_path)
+    for name in (os.path.basename(folder), os.path.basename(os.path.dirname(folder))):
+        found = _FOLDER_YEAR.search(name)
+        if found:
+            return int(found.group(1))
+    return None
 
 
 class LibraryScanner:
@@ -69,6 +82,14 @@ class LibraryScanner:
         logger.info(f"Scan complete. Found {len(scanned_files)} media files")
         return scanned_files
 
+    def _namesEpisode(self, file_path: str, media_type: str) -> bool:
+        """Whether the file name carries an episode number."""
+        name = os.path.basename(file_path)
+        parsed = (
+            self.filename_parser.parse_anime(name) if media_type == "anime" else self.filename_parser.parse_show(name)
+        )
+        return parsed.get("episode") is not None
+
     def _scan_file(self, file_path: str, media_type: str, skip_samples: bool) -> Optional[Dict[str, Any]]:
         """
         Scan individual file and extract metadata.
@@ -80,8 +101,13 @@ class LibraryScanner:
         if not self.metadata_extractor.is_video_file(file_path):
             return None
 
-        # Skip samples if requested
-        if skip_samples and self.metadata_extractor.is_sample(file_path):
+        # Skip samples if requested. A short special is small too, so a file named as an episode
+        # is judged by its name alone.
+        if skip_samples and (
+            file_types.isSampleName(Path(file_path).stem)
+            if media_type != "movie" and self._namesEpisode(file_path, media_type)
+            else self.metadata_extractor.is_sample(file_path)
+        ):
             logger.debug(f"Skipping sample file: {file_path}")
             return None
 
@@ -106,14 +132,15 @@ class LibraryScanner:
             "media_type": media_type,
         }
 
-        # Title: prefer embedded title, fallback to filename
-        combined_metadata["title"] = (file_metadata.get("title") if file_metadata else None) or filename_metadata.get(
-            "title"
+        # The file name identifies the title. A tag embedded by the release often holds the episode
+        # name or the encode date, so it only stands in when the name gives nothing.
+        combined_metadata["title"] = filename_metadata.get("title") or (
+            file_metadata.get("title") if file_metadata else None
         )
-
-        # Year: prefer embedded year, fallback to filename
-        combined_metadata["year"] = (file_metadata.get("year") if file_metadata else None) or filename_metadata.get(
-            "year"
+        combined_metadata["year"] = (
+            filename_metadata.get("year")
+            or _folderYear(file_path)
+            or (file_metadata.get("year") if file_metadata else None)
         )
 
         # For shows/anime, get season/episode from filename (rarely in file metadata)

@@ -12,6 +12,7 @@ import pytest
 import redis
 
 from app.services import release_vocab
+from app.services.mesh import partitions
 from app.services.download_clients.base import TorrentState
 from app.services.indexers.base import TorrentRelease
 from app.tasks import dispatcher, download_monitor, jobs, mesh_partitions, mesh_peers, mesh_verify, rss_monitor
@@ -243,7 +244,14 @@ def test_partition_upkeep_runs_on_a_direct_connection_and_leaves_no_lock_held(db
     assert len(opened) == 2 and all(conn.is_closed() for conn in opened)
     # A lock left held would make the next pass skip both tables.
     assert not any(entry.get("skipped") for entry in first["tables"] + second["tables"])
-    held = db.execute("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'").fetchone()[0]
+    # Only the upkeep locks of this database count. Other sessions on the server hold advisory locks of their own.
+    upkeepLocks = [partitions._upkeepLock(table) for table in partitions.TABLES]
+    held = db.execute(
+        "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objsubid = 1 "
+        "AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) "
+        "AND ((classid::bigint << 32) | objid::bigint) = ANY(%s)",
+        (upkeepLocks,),
+    ).fetchone()[0]
     assert held == 0
 
 

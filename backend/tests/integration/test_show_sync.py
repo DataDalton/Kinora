@@ -169,6 +169,68 @@ async def test_new_rows_take_monitored_from_the_season_monitoring_setting(
     assert {key: row["monitored"] for key, row in rows.items()} == expected
 
 
+@pytest.mark.parametrize(
+    "seasonMonitoring, showMonitored, expected, expectedSeasons",
+    [
+        ("all", True, {(0, 1): True, (1, 1): True, (2, 1): True, (2, 2): True}, {0: True, 1: True, 2: True, 3: True}),
+        ("none", True, {(0, 1): False, (1, 1): False, (2, 1): False, (2, 2): False}, dict.fromkeys(range(4), False)),
+        (
+            "future",
+            True,
+            {(0, 1): False, (1, 1): False, (2, 1): True, (2, 2): True},
+            {0: False, 1: False, 2: True, 3: True},
+        ),
+        (
+            "existing",
+            True,
+            {(0, 1): False, (1, 1): True, (2, 1): False, (2, 2): False},
+            {0: False, 1: True, 2: False, 3: False},
+        ),
+        (
+            "future",
+            False,
+            {(0, 1): False, (1, 1): False, (2, 1): False, (2, 2): False},
+            dict.fromkeys(range(4), False),
+        ),
+    ],
+)
+async def test_a_monitoring_choice_applies_to_the_rows_a_show_already_has(
+    pool, conn, makeShow, seasonMonitoring, showMonitored, expected, expectedSeasons
+):
+    # Every row starts the opposite of what the choice gives it, so each one has to be written.
+    showId = await makeShow(seasonMonitoring, showMonitored)
+    today = date(2024, 6, 1)
+    seasonAirDates = {0: date(2020, 1, 1), 1: date(2023, 1, 1), 2: date(2024, 6, 1), 3: None}
+    episodeAirDates = {(0, 1): date(2024, 7, 1), (1, 1): date(2024, 5, 31), (2, 1): date(2024, 6, 1), (2, 2): None}
+    seasonIds = {}
+    for number, airDate in seasonAirDates.items():
+        seasonIds[number] = await pool.fetchval(
+            "INSERT INTO seasons (show_id, season_number, air_date, monitored) VALUES ($1, $2, $3, $4) RETURNING id",
+            showId,
+            number,
+            airDate,
+            not expectedSeasons[number],
+        )
+    for (season, number), airDate in episodeAirDates.items():
+        await pool.execute(
+            "INSERT INTO episodes (show_id, season_id, season_number, episode_number, air_date, monitored, has_file) "
+            "VALUES ($1, $2, $3, $4, $5, $6, FALSE)",
+            showId,
+            seasonIds[season],
+            season,
+            number,
+            airDate,
+            not expected[(season, number)],
+        )
+
+    await show_sync.applySeasonMonitoring(conn, showId, today)
+
+    rows = await episodes(pool, showId)
+    assert {key: row["monitored"] for key, row in rows.items()} == expected
+    seasons = dict(await pool.fetch("SELECT season_number, monitored FROM seasons WHERE show_id = $1", showId))
+    assert seasons == expectedSeasons
+
+
 async def test_resync_adds_new_episodes_and_keeps_files_and_monitored_choices(pool, conn, fakeTmdb, makeShow):
     seasonsOf(fakeTmdb, {1: 2})
     showId = await makeShow()
@@ -361,6 +423,42 @@ async def makeAnime(pool):
     yield make
     await pool.execute("DELETE FROM anime_episodes WHERE anime_id = ANY($1)", created)
     await pool.execute("DELETE FROM anime WHERE id = ANY($1)", created)
+
+
+@pytest.mark.parametrize(
+    "episodeMonitoring, animeMonitored, expected",
+    [
+        ("all", True, {1: True, 2: True, 3: True}),
+        ("none", True, {1: False, 2: False, 3: False}),
+        ("future", True, {1: False, 2: True, 3: True}),
+        ("existing", True, {1: True, 2: False, 3: False}),
+        ("all", False, {1: False, 2: False, 3: False}),
+    ],
+)
+async def test_an_anime_monitoring_choice_applies_to_the_episodes_it_already_has(
+    pool, conn, makeAnime, episodeMonitoring, animeMonitored, expected
+):
+    animeId = await makeAnime()
+    await pool.execute(
+        "UPDATE anime SET monitored = $2, episode_monitoring = $3 WHERE id = $1",
+        animeId,
+        animeMonitored,
+        episodeMonitoring,
+    )
+    for number, airDate in {1: date(2024, 5, 31), 2: date(2024, 6, 1), 3: None}.items():
+        await pool.execute(
+            "INSERT INTO anime_episodes (anime_id, episode_number, air_date, monitored, has_file) "
+            "VALUES ($1, $2, $3, $4, FALSE)",
+            animeId,
+            number,
+            airDate,
+            not expected[number],
+        )
+
+    await anime_sync.applyEpisodeMonitoring(conn, animeId, date(2024, 6, 1))
+
+    rows = await pool.fetch("SELECT episode_number, monitored FROM anime_episodes WHERE anime_id = $1", animeId)
+    assert dict(rows) == expected
 
 
 async def test_anime_sync_writes_a_row_per_episode_and_keeps_files(pool, conn, monkeypatch, makeAnime):

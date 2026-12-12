@@ -206,6 +206,8 @@ async def asyncRefreshAllMetadata():
                                 last_air_date = COALESCE($8, last_air_date),
                                 number_of_seasons = COALESCE($9, number_of_seasons),
                                 number_of_episodes = COALESCE($10, number_of_episodes),
+                                imdb_id = COALESCE(imdb_id, $11),
+                                tvdb_id = COALESCE(tvdb_id, $12),
                                 updated_at = NOW()
                             WHERE id = $1
                         """,
@@ -219,6 +221,8 @@ async def asyncRefreshAllMetadata():
                             parsedData.get("last_air_date"),
                             parsedData.get("number_of_seasons"),
                             parsedData.get("number_of_episodes"),
+                            parsedData.get("imdb_id"),
+                            parsedData.get("tvdb_id"),
                         )
                         await storeExtras(conn, "shows", show["id"], parseTvExtras(tmdbData))
                         updatedCount += 1

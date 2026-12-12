@@ -157,8 +157,9 @@ async def async_search_wanted_music():
 
 async def async_check_new_releases():
     """
-    Async implementation of new release checking
-    Checks Deezer for new albums from monitored artists
+    Adds the albums Deezer lists for the library's artists and the library lacks. An artist is
+    to its albums what a show is to its episodes, so every artist is read, and an added album
+    starts monitored when its artist is.
     """
     taskName = "music_new_releases"
     startTime = time.time()
@@ -171,16 +172,15 @@ async def async_check_new_releases():
         pool = await get_pool()
 
         async with pool.acquire() as conn:
-            # Get all monitored artists with Deezer IDs
-            monitored_artists = await conn.fetch("""
+            # The artists read longest ago, monitored or not
+            artists = await conn.fetch("""
                 SELECT * FROM artists
-                WHERE monitored = TRUE
-                AND deezer_id IS NOT NULL
+                WHERE deezer_id IS NOT NULL
                 ORDER BY updated_at ASC
                 LIMIT 20
                 """)
 
-            for artist_row in monitored_artists:
+            for artist_row in artists:
                 artist = dict(artist_row)
                 artists_checked += 1
 
@@ -201,9 +201,9 @@ async def async_check_new_releases():
                             INSERT INTO albums (
                                 title, cover, cover_medium, cover_big, cover_xl, release_date,
                                 deezer_id, artist_id, monitored, root_folder_id,
-                                nb_tracks, record_type, artist_name, status
+                                nb_tracks, record_type, artist_name, status, has_file
                             )
-                            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, TRUE, $9, $10, $11, $12, 'wanted')
+                            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $13, $9, $10, $11, $12, 'wanted', FALSE)
                             """,
                             album_info.get("title"),
                             album_info.get("cover"),
@@ -217,6 +217,7 @@ async def async_check_new_releases():
                             album_info.get("nb_tracks"),
                             album_info.get("record_type"),
                             artist["name"],
+                            bool(artist["monitored"]),
                         )
 
                         new_albums_added += 1

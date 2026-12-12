@@ -3,6 +3,7 @@ package com.kinora.tv.ui.components
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -131,7 +132,7 @@ fun TopBar(current: TopSection?, entry: FocusRequester, modifier: Modifier = Mod
     var menuOpen by remember { mutableStateOf(false) }
     val onBar = current in BAR_SECTIONS
     Row(
-        modifier.fillMaxWidth().focusRestorer(entry),
+        modifier.fillMaxWidth().focusRestorer(entry).focusGroup(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(0.dp),
     ) {

@@ -17,15 +17,26 @@ from app.services.metadata.tmdb import tmdb_service
 from app.services.metadata.extras import withDetailExtras
 from app.services.library_genres import libraryGenres
 from app.core.permissions import userHasPermission
-from app.services import library_paths
+from app.services import library_paths, movie_series
+from app.services.show_sync import MONITOR_ALL, MONITOR_EXISTING, MONITOR_FUTURE, MONITOR_NONE
 from app.services.playback.active_streams import removePath
 
 router = APIRouter()
 
 
+MONITORING_CHOICES = (MONITOR_ALL, MONITOR_FUTURE, MONITOR_EXISTING, MONITOR_NONE)
+
+
 class MovieMonitoringUpdate(BaseModel):
     monitored: Optional[bool] = None
     upgradeAllowed: Optional[bool] = None
+
+
+class MovieSeriesMonitoringUpdate(BaseModel):
+    """The fields a show's monitoring update carries, so one control serves shows and movie series."""
+
+    monitored: Optional[bool] = None
+    seasonMonitoring: Optional[str] = None
 
 
 class MovieAddRequest(BaseModel):
@@ -44,6 +55,9 @@ async def get_movies(
     search: Optional[str] = Query(None, description="Case-insensitive title match"),
     monitored_only: bool = False,
     genre: Optional[List[str]] = Query(None, description="Genre the movie must have. Repeat to require several."),
+    group_collections: bool = Query(
+        False, description="Page by whole collections, so a collection is never split over two pages."
+    ),
     current_user: UserWithPermissions = Depends(require_permission("movies.view")),
     conn: asyncpg.Connection = Depends(get_db),
 ):
@@ -51,7 +65,13 @@ async def get_movies(
     offset = skip if skip is not None else (page - 1) * limit
     repo = MovieRepository(conn)
     return await repo.listWithTags(
-        limit=limit, offset=offset, monitoredOnly=monitored_only, status=status, search=search, genres=genre
+        limit=limit,
+        offset=offset,
+        monitoredOnly=monitored_only,
+        status=status,
+        search=search,
+        genres=genre,
+        groupCollections=group_collections,
     )
 
 
@@ -62,6 +82,32 @@ async def get_movie_genres(
 ):
     """Every genre of the library's movies with how many movies carry it, for the genre filter."""
     return {"genres": await libraryGenres(conn, ["movies"])}
+
+
+@router.get("/series")
+async def get_movie_series(
+    current_user: UserWithPermissions = Depends(require_permission("movies.view")),
+    conn: asyncpg.Connection = Depends(get_db),
+):
+    """Every movie series the library owns a movie of, with its monitoring choice and movie counts."""
+    return {"series": await movie_series.listSeries(conn)}
+
+
+@router.put("/series/{tmdb_collection_id}/monitoring")
+async def update_movie_series_monitoring(
+    tmdb_collection_id: int,
+    data: MovieSeriesMonitoringUpdate,
+    current_user: UserWithPermissions = Depends(require_permission("movies.manage")),
+    conn: asyncpg.Connection = Depends(get_db),
+):
+    """Update a movie series' monitoring choice, and apply it to the movies the series already has."""
+    if data.seasonMonitoring is not None and data.seasonMonitoring not in MONITORING_CHOICES:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Unknown monitoring choice")
+    async with conn.transaction():
+        series = await movie_series.setMonitoring(conn, tmdb_collection_id, data.monitored, data.seasonMonitoring)
+    if series is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Movie series not found")
+    return series
 
 
 @router.get("/{movie_id}")

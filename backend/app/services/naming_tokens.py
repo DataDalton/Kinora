@@ -411,6 +411,22 @@ async def episodeAirDate(conn, showId: int, seasonNumber: Any, episodeNumber: An
     return airDate.isoformat() if airDate else ""
 
 
+async def episodeTitle(conn, showId: int, seasonNumber: Any, episodeNumber: Any) -> str:
+    """
+    The title of a show episode as its row holds it, or empty when the episode or its title is
+    unknown. File names take the title from here, so an import, a download and a rename agree.
+    """
+    if showId is None or seasonNumber is None or episodeNumber is None:
+        return ""
+    title = await conn.fetchval(
+        "SELECT title FROM episodes WHERE show_id = $1 AND season_number = $2 AND episode_number = $3",
+        showId,
+        int(seasonNumber),
+        int(episodeNumber),
+    )
+    return title or ""
+
+
 def build_anime_context(
     row: Dict[str, Any], episode_info: Dict[str, Any], file_path: Optional[str], release_name: Optional[str]
 ) -> Dict[str, str]:

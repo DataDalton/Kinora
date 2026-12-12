@@ -26,9 +26,10 @@ RELEASE_REGION_CACHE_SECONDS = 300
 
 # Blocks appended to every movie and show detail request. Keywords, age ratings, videos and
 # images feed the extra columns of app.services.metadata.extras. Images are limited to the
-# release region's language, English and textless ones by include_image_language.
+# release region's language, English and textless ones by include_image_language. A show's
+# IMDb and TVDB ids come only in its external_ids block.
 MOVIE_APPENDS = "credits,recommendations,release_dates,keywords,videos,images"
-TV_APPENDS = "credits,recommendations,keywords,content_ratings,videos,images"
+TV_APPENDS = "credits,recommendations,keywords,content_ratings,videos,images,external_ids"
 
 # Most season blocks TMDB appends to one show request.
 SEASONS_PER_REQUEST = 20

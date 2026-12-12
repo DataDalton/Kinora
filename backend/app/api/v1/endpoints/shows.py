@@ -283,7 +283,7 @@ async def update_show_monitoring(
     conn: asyncpg.Connection = Depends(get_db),
     current_user: UserWithPermissions = Depends(require_permission("shows.manage")),
 ):
-    """Update show monitoring settings. Cascades monitored status to all seasons and episodes."""
+    """Update show monitoring settings, and apply them to the seasons and episodes the show already has."""
     repo = ShowRepository(conn)
 
     sentFields = data.model_dump(exclude_unset=True)
@@ -306,14 +306,8 @@ async def update_show_monitoring(
             detail="Show not found",
         )
 
-    # Cascade monitored status to all seasons and episodes
-    if "monitored" in sentFields:
-        await conn.execute(
-            "UPDATE seasons SET monitored = $2, updated_at = NOW() WHERE show_id = $1", show_id, data.monitored
-        )
-        await conn.execute(
-            "UPDATE episodes SET monitored = $2, updated_at = NOW() WHERE show_id = $1", show_id, data.monitored
-        )
+    if "monitored" in sentFields or "seasonMonitoring" in sentFields:
+        await show_sync.applySeasonMonitoring(conn, show_id)
 
     return show
 

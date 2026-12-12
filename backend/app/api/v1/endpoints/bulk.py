@@ -142,14 +142,18 @@ async def _refresh_metadata_item(conn, media_type: str, row: dict) -> bool:
         data = await tmdb_service.get_tv(row["tmdb_id"])
         if not data:
             return False
+        # A show added before its ids were known takes them now. An id already stored is kept.
+        externalIds = data.get("external_ids") or {}
         await conn.execute(
             "UPDATE shows SET title = $1, overview = $2, poster_path = $3, backdrop_path = $4, "
-            "updated_at = NOW() WHERE id = $5",
+            "imdb_id = COALESCE(imdb_id, $6), tvdb_id = COALESCE(tvdb_id, $7), updated_at = NOW() WHERE id = $5",
             data.get("name") or row.get("title"),
             data.get("overview"),
             data.get("poster_path"),
             data.get("backdrop_path"),
             row["id"],
+            externalIds.get("imdb_id"),
+            externalIds.get("tvdb_id"),
         )
         await storeExtras(conn, "shows", row["id"], parseTvExtras(data))
         from app.services import show_sync
@@ -561,7 +565,16 @@ async def bulk_rename_all_preview(
             continue
         check_media_permission(current_user, mediaType, "manage")
         tableName = media_types.BY_KEY[mediaType].table
-        query = f"SELECT * FROM {tableName} WHERE has_file = true AND file_path IS NOT NULL"
+        episodeTable = media_types.episodeRow(mediaType)
+        if episodeTable is not None:
+            # A series records its files on its episode rows.
+            table, parentColumn = episodeTable
+            query = (
+                f"SELECT * FROM {tableName} WHERE EXISTS (SELECT 1 FROM {table} episode "
+                f"WHERE episode.{parentColumn} = {tableName}.id AND episode.file_path IS NOT NULL)"
+            )
+        else:
+            query = f"SELECT * FROM {tableName} WHERE has_file = true AND file_path IS NOT NULL"
         if request.media_profile_id is not None:
             rowsByType[mediaType] = await conn.fetch(f"{query} AND media_profile_id = $1", request.media_profile_id)
         else:

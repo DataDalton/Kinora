@@ -399,7 +399,7 @@ async def update_anime_monitoring(
     conn: asyncpg.Connection = Depends(get_db),
     current_user: UserWithPermissions = Depends(require_permission("anime.manage")),
 ):
-    """Update anime monitoring settings. Cascades monitored status to all episodes."""
+    """Update anime monitoring settings, and apply them to the episodes the anime already has."""
     repo = AnimeRepository(conn)
 
     sentFields = data.model_dump(exclude_unset=True)
@@ -422,13 +422,8 @@ async def update_anime_monitoring(
             detail="Anime not found",
         )
 
-    # Cascade monitored status to all episodes
-    if "monitored" in sentFields:
-        await conn.execute(
-            "UPDATE anime_episodes SET monitored = $2, updated_at = NOW() WHERE anime_id = $1",
-            anime_id,
-            data.monitored,
-        )
+    if "monitored" in sentFields or "episodeMonitoring" in sentFields:
+        await anime_sync.applyEpisodeMonitoring(conn, anime_id)
 
     return anime
 

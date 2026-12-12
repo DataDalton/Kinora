@@ -91,15 +91,32 @@ async def _clearEpisodeRow(conn: asyncpg.Connection, mediaType: str, episodeId: 
 
 async def moveEpisodeFile(conn: asyncpg.Connection, mediaType: str, seriesId: int, oldPath: str, newPath: str) -> bool:
     """
-    Point the series episode that records oldPath at newPath after the file was renamed.
-    Returns False when no episode of the series records that file.
+    Point every series episode that records oldPath at newPath after the file was renamed. A file
+    covering several episodes is recorded on each of them. Returns False when no episode of the
+    series records that file.
     """
-    episode = await findEpisodeByPath(conn, mediaType, seriesId, oldPath)
-    if episode is None:
+    resolved = library_paths.resolvePath(oldPath)
+    episodeIds = [
+        episode["id"]
+        for episode in await episodeFiles(conn, mediaType, seriesId)
+        if library_paths.resolvePath(episode["file_path"]) == resolved
+    ]
+    if not episodeIds:
         return False
     table, _parentColumn = media_types.episodeRow(mediaType)
-    await conn.execute(f"UPDATE {table} SET file_path = $1, updated_at = NOW() WHERE id = $2", newPath, episode["id"])
+    await conn.execute(
+        f"UPDATE {table} SET file_path = $1, updated_at = NOW() WHERE id = ANY($2)", newPath, episodeIds
+    )
     return True
+
+
+async def seriesFilePath(conn: asyncpg.Connection, mediaType: str, seriesId: int) -> Optional[str]:
+    """
+    One episode file of the series, which locates its folder since the series row records no
+    path. The first recorded file found on disk is used, or the first recorded when none is.
+    """
+    paths = [episode["file_path"] for episode in await episodeFiles(conn, mediaType, seriesId)]
+    return next((path for path in paths if os.path.isfile(path)), paths[0] if paths else None)
 
 
 def outsideRoots(episodes: List[asyncpg.Record], roots: List[str]) -> List[str]:

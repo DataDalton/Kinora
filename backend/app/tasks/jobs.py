@@ -140,7 +140,7 @@ JOBS = (
         key="music_new_releases",
         task="app.tasks.music_monitor.check_new_releases",
         displayName="Music New Releases",
-        description="Checks monitored artists for newly released albums and adds them as wanted.",
+        description="Adds the newest albums of every artist in the library that the library lacks. An added album has no file, and it downloads only when its artist is monitored.",
         defaultMinutes=360,
     ),
     Job(
@@ -284,11 +284,18 @@ JOBS = (
         defaultMinutes=15,
     ),
     Job(
+        key="movie_series_sync",
+        task="app.tasks.movie_series.sync_movie_series",
+        displayName="Movie Series Sync",
+        description="Adds the other movies of every collection the library owns a movie of, the ones already released and the ones TMDB lists later, a small batch of series per run. Added movies have no file, and each series' monitoring choice decides whether they download.",
+        defaultMinutes=60,
+    ),
+    Job(
         key="watch_collections",
         task="app.tasks.watch_collections.maintain_watch_collections",
         displayName="Watch Collections",
-        description="Creates and updates the movie series, Added This Month, decade and seasonal collections of Watch mode, and refreshes the items every smart collection matches.",
-        dailyAtHour=4,
+        description="Creates and updates the movie series, Added This Month, decade and seasonal collections of Watch mode, and refreshes the items every smart collection matches. Does the work when the library's files changed since the last run, and once a day regardless.",
+        defaultMinutes=5,
     ),
     Job(
         key="subtitle_download",

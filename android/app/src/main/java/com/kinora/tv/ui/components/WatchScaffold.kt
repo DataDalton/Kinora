@@ -7,6 +7,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.gestures.BringIntoViewSpec
 import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Box
@@ -71,7 +72,7 @@ val WatchContentTop: Dp = Overscan.vertical + 44.dp
  * top of the page and the content starts below it at WatchContentTop. Once the page scrolls the
  * bar slides away, and it slides back when the page returns to its top or the remote presses up
  * from the first line of the page. Moving down out of the bar returns to the item last focused on
- * the page.
+ * the page, or to its first item.
  */
 @Composable
 fun WatchScaffold(
@@ -82,6 +83,7 @@ fun WatchScaffold(
     content: @Composable BoxScope.() -> Unit,
 ) {
     val barEntry = remember { FocusRequester() }
+    val pageEntry = remember { FocusRequester() }
     var barFocused by remember { mutableStateOf(false) }
     // Set when up was pressed with nothing above on the page, so the bar shows while the page scrolls up.
     var barCalled by remember { mutableStateOf(false) }
@@ -98,7 +100,9 @@ fun WatchScaffold(
         Box(
             Modifier
                 .fillMaxSize()
+                .focusRequester(pageEntry)
                 .focusRestorer()
+                .focusGroup()
                 .onKeyEvent { event ->
                     if (event.type != KeyEventType.KeyDown || event.key != Key.DirectionUp || barVisible) return@onKeyEvent false
                     if (focusManager.moveFocus(FocusDirection.Up)) return@onKeyEvent true
@@ -121,6 +125,12 @@ fun WatchScaffold(
                 Modifier
                     .fillMaxWidth()
                     .background(Brush.verticalGradient(listOf(KinoraColors.Background.copy(alpha = BAR_SHADE), Color.Transparent)))
+                    // The bar floats over the page, so the page is not below it for the focus search.
+                    .onKeyEvent { event ->
+                        if (event.key != Key.DirectionDown || !barFocused) return@onKeyEvent false
+                        if (event.type == KeyEventType.KeyDown) pageEntry.tryRequestFocus()
+                        true
+                    }
                     .padding(start = Overscan.horizontal, end = Overscan.horizontal, top = Overscan.vertical, bottom = 12.dp),
             ) {
                 TopBar(

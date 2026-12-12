@@ -20,7 +20,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
-from app.services import episode_matching, extras_detection, file_types, library_paths, media_types, naming_tokens
+from app.services import (
+    episode_files,
+    episode_matching,
+    extras_detection,
+    file_types,
+    library_paths,
+    media_types,
+    naming_tokens,
+)
 
 STATUS_CHANGE = "change"
 STATUS_UNCHANGED = "unchanged"
@@ -223,9 +231,12 @@ def planItemPaths(
                 row, src, episodeInfo["season_number"], episodeInfo["episode_number"]
             )
             if mediaType == "show":
-                episodeInfo["air_date"] = (row.get("episode_air_dates") or {}).get(
-                    (episodeInfo["season_number"], episodeInfo["episode_number"]), ""
-                )
+                # The first episode a file covers gives its air date and its title.
+                numbers = (episodeInfo["season_number"], (episodeInfo["episode_numbers"] or [ep["episode_number"]])[0])
+                episodeInfo["air_date"] = (row.get("episode_air_dates") or {}).get(numbers, "")
+                episodeInfo["episode_title"] = (row.get("episode_titles") or {}).get(numbers) or episodeInfo[
+                    "episode_title"
+                ]
                 ctx = naming_tokens.build_show_context(dict(row), episodeInfo, src, os.path.basename(src))
             else:
                 ctx = naming_tokens.build_anime_context(dict(row), episodeInfo, src, os.path.basename(src))
@@ -451,13 +462,15 @@ async def planRows(conn, mediaType: str, rows: Iterable[dict], cache: Optional[N
             trackRows = [dict(t) for t in fetched]
         if mediaType == "show":
             # Air dates for the {Air Date} token, read here since planning runs off the event loop.
-            dated = await conn.fetch(
-                "SELECT season_number, episode_number, air_date FROM episodes "
-                "WHERE show_id = $1 AND air_date IS NOT NULL",
-                row["id"],
+            known = await conn.fetch(
+                "SELECT season_number, episode_number, air_date, title FROM episodes WHERE show_id = $1", row["id"]
             )
             row["episode_air_dates"] = {
-                (d["season_number"], d["episode_number"]): d["air_date"].isoformat() for d in dated
+                (d["season_number"], d["episode_number"]): d["air_date"].isoformat() for d in known if d["air_date"]
+            }
+            # Titles for the {Episode Title} token, so a rename names a file the way its import did.
+            row["episode_titles"] = {
+                (d["season_number"], d["episode_number"]): d["title"] for d in known if d["title"]
             }
         episodeTable = media_types.episodeRow(mediaType)
         if episodeTable is not None:
@@ -472,6 +485,11 @@ async def planRows(conn, mediaType: str, rows: Iterable[dict], cache: Optional[N
             for r in recorded:
                 fileNumbers.setdefault(r["file_path"], []).append((r["season_number"], r["episode_number"]))
             row["episode_file_numbers"] = fileNumbers
+            # A series row records no path, so one of its episode files locates its folder.
+            row["file_path"] = next(
+                (path for path in fileNumbers if os.path.isfile(path)), next(iter(fileNumbers), None)
+            )
+            row["has_file"] = bool(fileNumbers)
         entries = await asyncio.to_thread(planRow, mediaType, row, naming, rootPath, trackRows)
         plans.append(RowPlan(mediaType=mediaType, row=row, entries=entries))
     return plans
@@ -560,6 +578,34 @@ def _itemFilePathAfter(mediaType: str, entries: List[RenameEntry]) -> Optional[s
     return os.path.dirname(path) if mediaType == "album" else path
 
 
+def _removeEmptiedFolders(oldPaths: Iterable[str], roots: Iterable[str]) -> None:
+    """
+    Remove the folders a rename emptied, such as a show folder whose name changed, and the
+    emptied folders above them. Only an empty folder is ever removed, and never a root folder.
+    """
+    keep = {library_paths.resolvePath(root) for root in roots}
+    for folder in sorted({os.path.dirname(path) for path in oldPaths}, key=len, reverse=True):
+        while folder and library_paths.resolvePath(folder) not in keep:
+            try:
+                os.rmdir(folder)
+            except OSError:
+                break
+            folder = os.path.dirname(folder)
+
+
+async def _followRenamedFile(conn, entry: RenameEntry) -> None:
+    """Point the episode rows of a renamed series file, and its stored file row, at the new path."""
+    if media_types.episodeRow(entry.mediaType) is not None:
+        await episode_files.moveEpisodeFile(conn, entry.mediaType, entry.itemId, entry.oldPath, entry.newPath)
+    await conn.execute("DELETE FROM media_files WHERE file_path = $1", entry.newPath)
+    await conn.execute(
+        "UPDATE media_files SET file_path = $2, file_name = $3, updated_at = NOW() WHERE file_path = $1",
+        entry.oldPath,
+        entry.newPath,
+        os.path.basename(entry.newPath),
+    )
+
+
 async def applyEntries(conn, requested: Iterable[dict]) -> List[RenameEntry]:
     """
     Recompute the plan for every item named in requested and move each requested file
@@ -623,12 +669,15 @@ async def applyEntries(conn, requested: Iterable[dict]) -> List[RenameEntry]:
             current.status = STATUS_APPLIED
             result.status = STATUS_APPLIED
             touchedItems.add((current.mediaType, current.itemId))
+            await _followRenamedFile(conn, current)
         except Exception as e:
             result.status = STATUS_ERROR
             result.message = f"Move failed: {e}"
 
     movedEntries = [r for r in results if r.status == STATUS_APPLIED]
     if movedEntries:
+        roots = await library_paths.configuredRoots(conn)
+        await asyncio.to_thread(_removeEmptiedFolders, [r.oldPath for r in movedEntries], roots)
         from app.services import jellyfin
 
         jellyfin.queueLibraryUpdate([r.oldPath for r in movedEntries], jellyfin.UPDATE_DELETED)
@@ -641,6 +690,9 @@ async def applyEntries(conn, requested: Iterable[dict]) -> List[RenameEntry]:
         newFilePath = _itemFilePathAfter(plan.mediaType, plan.entries)
         if plan.mediaType == "movie":
             await _followMovieExtras(conn, plan, newFilePath)
+        # A series keeps each path on its episode rows, which followed their files as they moved.
+        if media_types.episodeRow(plan.mediaType) is not None:
+            continue
         if newFilePath and newFilePath != plan.row.get("file_path"):
             await conn.execute(
                 f"UPDATE {media_types.BY_KEY[plan.mediaType].table} SET file_path = $1, updated_at = NOW() WHERE id = $2",

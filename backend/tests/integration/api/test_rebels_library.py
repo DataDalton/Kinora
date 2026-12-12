@@ -276,3 +276,80 @@ async def test_import_takes_the_match_as_tmdb_returns_it(
     assert [os.path.basename(row["file_path"]) for row in episodes if row["file_path"]] == [
         f"{SHOW} - S01E01 - Droids in Distress.mkv"
     ]
+
+
+async def test_a_show_renames_through_its_episode_files(
+    systemAdminClient, pool, rootFolders, rebelsTmdb, cleanRebels, monkeypatch
+):
+    await importRebels(systemAdminClient, monkeypatch, rootFolders)
+    showId, rows = await rowsOf(pool)
+    # A file named off the format, recorded on its episode the way a hand rename leaves it.
+    wanted = rows[(1, 1)]["file_path"]
+    offFormat = os.path.join(os.path.dirname(wanted), "Rebels.S01E01.mkv")
+    os.rename(wanted, offFormat)
+    await pool.execute("UPDATE episodes SET file_path = $1 WHERE file_path = $2", offFormat, wanted)
+
+    preview = await systemAdminClient.post(f"/files/show/{showId}/auto-rename/preview")
+    assert preview.status_code == 200, preview.text
+    changes = [entry for entry in preview.json()["entries"] if entry["status"] == "change"]
+    changes = [entry for entry in changes if entry["oldPath"] == offFormat]
+    assert [entry["newPath"] for entry in changes] == [wanted]
+
+    everything = await systemAdminClient.post("/bulk/rename-all/preview", json={"media_type": "show"})
+    assert everything.status_code == 200, everything.text
+    assert any(entry["oldPath"] == offFormat for entry in everything.json()["entries"])
+
+    applied = await systemAdminClient.post(f"/files/show/{showId}/auto-rename", json={"entries": changes})
+    assert applied.status_code == 200, applied.text
+    assert applied.json()["applied"] == 1
+    assert os.path.isfile(wanted) and not os.path.exists(offFormat)
+    _showId, after = await rowsOf(pool)
+    assert after[(1, 1)]["file_path"] == wanted
+
+
+async def test_import_brings_subtitles_and_extras_and_never_overwrites(
+    systemAdminClient, pool, rootFolders, rebelsTmdb, cleanRebels, monkeypatch
+):
+    source = os.path.join(rootFolders["shows"]["downloads"], SHOW)
+    video = os.path.join(source, "Season 01", f"{SHOW} - S01E01 - Droids in Distress [WEBDL-1080p].mkv")
+    writeFile(video, b"x")
+    writeFile(os.path.splitext(video)[0] + ".en.srt", b"s")
+    writeFile(os.path.join(source, "Featurettes", "Rebels Recon", "Inside Droids in Distress.mkv"), b"e")
+    scanner = LibraryScanner()
+    monkeypatch.setattr(scanner.metadata_extractor, "extract_metadata", lambda path: {})
+
+    async def importFrom(folder, mode):
+        scanned = [
+            entry for entry in scanner.scan_directory(folder, "show") if "Featurettes" not in entry["file_path"]
+        ]
+        response = await systemAdminClient.post(
+            "/library-import/import",
+            json={
+                "scanned_files": [
+                    {"title": SHOW, "tmdb_id": REBELS_TMDB_ID, "scanned_file": entry} for entry in scanned
+                ],
+                "media_type": "show",
+                "root_folder_path": rootFolders["shows"]["root"],
+                "copy_mode": mode,
+            },
+        )
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    body = await importFrom(source, "move")
+    assert body["failed_count"] == 0, body["failed_items"]
+    _showId, rows = await rowsOf(pool)
+    libraryFile = rows[(1, 1)]["file_path"]
+    showFolder = os.path.dirname(os.path.dirname(libraryFile))
+    assert os.path.isfile(os.path.splitext(libraryFile)[0] + ".en.srt")
+    assert os.path.isfile(os.path.join(showFolder, "Featurettes", "Rebels Recon", "Inside Droids in Distress.mkv"))
+    # A move leaves nothing behind in the folder it came from.
+    assert [name for _folder, _dirs, names in os.walk(source) for name in names] == []
+
+    # A second file for the same episode is refused, and the library file keeps its content.
+    other = os.path.join(rootFolders["shows"]["downloads"], "Other copy")
+    writeFile(os.path.join(other, f"{SHOW} - S01E01 - Droids in Distress.mkv"), b"different")
+    again = await importFrom(other, "move")
+    assert again["failed_count"] == 1 and "already at" in again["failed_items"][0]["error"]
+    with open(libraryFile, "rb") as handle:
+        assert handle.read() == b"x"

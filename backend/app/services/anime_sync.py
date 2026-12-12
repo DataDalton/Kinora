@@ -13,10 +13,11 @@ anime without one first, so every anime is backfilled once.
 """
 
 import logging
+from datetime import date
 from typing import Any, Dict, Iterable, Optional
 
 from app.services.metadata.anilist import anilist_service
-from app.services.show_sync import RECENT_SYNC_SECONDS, _asDate, newRowMonitored
+from app.services.show_sync import RECENT_SYNC_SECONDS, _asDate, existingRowsRule, newRowMonitored
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +36,27 @@ def episodeTotal(schedule: Dict[str, Any]) -> Optional[int]:
     if schedule.get("nextEpisode"):
         known.append(int(schedule["nextEpisode"]))
     return max(known) if known else None
+
+
+async def applyEpisodeMonitoring(conn, animeId: int, today: Optional[date] = None) -> None:
+    """
+    Set the monitored flag of the episodes an anime already has from its monitored flag and its
+    episode_monitoring choice, read by existingRowsRule as a show's season_monitoring is.
+    """
+    anime = await conn.fetchrow("SELECT monitored, episode_monitoring FROM anime WHERE id = $1", animeId)
+    if anime is None:
+        return
+    every, wanted = existingRowsRule(anime["monitored"], anime["episode_monitoring"])
+    if every is not None:
+        await conn.execute(
+            "UPDATE anime_episodes SET monitored = $2, updated_at = NOW() WHERE anime_id = $1", animeId, every
+        )
+        return
+    await conn.execute(
+        f"UPDATE anime_episodes SET monitored = {wanted}, updated_at = NOW() WHERE anime_id = $1",
+        animeId,
+        today or date.today(),
+    )
 
 
 async def syncAnime(conn, animeId: int) -> Dict[str, Any]:

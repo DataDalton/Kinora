@@ -24,6 +24,8 @@ from app.db.repositories.show import ShowRepository
 from app.services import (
     anime_sync,
     episode_matching,
+    extras_detection,
+    extras_sources,
     library_import_jobs,
     library_paths,
     media_extras,
@@ -160,6 +162,7 @@ async def import_files(
 
     imported_items = []
     failed_items = []
+    placedSources = []
 
     try:
         file_manager = FileManager()
@@ -206,6 +209,7 @@ async def import_files(
                         )
 
                 imported_items.append(result)
+                placedSources.append((result["id"], matched_file.get("scanned_file", {}).get("file_path")))
 
             except Exception as e:
                 failed_items.append({"file": matched_file.get("scanned_file", {}).get("file_path"), "error": str(e)})
@@ -224,6 +228,7 @@ async def import_files(
                         )
             except Exception as e:
                 print(f"Could not queue transcoding rule check: {e}")
+        await _carryExtras(conn, import_request.media_type, placedSources, import_request.copy_mode)
         for item in imported_items:
             media_files.queueFileProbe(item.get("file_path"), import_request.media_type, item.get("id"))
         for itemId in sorted({item.get("id") for item in imported_items if item.get("id")}):
@@ -240,6 +245,55 @@ async def import_files(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Error importing files: {str(e)}"
         )
+
+
+def _placeFile(file_manager: FileManager, source_path: str, destination_path: str, copy_mode: str) -> None:
+    """
+    Move or copy an imported file to its library path, with the subtitle files that share its
+    name. A different file already at the library path is never replaced, so two sources that
+    name the same title cannot overwrite each other.
+    """
+    if os.path.exists(destination_path) and not os.path.samefile(source_path, destination_path):
+        raise FileExistsError(f"A different file is already at {destination_path}")
+    operation = "move" if copy_mode == "move" else "copy"
+    sidecars = media_files.sidecarPaths(source_path)
+    file_manager.organize_file(source_path=source_path, destination_path=destination_path, operation=operation)
+    sourceStem, destinationStem = os.path.splitext(source_path)[0], os.path.splitext(destination_path)[0]
+    for sidecar in sidecars:
+        target = destinationStem + sidecar[len(sourceStem) :]
+        if os.path.exists(target):
+            continue
+        try:
+            file_manager.organize_file(source_path=sidecar, destination_path=target, operation=operation)
+        except OSError as e:
+            print(f"Could not bring the subtitle {sidecar} along. {e}")
+
+
+def _sourceItemFolder(media_type: str, source_path: str) -> str:
+    """The folder an imported file's title sat in, the folder above a season folder for a series."""
+    folder = os.path.dirname(source_path)
+    if media_type != "movie" and extras_detection.seasonOfFolder(os.path.basename(folder)) is not None:
+        return os.path.dirname(folder)
+    return folder
+
+
+async def _carryExtras(conn, media_type: str, placed: List[tuple], copy_mode: str) -> None:
+    """
+    Bring the extras of each imported title's source folder into its library folder. placed holds
+    the item id and source path of every imported file. A source folder that held files of more
+    than one title is skipped, since its extras cannot be told apart.
+    """
+    foldersOf: dict = {}
+    for itemId, source_path in placed:
+        foldersOf.setdefault(_sourceItemFolder(media_type, source_path), {}).setdefault(itemId, []).append(source_path)
+    for folder, items in foldersOf.items():
+        if len(items) != 1:
+            continue
+        ((itemId, sources),) = items.items()
+        try:
+            await extras_sources.carryExtras(conn, media_type, itemId, folder, sources, copy_mode == "move")
+        except Exception as e:
+            print(f"Could not bring the extras of {folder} along. {e}")
 
 
 async def _resolve_movie_dest(conn, matched_file, tmdb_id, media_profile_id, source_path, root_folder_path):
@@ -301,11 +355,7 @@ async def _import_movie(
         )
 
         # Organize file (move or copy)
-        file_manager.organize_file(
-            source_path=source_path,
-            destination_path=destination_path,
-            operation="move" if copy_mode == "move" else "copy",
-        )
+        _placeFile(file_manager, source_path, destination_path, copy_mode)
 
         # Update database
         await conn.execute(
@@ -345,11 +395,7 @@ async def _import_movie(
             conn, matched_file, tmdb_id, media_profile_id, source_path, root_folder_path
         )
 
-        file_manager.organize_file(
-            source_path=source_path,
-            destination_path=destination_path,
-            operation="move" if copy_mode == "move" else "copy",
-        )
+        _placeFile(file_manager, source_path, destination_path, copy_mode)
 
         # Update file path
         await conn.execute("UPDATE movies SET file_path = $1 WHERE id = $2", destination_path, movie_id)
@@ -434,7 +480,12 @@ async def _resolve_show_dest(conn, show_row, scanned_file, media_profile_id, sou
         "episode_number": scanned_file.get("episode"),
         # A multi-episode file is named with its whole range.
         "episode_numbers": scanned_file.get("episodes"),
-        "episode_title": scanned_file.get("episode_title") or "",
+        # The episode row's title names the file. The title read from the old name stands in when the row has none.
+        "episode_title": await naming_tokens.episodeTitle(
+            conn, show_row["id"], season_number, scanned_file.get("episode")
+        )
+        or scanned_file.get("episode_title")
+        or "",
         "air_date": await naming_tokens.episodeAirDate(
             conn, show_row["id"], season_number, scanned_file.get("episode")
         ),
@@ -524,11 +575,7 @@ async def _import_show(
         placement.part,
     )
 
-    file_manager.organize_file(
-        source_path=source_path,
-        destination_path=destination_path,
-        operation="move" if copy_mode == "move" else "copy",
-    )
+    _placeFile(file_manager, source_path, destination_path, copy_mode)
 
     for episodeNumber in placement.episodes:
         await _recordEpisodeFile(
@@ -646,11 +693,7 @@ async def _import_anime(
         conn, anime_row, scanned_file, media_profile_id, source_path, root_folder_path
     )
 
-    file_manager.organize_file(
-        source_path=source_path,
-        destination_path=destination_path,
-        operation="move" if copy_mode == "move" else "copy",
-    )
+    _placeFile(file_manager, source_path, destination_path, copy_mode)
 
     await _recordEpisodeFile(conn, "anime", anime_id, scanned_file, destination_path, root_folder_id)
 

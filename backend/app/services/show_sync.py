@@ -13,7 +13,7 @@ the periodic job in app.tasks.show_sync picks up first, so every show is backfil
 
 import logging
 from datetime import date, datetime
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from app.services.metadata.tmdb import tmdb_service
 
@@ -69,6 +69,65 @@ def newRowMonitored(
     if mode == MONITOR_FUTURE:
         return aired is None or aired >= addedOn
     return aired is not None and aired < addedOn
+
+
+def existingRowsRule(
+    seriesMonitored: bool, monitoring: Optional[str], dateColumn: str = "air_date"
+) -> Tuple[Optional[bool], str]:
+    """
+    How a series' monitoring choice reads for the rows it already has, the same choice
+    newRowMonitored reads for new rows, with today standing in for the day the series was added.
+    A series is a show, an anime or a movie series. Returns a flag every row takes, or None with
+    the SQL test of a row's dateColumn against the day bound as $2. Future keeps the rows dated
+    that day or later and those with no date yet, and existing keeps the ones dated before it.
+    """
+    mode = monitoring or MONITOR_ALL
+    if not seriesMonitored or mode == MONITOR_NONE:
+        return False, ""
+    if mode == MONITOR_FUTURE:
+        return None, f"({dateColumn} IS NULL OR {dateColumn} >= $2)"
+    if mode == MONITOR_EXISTING:
+        return None, f"({dateColumn} IS NOT NULL AND {dateColumn} < $2)"
+    return True, ""
+
+
+async def applySeasonMonitoring(conn, showId: int, today: Optional[date] = None) -> None:
+    """
+    Set the monitored flag of the seasons and episodes a show already has from its monitored
+    flag and its season_monitoring choice, read by existingRowsRule. Future and existing leave
+    specials unmonitored. A season is monitored when one of its episodes is, and a season
+    without episodes goes by its own air date.
+    """
+    show = await conn.fetchrow("SELECT monitored, season_monitoring FROM shows WHERE id = $1", showId)
+    if show is None:
+        return
+    every, wanted = existingRowsRule(show["monitored"], show["season_monitoring"])
+    if every is not None:
+        await conn.execute("UPDATE seasons SET monitored = $2, updated_at = NOW() WHERE show_id = $1", showId, every)
+        await conn.execute("UPDATE episodes SET monitored = $2, updated_at = NOW() WHERE show_id = $1", showId, every)
+        return
+    day = today or date.today()
+    await conn.execute(
+        f"UPDATE episodes SET monitored = (season_number <> $3 AND {wanted}), updated_at = NOW() WHERE show_id = $1",
+        showId,
+        day,
+        SPECIALS_SEASON,
+    )
+    await conn.execute(
+        f"""
+        UPDATE seasons s
+        SET monitored = s.season_number <> $3 AND CASE
+                WHEN EXISTS (SELECT 1 FROM episodes e WHERE e.season_id = s.id)
+                THEN EXISTS (SELECT 1 FROM episodes e WHERE e.season_id = s.id AND e.monitored)
+                ELSE {wanted}
+            END,
+            updated_at = NOW()
+        WHERE s.show_id = $1
+        """,
+        showId,
+        day,
+        SPECIALS_SEASON,
+    )
 
 
 def _int(value: Any) -> Optional[int]:

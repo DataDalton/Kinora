@@ -14,6 +14,9 @@ be linked from, and its extras are skipped and reported, never copied. Nothing i
 moved, and the torrent's own files are only read, so seeding goes on untouched. An extra whose
 inode is already anywhere in the title's folder is skipped, so running again links nothing new.
 
+A library import is the one exception. carryExtras brings the extras of the folder a title was
+imported from along with its main files, moved or copied as the import chose.
+
 Titles whose media profile turns off import_extra_files are left alone. linkOwners serves one
 title after an import and a batch of titles for the backfill, with one walk of the download
 folders for the whole batch.
@@ -23,6 +26,7 @@ import asyncio
 import errno
 import logging
 import os
+import shutil
 from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional, Set, Tuple
 
@@ -169,6 +173,53 @@ def linkExtras(target: _Target, torrentFolder: str, twins: List[str], result: Li
             continue
         present.add(source[0])
         result.linked.append(destination)
+
+
+def _carryExtras(target: _Target, sourceFolder: str, mainFiles: List[str], move: bool) -> List[str]:
+    """Move or copy the extras of a source folder into a title's folder. Returns the library paths placed."""
+    placed = []
+    for path, *_rest in extras_detection.findExtras(sourceFolder, mainFiles, target.series):
+        placement = extras_detection.libraryPlacement(path, sourceFolder)
+        if placement is None:
+            continue
+        season, relative = placement
+        base = (
+            target.seasonFolders.get(season, target.folder) if target.series and season is not None else target.folder
+        )
+        destination = _uniquePath(os.path.join(base, relative))
+        try:
+            os.makedirs(os.path.dirname(destination), exist_ok=True)
+            if move:
+                shutil.move(path, destination)
+            else:
+                shutil.copy2(path, destination)
+        except OSError as e:
+            logger.warning("Could not bring the extra %s into %s. %s", path, target.folder, e)
+            continue
+        placed.append(destination)
+    return placed
+
+
+async def carryExtras(
+    conn, ownerType: str, ownerId: int, sourceFolder: str, mainFiles: List[str], move: bool
+) -> List[str]:
+    """
+    Bring the extras of the folder a title was imported from into its library folder, the way a
+    library import brings its main files, moved or copied. An extras folder keeps its name and
+    every folder below it. Returns the library paths placed, none for a profile that turns off
+    import_extra_files.
+    """
+    target = await _target(conn, ownerType, ownerId)
+    if target is None or pathKey(sourceFolder) == pathKey(target.folder):
+        return []
+    placed = await asyncio.to_thread(_carryExtras, target, sourceFolder, mainFiles, move)
+    _announce(placed)
+    return placed
+
+
+def pathKey(path: str) -> str:
+    """A path in the form two spellings of one folder share."""
+    return os.path.normcase(os.path.normpath(path))
 
 
 async def _target(conn, ownerType: str, ownerId: int) -> Optional[_Target]:

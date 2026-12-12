@@ -53,6 +53,9 @@ interface Season {
 	poster_path: string | null;
 	air_date: string | null;
 	episode_count: number | null;
+	// Counted by the server, so a season shows its files before its episodes are loaded.
+	episodes_total?: number;
+	episodes_with_file?: number;
 	monitored: boolean;
 }
 
@@ -178,9 +181,15 @@ export default function SeasonEpisodeList({
 			canPlay && isExpanded,
 		);
 
-		const downloadedCount = episodes?.filter((e) => e.has_file).length || 0;
-		const monitoredCount = episodes?.filter((e) => e.monitored).length || 0;
-		const totalEpisodes = episodes?.length || season.episode_count;
+		// The episode list is only fetched once the season is opened. Until then the
+		// season's own counts stand in.
+		const episodesLoaded = episodes.length > 0;
+		const downloadedCount = episodesLoaded
+			? episodes.filter((e) => e.has_file).length
+			: (season.episodes_with_file ?? 0);
+		const totalEpisodes = episodesLoaded
+			? episodes.length
+			: season.episodes_total || season.episode_count;
 
 		return (
 			<div className="bg-background rounded-lg border border-border overflow-hidden">

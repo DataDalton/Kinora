@@ -255,6 +255,26 @@ def parseSidecarName(suffix: str) -> Dict[str, Any]:
     }
 
 
+def sidecarPaths(path: str) -> List[str]:
+    """
+    Every subtitle file next to a video whose name starts with the video's name. Both halves of
+    a VobSub pair are included.
+    """
+    directory, name = os.path.split(path)
+    stem = os.path.splitext(name)[0]
+    try:
+        entries = sorted(os.listdir(directory or "."))
+    except OSError:
+        return []
+    return [
+        os.path.join(directory, entry)
+        for entry in entries
+        if file_types.isSubtitle(entry)
+        and (os.path.splitext(entry)[0] == stem or entry.startswith(stem + "."))
+        and os.path.isfile(os.path.join(directory, entry))
+    ]
+
+
 def sidecarSubtitles(path: str) -> List[Dict[str, Any]]:
     """
     Subtitle files next to a video file, as external stream entries. A subtitle belongs to

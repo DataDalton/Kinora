@@ -6,12 +6,23 @@ so every match method is too.
 
 from typing import Optional, Dict, Any, List
 import logging
+import re
 from difflib import SequenceMatcher
 
 from app.services.metadata.tmdb import TMDBService
 from app.services.metadata.anilist import AnilistService
 
 logger = logging.getLogger(__name__)
+
+# The TMDB id Radarr, Sonarr, Jellyfin and Plex write into a file or folder name, such as
+# [tmdbid-584], {tmdb-584} or [tmdbid=584].
+_TMDB_TAG = re.compile(r"[\[{(]tmdb(?:id)?[-=](\d+)[\]})]", re.IGNORECASE)
+
+
+def taggedTmdbId(path: Optional[str]) -> Optional[int]:
+    """The TMDB id tagged in a file's name or in a folder above it, the nearest one winning. None without a tag."""
+    tags = _TMDB_TAG.findall(path or "")
+    return int(tags[-1]) if tags else None
 
 
 class MediaMatcher:
@@ -230,13 +241,23 @@ class MediaMatcher:
         title = file_metadata.get("title")
         year = file_metadata.get("year")
 
-        if not title:
-            logger.warning(f"No title found for file: {file_metadata.get('file_name')}")
-            return None
-
         matched_data = None
 
-        if media_type == "movie":
+        # A name that carries its TMDB id names its title outright, so nothing is guessed from the words.
+        taggedId = taggedTmdbId(file_metadata.get("file_path")) if media_type in ("movie", "show") else None
+        if taggedId is not None:
+            try:
+                fetch = self.tmdb.get_movie if media_type == "movie" else self.tmdb.get_tv
+                matched_data = await fetch(taggedId)
+            except Exception as e:
+                logger.warning(f"Could not read TMDB id {taggedId} tagged on {file_metadata.get('file_name')}: {e}")
+
+        if matched_data:
+            pass
+        elif not title:
+            logger.warning(f"No title found for file: {file_metadata.get('file_name')}")
+            return None
+        elif media_type == "movie":
             matched_data = await self.match_movie(title, year, similarity_threshold)
         elif media_type == "show":
             matched_data = await self.match_show(title, year, similarity_threshold)
@@ -267,9 +288,20 @@ class MediaMatcher:
         """
         matched = []
         unmatched = []
+        # Every episode of a show names the same title and year, so one lookup answers them all
+        # and no two files of a show can land on different matches.
+        seriesMatches: Dict[tuple, Optional[Dict[str, Any]]] = {}
 
         for file_metadata in scanned_files:
-            matched_data = await self.match_scanned_file(file_metadata, similarity_threshold)
+            key = (file_metadata.get("media_type"), file_metadata.get("title"), file_metadata.get("year"))
+            series = key[0] in ("show", "anime") and key[1] and taggedTmdbId(file_metadata.get("file_path")) is None
+            if series and key in seriesMatches:
+                known = seriesMatches[key]
+                matched_data = {**known, "scanned_file": file_metadata} if known else None
+            else:
+                matched_data = await self.match_scanned_file(file_metadata, similarity_threshold)
+                if series:
+                    seriesMatches[key] = matched_data
 
             if matched_data:
                 matched.append(matched_data)

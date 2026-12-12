@@ -196,8 +196,19 @@ class SeasonRepository:
         return dict(row) if row else None
 
     async def getByShowId(self, showId: int) -> List[Dict[str, Any]]:
-        """Get all seasons for a show."""
-        rows = await self.conn.fetch("SELECT * FROM seasons WHERE show_id = $1 ORDER BY season_number", showId)
+        """All seasons of a show, each with how many episodes it has and how many of them have a file."""
+        rows = await self.conn.fetch(
+            """
+            SELECT s.*, COALESCE(counts.total, 0) AS episodes_total, COALESCE(counts.with_file, 0) AS episodes_with_file
+            FROM seasons s
+            LEFT JOIN (
+                SELECT season_number, COUNT(*) AS total, COUNT(*) FILTER (WHERE has_file) AS with_file
+                FROM episodes WHERE show_id = $1 GROUP BY season_number
+            ) counts ON counts.season_number = s.season_number
+            WHERE s.show_id = $1 ORDER BY s.season_number
+            """,
+            showId,
+        )
         return [dict(row) for row in rows]
 
     async def upsert(self, showId: int, seasonNumber: int, data: Dict[str, Any]) -> Dict[str, Any]:

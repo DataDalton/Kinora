@@ -94,6 +94,7 @@ celery_app = Celery(
         "app.tasks.playback_prepare",
         "app.tasks.metadata_extras",
         "app.tasks.show_sync",
+        "app.tasks.movie_series",
         "app.tasks.watch_collections",
         "app.tasks.benchmarks",
         "app.tasks.subtitle_index",

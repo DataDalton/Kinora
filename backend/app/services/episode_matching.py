@@ -118,8 +118,11 @@ def nextPartFileId(files: List[Dict[str, Any]], playing: Dict[str, Any]) -> Opti
 
 
 def _titleAfter(stem: str, end: int) -> str:
-    """The episode title in a file stem after its episode code, up to the first release word."""
-    words = re.split(r"[\s._]+", stem[end:].strip(" ._-"))
+    """
+    The episode title in a file stem after its episode code, up to the first release word. A
+    square bracket opens the release tags, so the title ends there too.
+    """
+    words = re.split(r"[\s._]+", stem[end:].split("[", 1)[0].strip(" ._-"))
     title = []
     for word in words:
         if RELEASE_WORDS.match(word.strip("[]()")):

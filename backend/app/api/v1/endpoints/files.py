@@ -442,7 +442,11 @@ async def _fetch_item_with_file(conn, media_type: str, media_id: int):
             detail=f"{media_type.capitalize()} not found",
         )
 
-    file_path = row.get("file_path")
+    # A series row records no path. Its episode rows do.
+    if episode_files.isSeries(media_type):
+        file_path = await episode_files.seriesFilePath(conn, media_type, media_id)
+    else:
+        file_path = row.get("file_path")
     if not file_path or not os.path.exists(file_path):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

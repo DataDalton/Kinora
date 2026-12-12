@@ -261,6 +261,38 @@ async def test_seasonal_collections_show_only_inside_their_window(pool, library,
         assert response.json()["id"] in [entry["id"] for entry in everything]
 
 
+async def test_the_job_runs_when_the_library_files_changed_and_skips_when_they_did_not(pool, library, monkeypatch):
+    from app.core.cache import cacheDelete
+    from app.tasks import watch_collections as job
+
+    runs = []
+
+    async def countedUpkeep():
+        runs.append(1)
+        return {"created": 0}
+
+    monkeypatch.setattr(job, "maintainWatchCollections", countedUpkeep)
+    await cacheDelete(job.STATE_KEY)
+    try:
+        assert await job.refreshWatchCollections() == {"created": 0}
+        assert (await job.refreshWatchCollections())["status"] == "skipped"
+        assert len(runs) == 1
+
+        # A movie gaining a file is a change the collections have to follow.
+        await pool.execute(
+            "UPDATE movies SET updated_at = NOW() + INTERVAL '1 second' WHERE id = $1", library["movieOld"]
+        )
+        assert await job.refreshWatchCollections() == {"created": 0}
+        assert len(runs) == 2
+
+        # An unchanged library still gets its upkeep once the daily run is due.
+        monkeypatch.setattr(job, "FULL_RUN_SECONDS", 0)
+        assert await job.refreshWatchCollections() == {"created": 0}
+        assert len(runs) == 3
+    finally:
+        await cacheDelete(job.STATE_KEY)
+
+
 async def test_daily_upkeep_creates_updates_and_removes_system_collections(pool, library, monkeypatch):
     from app.tasks.watch_collections import maintainWatchCollections
 
