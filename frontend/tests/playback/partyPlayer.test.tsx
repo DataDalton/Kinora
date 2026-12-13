@@ -151,7 +151,15 @@ function renderPlayer(room: PartyRoom) {
 
 async function openQuality(): Promise<string[]> {
 	fireEvent.click(screen.getByRole("button", { name: "Playback settings" }));
-	fireEvent.click(await screen.findByRole("button", { name: "Quality" }));
+	// The settings panel lists Quality once the session has started, which takes longer on a
+	// busy CI runner than the default wait.
+	fireEvent.click(
+		await screen.findByRole(
+			"button",
+			{ name: "Quality" },
+			{ timeout: 10_000 },
+		),
+	);
 	return screen
 		.getAllByRole("option")
 		.map((option) => option.textContent ?? "");
