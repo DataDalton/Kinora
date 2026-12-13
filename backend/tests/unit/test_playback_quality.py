@@ -2,6 +2,7 @@
 
 import pytest
 
+from app.core import client_addresses
 from app.services import ffmpeg_hardware as fh
 from app.services.playback import decision as d
 from app.services.playback import quality, segments
@@ -236,9 +237,13 @@ def test_hardware_info_keeps_the_dolby_vision_route():
 PROFILE = {"name": "Kim", "max_quality": "original", "remote_max_quality": "720"}
 
 
-def test_local_addresses():
-    for address in ("192.168.1.20", "10.0.0.5", "172.18.0.1", "127.0.0.1", "::1", "fe80::1", None):
+def test_local_addresses(monkeypatch):
+    # The gateways come from this container's routes, and a test container's own gateway can be
+    # any private address, so the test fixes them.
+    monkeypatch.setattr(client_addresses, "dockerGateways", lambda: frozenset({"172.18.0.1"}))
+    for address in ("192.168.1.20", "10.0.0.5", "172.20.0.9", "127.0.0.1", "::1", "fe80::1", None):
         assert quality.isLocalAddress(address), address
+    assert not quality.isLocalAddress("172.18.0.1")
     assert not quality.isLocalAddress("8.8.8.8")
     assert not quality.isLocalAddress("2606:4700:4700::1111")
 
