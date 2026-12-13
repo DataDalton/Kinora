@@ -1,0 +1,93 @@
+name: Release
+
+# The VERSION file at the repository root holds the release number. A push to main that
+# changes it tags that commit as v<number> once the tests pass, then builds and publishes the
+# images and the signed TV app for that tag. A tag created with the workflow token does not
+# start other workflows, so this workflow calls the image and app builds itself.
+on:
+    push:
+        branches:
+            - main
+        paths:
+            - "VERSION"
+    workflow_dispatch:
+
+concurrency:
+    group: release
+    cancel-in-progress: false
+
+jobs:
+    tests:
+        uses: ./.github/workflows/tests.yml
+
+    tag:
+        needs: tests
+        runs-on: ubuntu-latest
+        permissions:
+            contents: write
+        outputs:
+            tag: ${{ steps.version.outputs.tag }}
+            release: ${{ steps.version.outputs.release }}
+
+        steps:
+            - name: Checkout repository
+              uses: actions/checkout@v7
+              with:
+                  # Every tag is needed to compare the new number with the newest release.
+                  fetch-depth: 0
+
+            # The number must be plain major.minor.patch and newer than every existing tag.
+            # A tag that already names this commit is a rerun and builds again without a new tag.
+            - name: Read the version
+              id: version
+              run: |
+                  version=$(tr -d '[:space:]' < VERSION)
+                  if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+                      echo "::error::VERSION holds '$version', which is not a major.minor.patch number."
+                      exit 1
+                  fi
+                  tag="v$version"
+                  echo "tag=$tag" >> "$GITHUB_OUTPUT"
+                  if git rev-parse -q --verify "refs/tags/$tag" > /dev/null; then
+                      if [ "$(git rev-list -n 1 "$tag")" = "$GITHUB_SHA" ]; then
+                          echo "::notice::$tag already names this commit, so the release builds again."
+                          echo "release=existing" >> "$GITHUB_OUTPUT"
+                          exit 0
+                      fi
+                      echo "::error::$tag already names another commit. Raise the number in VERSION."
+                      exit 1
+                  fi
+                  newest=$(git tag --list 'v[0-9]*' | sed 's/^v//' | sort -V | tail -n 1)
+                  if [ -n "$newest" ] && [ "$(printf '%s\n%s\n' "$newest" "$version" | sort -V | tail -n 1)" != "$version" ]; then
+                      echo "::error::VERSION holds $version, which is older than the newest release v$newest."
+                      exit 1
+                  fi
+                  echo "release=new" >> "$GITHUB_OUTPUT"
+
+            - name: Create the tag and the release
+              if: steps.version.outputs.release == 'new'
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  GH_REPO: ${{ github.repository }}
+                  TAG: ${{ steps.version.outputs.tag }}
+              run: |
+                  gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA" > /dev/null
+                  gh release create "$TAG" --verify-tag --generate-notes --title "$TAG"
+
+    images:
+        needs: tag
+        uses: ./.github/workflows/docker-build.yml
+        permissions:
+            contents: read
+            packages: write
+        with:
+            releaseTag: ${{ needs.tag.outputs.tag }}
+
+    tvApp:
+        needs: tag
+        uses: ./.github/workflows/android.yml
+        permissions:
+            contents: write
+        secrets: inherit
+        with:
+            releaseTag: ${{ needs.tag.outputs.tag }}

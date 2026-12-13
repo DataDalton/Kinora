@@ -1,6 +1,7 @@
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 import asyncpg
+from pydantic import BaseModel, Field
 
 from app.db import get_db
 from app.services.profiles import createDefaultProfile
@@ -10,6 +11,7 @@ from app.api.v1.endpoints.auth import (
     require_permission,
     UserWithPermissions,
 )
+from app.core import account_links
 from app.core.auth_cache import bumpAuthVersion
 from app.core.sessions import listSessions, loadSessionOwner, parseSessionId, revokeSessions, revokeUserSessions
 from app.core.permissions import (
@@ -37,6 +39,12 @@ from app.schemas.user import (
 )
 
 router = APIRouter()
+
+
+class InviteCreate(BaseModel):
+    groupIds: List[int] = Field(default_factory=list)
+    hours: int = account_links.DEFAULT_INVITE_HOURS
+    note: Optional[str] = Field(None, max_length=200)
 
 
 async def buildUserWithGroups(conn: asyncpg.Connection, userRow: dict) -> dict:
@@ -138,6 +146,59 @@ async def userDirectory(
         grantingPermissions(PLAYLIST_SHARE_PERMISSION),
     )
     return {"users": [{"id": row["id"], "username": row["username"], "displayName": row["username"]} for row in rows]}
+
+
+@router.get("/invites")
+async def listInvites(
+    conn: asyncpg.Connection = Depends(get_db),
+    currentUser: UserWithPermissions = Depends(require_permission("system.users")),
+):
+    """Invite links not used yet and not expired, and the lifetimes a new invite can have."""
+    return {
+        "invites": await account_links.pendingInvites(conn),
+        "hoursChoices": list(account_links.INVITE_HOURS_CHOICES),
+        "defaultHours": account_links.DEFAULT_INVITE_HOURS,
+    }
+
+
+@router.post("/invites", status_code=status.HTTP_201_CREATED)
+async def createInvite(
+    invite: InviteCreate,
+    conn: asyncpg.Connection = Depends(get_db),
+    currentUser: UserWithPermissions = Depends(require_permission("system.users")),
+):
+    """
+    Make an invite link. It creates one account even while registration is closed, and the
+    account joins the chosen groups, or the self-registration group when none are chosen.
+    The link is returned once.
+    """
+    if invite.hours not in account_links.INVITE_HOURS_CHOICES:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported invite lifetime")
+    if invite.groupIds:
+        validGroupIds = await validateGroupIds(conn, invite.groupIds)
+        if len(validGroupIds) != len(set(invite.groupIds)):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="One or more group IDs are invalid")
+        await guardGroupAssignment(conn, currentUser, None, invite.groupIds)
+    link = await account_links.createLink(
+        conn,
+        account_links.INVITE,
+        currentUser.id,
+        invite.hours,
+        groupIds=invite.groupIds,
+        note=(invite.note or "").strip() or None,
+    )
+    return {"id": link["id"], "path": link["path"], "expiresAt": link["expires_at"]}
+
+
+@router.delete("/invites/{inviteId}", status_code=status.HTTP_204_NO_CONTENT)
+async def revokeInvite(
+    inviteId: int,
+    conn: asyncpg.Connection = Depends(get_db),
+    currentUser: UserWithPermissions = Depends(require_permission("system.users")),
+):
+    """Withdraw an invite that has not been used."""
+    if not await account_links.revoke(conn, inviteId):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Invite not found")
 
 
 @router.get("/{userId}", response_model=UserWithPermissionsSchema)
@@ -440,6 +501,25 @@ async def resetUserPassword(
     # Build response with groups
     responseData = await buildUserWithGroups(conn, dict(userRow))
     return UserWithPermissionsSchema(**responseData)
+
+
+@router.post("/{userId}/reset-link", status_code=status.HTTP_201_CREATED)
+async def createResetLink(
+    userId: int,
+    conn: asyncpg.Connection = Depends(get_db),
+    currentUser: UserWithPermissions = Depends(require_permission("users.password.reset")),
+):
+    """
+    Make a link that lets the user choose a new password themselves. It replaces any
+    earlier reset link for the user, works once, and is returned once.
+    """
+    if not await conn.fetchval("SELECT id FROM users WHERE id = $1", userId):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    await guardAdminAccount(conn, currentUser, userId)
+    link = await account_links.createLink(
+        conn, account_links.RESET, currentUser.id, account_links.RESET_HOURS, userId=userId
+    )
+    return {"path": link["path"], "expiresAt": link["expires_at"]}
 
 
 @router.put("/{userId}/toggle-active", response_model=UserWithPermissionsSchema)

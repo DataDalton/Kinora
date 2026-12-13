@@ -19,6 +19,8 @@ import { ChevronDown, ChevronRight } from "lucide-react";
 import SelectDropdown from "@/components/SelectDropdown";
 import ReleaseRegionSetting from "@/components/settings/ReleaseRegionSetting";
 import QbittorrentPortLine from "@/components/settings/QbittorrentPortLine";
+import UserInvitesCard from "@/components/settings/UserInvitesCard";
+import CopyLinkField from "@/components/settings/CopyLinkField";
 import { usePermissions } from "@/contexts/PermissionContext";
 import { useModalDismiss } from "@/hooks/useModalDismiss";
 import { useAccountRules } from "@/hooks/useAccountRules";
@@ -312,6 +314,10 @@ function SettingsPageContent() {
 	const [showCreateUserModal, setShowCreateUserModal] = useState(false);
 	const [showEditUserModal, setShowEditUserModal] = useState(false);
 	const [showResetPasswordModal, setShowResetPasswordModal] = useState(false);
+	// The reset link made for the user in the reset dialog, shown once.
+	const [resetLinkPath, setResetLinkPath] = useState<string | null>(null);
+	// Asks once more before the edit dialog signs the user out on every device.
+	const [confirmSignOut, setConfirmSignOut] = useState(false);
 	const [selectedUser, setSelectedUser] = useState<AppUser | null>(null);
 	const [newUserData, setNewUserData] = useState<{
 		username: string;
@@ -585,6 +591,39 @@ function SettingsPageContent() {
 		},
 	});
 
+	const signOutEverywhereMutation = useMutation({
+		mutationFn: async (id: number) =>
+			(await api.post(`/users/${id}/sessions/revoke-all`)).data as {
+				revoked: number;
+			},
+		onSuccess: (result) => {
+			setConfirmSignOut(false);
+			toast.success(
+				result.revoked === 0
+					? "No devices were signed in"
+					: `Signed out of ${countLabel(result.revoked, "device")}`,
+			);
+		},
+		onError: (error: any) => {
+			toast.error("Couldn't sign the user out", {
+				description: getErrorDetail(error),
+			});
+		},
+	});
+
+	const resetLinkMutation = useMutation({
+		mutationFn: async (id: number) =>
+			(await api.post(`/users/${id}/reset-link`)).data as {
+				path: string;
+			},
+		onSuccess: (result) => setResetLinkPath(result.path),
+		onError: (error: any) => {
+			toast.error("Couldn't make a reset link", {
+				description: getErrorDetail(error),
+			});
+		},
+	});
+
 	const resetPasswordMutation = useMutation({
 		mutationFn: async ({
 			id,
@@ -765,12 +804,14 @@ function SettingsPageContent() {
 	const closeEditUserModal = () => {
 		setShowEditUserModal(false);
 		setSelectedUser(null);
+		setConfirmSignOut(false);
 	};
 
 	const closeResetPasswordModal = () => {
 		setShowResetPasswordModal(false);
 		setSelectedUser(null);
 		setResetPasswordData({ password: "" });
+		setResetLinkPath(null);
 	};
 
 	const closeCreateGroupModal = () => {
@@ -1396,6 +1437,9 @@ function SettingsPageContent() {
 											No users found
 										</div>
 									)}
+									<UserInvitesCard
+										groups={permissionGroups ?? []}
+									/>
 								</div>
 							</div>
 						</div>
@@ -2464,6 +2508,35 @@ function SettingsPageContent() {
 									Cancel
 								</button>
 							</div>
+							<div className="border-t border-border pt-4 space-y-3">
+								<p className="text-sm text-muted-foreground">
+									Sign {selectedUser.username} out on every
+									device, such as a lost phone or a shared TV.
+								</p>
+								<button
+									onClick={() =>
+										confirmSignOut
+											? signOutEverywhereMutation.mutate(
+													selectedUser.id,
+												)
+											: setConfirmSignOut(true)
+									}
+									disabled={
+										signOutEverywhereMutation.isPending
+									}
+									className={`w-full px-6 py-3 rounded-lg hover:opacity-90 disabled:opacity-50 cursor-pointer transition ${
+										confirmSignOut
+											? "bg-red-600 text-white"
+											: "bg-muted text-foreground"
+									}`}
+								>
+									{signOutEverywhereMutation.isPending
+										? "Signing out..."
+										: confirmSignOut
+											? "Confirm sign out everywhere"
+											: "Sign Out Everywhere"}
+								</button>
+							</div>
 						</div>
 					</div>
 				</div>
@@ -2527,6 +2600,30 @@ function SettingsPageContent() {
 								>
 									Cancel
 								</button>
+							</div>
+							<div className="border-t border-border pt-4 space-y-3">
+								<p className="text-sm text-muted-foreground">
+									Or send {selectedUser.username} a link to
+									choose a password. It works once, for 24
+									hours, and signs the account out everywhere.
+								</p>
+								{resetLinkPath ? (
+									<CopyLinkField path={resetLinkPath} />
+								) : (
+									<button
+										onClick={() =>
+											resetLinkMutation.mutate(
+												selectedUser.id,
+											)
+										}
+										disabled={resetLinkMutation.isPending}
+										className="w-full px-6 py-3 bg-muted text-foreground rounded-lg hover:opacity-90 disabled:opacity-50 cursor-pointer transition"
+									>
+										{resetLinkMutation.isPending
+											? "Making link..."
+											: "Make a Reset Link"}
+									</button>
+								)}
 							</div>
 						</div>
 					</div>

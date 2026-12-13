@@ -9,9 +9,6 @@ from app.services import media_types
 from app.schemas.blocklist import (
     BlocklistEntry,
     BlocklistCreate,
-    BulkBlocklistCreate,
-    BlocklistCheck,
-    BlocklistCheckResult,
 )
 from app.api.v1.endpoints.auth import get_current_user, require_permission
 from app.schemas.user import User
@@ -258,77 +255,6 @@ async def blocklist_release(
         search_dispatched = True
 
     return {"blocklisted": True, "search_dispatched": search_dispatched}
-
-
-@router.post("/bulk", response_model=dict)
-async def bulk_add_to_blocklist(
-    bulk_data: BulkBlocklistCreate,
-    current_user: User = Depends(require_permission("system.downloads")),
-    conn: asyncpg.Connection = Depends(get_db),
-):
-    """
-    Add multiple releases to the blocklist
-    """
-    valid_types = ["movie", "show", "anime", "album"]
-    added_count = 0
-
-    async with conn.transaction():
-        for entry in bulk_data.entries:
-            if entry.media_type not in valid_types:
-                continue
-
-            existing = await conn.fetchrow(
-                """
-                SELECT id FROM blocklist
-                WHERE media_type = $1 AND media_id = $2 AND release_title = $3
-                """,
-                entry.media_type,
-                entry.media_id,
-                entry.release_title,
-            )
-
-            if not existing:
-                await conn.execute(
-                    """
-                    INSERT INTO blocklist (media_type, media_id, release_title, reason)
-                    VALUES ($1, $2, $3, $4)
-                    """,
-                    entry.media_type,
-                    entry.media_id,
-                    entry.release_title,
-                    entry.reason,
-                )
-                added_count += 1
-
-    return {"success": True, "added": added_count, "total": len(bulk_data.entries)}
-
-
-@router.post("/check", response_model=BlocklistCheckResult)
-async def check_blocklist(
-    check_data: BlocklistCheck,
-    current_user: User = Depends(get_current_user),
-    conn: asyncpg.Connection = Depends(get_db),
-):
-    """
-    Check if a release is blocklisted
-    """
-    row = await conn.fetchrow(
-        """
-        SELECT * FROM blocklist
-        WHERE media_type = $1 AND media_id = $2 AND release_title = $3
-        """,
-        check_data.media_type,
-        check_data.media_id,
-        check_data.release_title,
-    )
-
-    if row:
-        return BlocklistCheckResult(
-            is_blocked=True,
-            entry=BlocklistEntry(**dict(row)),
-        )
-
-    return BlocklistCheckResult(is_blocked=False, entry=None)
 
 
 @router.delete("/{blocklist_id}", status_code=status.HTTP_204_NO_CONTENT)

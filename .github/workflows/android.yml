@@ -17,6 +17,14 @@ on:
         paths:
             - "android/**"
             - ".github/workflows/android.yml"
+    # The release workflow calls this with the tag it created, since a tag made by the
+    # workflow token does not start this workflow on its own.
+    workflow_call:
+        inputs:
+            releaseTag:
+                description: Version tag to build and publish, such as v1.2.0
+                required: true
+                type: string
     workflow_dispatch:
 
 jobs:
@@ -25,6 +33,10 @@ jobs:
         permissions:
             # Write access attaches the APK to the GitHub release on version tags.
             contents: write
+        env:
+            # The version tag being released, from the release workflow or a pushed tag.
+            # Empty for branch and pull request builds.
+            RELEASE_TAG: ${{ inputs.releaseTag || (github.ref_type == 'tag' && github.ref_name || '') }}
         defaults:
             run:
                 working-directory: android
@@ -32,6 +44,9 @@ jobs:
         steps:
             - name: Checkout repository
               uses: actions/checkout@v7
+              with:
+                  # Tags are needed for the version of builds that are not tagged, see app/build.gradle.kts.
+                  fetch-depth: 0
 
             # The same JDK as the Docker build image in android/Dockerfile.
             - name: Set up JDK
@@ -79,7 +94,7 @@ jobs:
                   KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
               run: |
                   if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
-                      if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+                      if [ -n "$RELEASE_TAG" ]; then
                           echo "::error::A version tag needs the ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS and ANDROID_KEY_PASSWORD secrets to sign the release APK."
                           exit 1
                       fi
@@ -99,12 +114,12 @@ jobs:
                   } >> "$HOME/.gradle/gradle.properties"
                   echo "signed=true" >> "$GITHUB_OUTPUT"
 
-            # Version tags set the app version, other builds keep the default from app/build.gradle.kts.
+            # Version tags set the app version. Other builds read it from git in app/build.gradle.kts.
             - name: Build the release APK
               run: |
                   versionArgs=()
-                  if [ "$GITHUB_REF_TYPE" = "tag" ]; then
-                      versionArgs=("-PkinoraVersion=${GITHUB_REF_NAME#v}")
+                  if [ -n "$RELEASE_TAG" ]; then
+                      versionArgs=("-PkinoraVersion=${RELEASE_TAG#v}")
                   fi
                   ./gradlew --no-daemon "${versionArgs[@]}" assembleRelease
 
@@ -130,8 +145,8 @@ jobs:
                       echo "::error::Expected one release APK and one debug APK, found ${#releaseApks[@]} and ${#debugApks[@]}."
                       exit 1
                   fi
-                  if [ "$GITHUB_REF_TYPE" = "tag" ]; then
-                      version="${GITHUB_REF_NAME#v}"
+                  if [ -n "$RELEASE_TAG" ]; then
+                      version="${RELEASE_TAG#v}"
                   else
                       version="${GITHUB_SHA::7}"
                   fi
@@ -153,13 +168,13 @@ jobs:
                   if-no-files-found: error
 
             - name: Attach the APK to the GitHub release
-              if: github.ref_type == 'tag'
+              if: env.RELEASE_TAG != ''
               env:
                   GH_TOKEN: ${{ github.token }}
                   GH_REPO: ${{ github.repository }}
                   APK_NAME: ${{ steps.apk.outputs.name }}
               run: |
-                  if ! gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
-                      gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --title "$GITHUB_REF_NAME"
+                  if ! gh release view "$RELEASE_TAG" > /dev/null 2>&1; then
+                      gh release create "$RELEASE_TAG" --verify-tag --generate-notes --title "$RELEASE_TAG"
                   fi
-                  gh release upload "$GITHUB_REF_NAME" "dist/$APK_NAME" "dist/$APK_NAME.sha256" --clobber
+                  gh release upload "$RELEASE_TAG" "dist/$APK_NAME" "dist/$APK_NAME.sha256" --clobber

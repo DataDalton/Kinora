@@ -430,6 +430,45 @@ def _episodeUpgradeCheck(target, library, profile, media_type, upgrade_allowed):
     return check
 
 
+def _episodeWantedCheck(target, library, profile, media_type, upgrade_allowed, monitoredOnly):
+    """
+    The release check for a missing episode search. library is every episode of the
+    series with has_file, quality, monitored and aired. A release must hold the target
+    episode, or any wanted episode for a season search. Every episode it holds that
+    already has a file must get a better file, and with monitoredOnly it may not hold an
+    aired episode that is missing and unmonitored.
+    """
+    from app.services import release_matching
+
+    episodeSearch = target.episode is not None or target.absoluteEpisode is not None
+
+    def isTarget(episode):
+        if target.absoluteEpisode is not None and episode.get("absolute") == target.absoluteEpisode:
+            return True
+        return episode.get("season") == target.season and episode.get("episode") == target.episode
+
+    def check(release):
+        covered = release_matching.coveredEpisodes(release.title, target, library)
+        if not covered:
+            return False
+        if episodeSearch and not any(isTarget(e) for e in covered):
+            return False
+        gains = False
+        for e in covered:
+            if e.get("has_file"):
+                if not e.get("quality") or not media_profile_service.needs_upgrade(
+                    e["quality"], release.quality, profile, media_type, upgrade_allowed=upgrade_allowed
+                ):
+                    return False
+            elif e.get("aired"):
+                if monitoredOnly and not e.get("monitored"):
+                    return False
+                gains = True
+        return gains
+
+    return check
+
+
 async def _notify_template_blocked(media_type, media_id, query, rejected, template) -> None:
     """
     Tell the user a search found releases that the profile's safety template rejected
@@ -1101,7 +1140,8 @@ class SearchEngine:
         one episode. With a library list in it (every episode of the series that has a file,
         with its quality) a pack is accepted only when it holds the episode and every
         library episode it holds would get a better file. Without one, only releases of
-        that single episode are accepted.
+        that single episode are accepted. With wanted set the library holds every episode
+        of the series and the search is for missing episodes, see _episodeWantedCheck.
         """
         if search_stats is None:
             search_stats = {}
@@ -1111,9 +1151,19 @@ class SearchEngine:
         blocklisted_titles = set(await _fetch_blocklisted_titles(history_conn, media_type, history_media_id) or ())
         match_target = await _load_match_target(history_conn, media_type, history_media_id, query, episode_target)
         if match_target is not None and episode_target and episode_target.get("library") is not None:
-            match_target.releaseCheck = _episodeUpgradeCheck(
-                match_target, episode_target["library"], profile, media_type, upgrade_allowed
-            )
+            if episode_target.get("wanted"):
+                match_target.releaseCheck = _episodeWantedCheck(
+                    match_target,
+                    episode_target["library"],
+                    profile,
+                    media_type,
+                    upgrade_allowed,
+                    episode_target.get("monitored_only", True),
+                )
+            else:
+                match_target.releaseCheck = _episodeUpgradeCheck(
+                    match_target, episode_target["library"], profile, media_type, upgrade_allowed
+                )
         # The item's ids, for indexers that search by IMDb, TMDB or TVDB id.
         itemContext = await search_context.forItem(history_conn, media_type, history_media_id, match_target)
         candidates: List[TorrentRelease] = []
@@ -1252,6 +1302,10 @@ class SearchEngine:
             if validationFailed(validation_result):
                 return None
 
+            if history_conn is not None and history_media_id is not None:
+                await notifications.announceDownload(
+                    history_conn, media_type or "movie", history_media_id, torrent_hash, download_mode == "upgrade"
+                )
             return torrent_hash
 
         except Exception as e:
@@ -1707,6 +1761,10 @@ class SearchEngine:
             if validationFailed(validation_result):
                 return None
 
+            if history_conn is not None and history_media_id is not None:
+                await notifications.announceDownload(
+                    history_conn, "album", history_media_id, torrent_hash, download_mode == "upgrade"
+                )
             return torrent_hash
 
         except Exception as e:

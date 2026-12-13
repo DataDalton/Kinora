@@ -11,12 +11,7 @@ import json
 import os
 import shutil
 import tempfile
-import zipfile
-import asyncio
-import datetime
-import decimal
 import functools
-import uuid
 from typing import Any, Dict, List, Optional
 
 import asyncpg
@@ -31,31 +26,16 @@ from app.core.config import settings
 from app.api.v1.endpoints.auth import require_admin
 from app.schemas.user import UserWithPermissions
 from app.core.clock import utcNow, utcNowIso
+from app.services import database_backup
 
 router = APIRouter()
 
 # Categories included in the portable settings export. The full database dump carries
 # everything; this is the human-portable subset of configuration.
-_SETTINGS_TABLES = ["app_settings", "media_profiles", "root_folders"]
+_SETTINGS_TABLES = database_backup.SETTINGS_TABLES
 
 
-def _json_safe(value: Any) -> Any:
-    """Convert a database value into something JSON serializable."""
-    if value is None or isinstance(value, (bool, int, float, str)):
-        return value
-    if isinstance(value, (datetime.datetime, datetime.date, datetime.time)):
-        return value.isoformat()
-    if isinstance(value, decimal.Decimal):
-        return float(value)
-    if isinstance(value, uuid.UUID):
-        return str(value)
-    if isinstance(value, (bytes, bytearray, memoryview)):
-        return bytes(value).hex()
-    if isinstance(value, (list, tuple)):
-        return [_json_safe(v) for v in value]
-    if isinstance(value, dict):
-        return {k: _json_safe(v) for k, v in value.items()}
-    return str(value)
+_json_safe = database_backup.jsonSafe
 
 
 async def _list_table_names(conn: asyncpg.Connection) -> List[str]:
@@ -78,25 +58,8 @@ async def _column_names(conn: asyncpg.Connection, table: str) -> List[str]:
     return [r["column_name"] for r in rows]
 
 
-def _pg_env() -> Dict[str, str]:
-    """Environment for pg_dump/psql with the current password."""
-    env = dict(os.environ)
-    env["PGPASSWORD"] = settings.POSTGRES_PASSWORD
-    return env
-
-
-def _direct_conn_args() -> List[str]:
-    """Shared pg_dump/psql connection flags for the direct PostgreSQL connection."""
-    return [
-        "-h",
-        settings.POSTGRES_HOST,
-        "-p",
-        str(settings.POSTGRES_PORT),
-        "-U",
-        settings.POSTGRES_USER,
-        "-d",
-        settings.POSTGRES_DB,
-    ]
+_pg_env = database_backup.pgEnv
+_direct_conn_args = database_backup.directConnArgs
 
 
 @router.get("/database/info")
@@ -317,31 +280,15 @@ async def table_rows(
     }
 
 
-# pg_dump flags shared by every export, so a restore drops and recreates each object.
-_DUMP_FLAGS = ["--no-owner", "--no-acl", "--clean", "--if-exists"]
-
-
 async def _dumpDatabase(path: str) -> None:
     """
     Write a pg_dump of the database to path. Raises an HTTP error when pg_dump is missing
     or fails, so an export never hands out an empty or partial file.
     """
-    args = _direct_conn_args() + _DUMP_FLAGS + ["-f", path]
     try:
-        process = await asyncio.create_subprocess_exec(
-            "pg_dump", *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=_pg_env()
-        )
-    except FileNotFoundError:
-        raise HTTPException(
-            status_code=status.HTTP_501_NOT_IMPLEMENTED,
-            detail="pg_dump is not available in this environment",
-        )
-    _, stderr = await process.communicate()
-    if process.returncode != 0:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"pg_dump failed: {stderr.decode('utf-8', 'replace')[:500]}",
-        )
+        await database_backup.dumpDatabase(path)
+    except database_backup.BackupError as e:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
 
 
 def _timestamp() -> str:
@@ -368,16 +315,7 @@ async def export_database(
     )
 
 
-async def _collect_settings(conn: asyncpg.Connection) -> Dict[str, Any]:
-    """Read the portable settings tables into a plain dict."""
-    data: Dict[str, Any] = {}
-    valid = set(await _list_table_names(conn))
-    for table in _SETTINGS_TABLES:
-        if table not in valid:
-            continue
-        rows = await conn.fetch(f'SELECT * FROM "{table}"')
-        data[table] = [{k: _json_safe(v) for k, v in dict(r).items()} for r in rows]
-    return data
+_collect_settings = database_backup.collectSettings
 
 
 @router.get("/export/settings")
@@ -409,31 +347,14 @@ async def export_full(
     Full backup: a zip containing the database dump, the settings JSON, and a manifest.
     Built in a temp directory and streamed, then cleaned up.
     """
-    settings_payload = {
-        "kind": "kinora-settings",
-        "exported_at": utcNowIso(),
-        "data": await _collect_settings(conn),
-    }
-    manifest = {
-        "app": settings.APP_NAME,
-        "version": settings.APP_VERSION,
-        "exported_at": utcNowIso(),
-        "contents": ["database.sql", "settings.json", "manifest.json"],
-    }
-
     tmp_dir = tempfile.mkdtemp(prefix="kinora-export-")
-    dump_path = os.path.join(tmp_dir, "database.sql")
     zip_path = os.path.join(tmp_dir, "backup.zip")
     try:
-        await _dumpDatabase(dump_path)
-
-        with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
-            zf.write(dump_path, "database.sql")
-            zf.writestr("settings.json", json.dumps(settings_payload, indent=2))
-            zf.writestr("manifest.json", json.dumps(manifest, indent=2))
-
+        await database_backup.writeBackupZip(conn, zip_path)
         with open(zip_path, "rb") as f:
             body = f.read()
+    except database_backup.BackupError as e:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
@@ -462,27 +383,10 @@ async def import_database(
         )
 
     content = await file.read()
-    args = _direct_conn_args() + ["-v", "ON_ERROR_STOP=1"]
     try:
-        process = await asyncio.create_subprocess_exec(
-            "psql",
-            *args,
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            env=_pg_env(),
-        )
-    except FileNotFoundError:
-        raise HTTPException(
-            status_code=status.HTTP_501_NOT_IMPLEMENTED,
-            detail="psql is not available in this environment",
-        )
-    _, stderr = await process.communicate(input=content)
-    if process.returncode != 0:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Restore failed: {stderr.decode('utf-8', 'replace')[:500]}",
-        )
+        await database_backup.restoreDatabase(content)
+    except database_backup.BackupError as e:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
     return {"status": "restored", "bytes": len(content)}
 
 
@@ -558,3 +462,100 @@ async def import_settings(
             imported[table] = count
 
     return SettingsImportResult(imported=imported)
+
+
+class BackupSettingsUpdate(BaseModel):
+    enabled: Optional[bool] = None
+    keep: Optional[int] = None
+
+
+async def _backupOverview(conn: asyncpg.Connection) -> Dict[str, Any]:
+    return {
+        **await database_backup.loadSettings(conn),
+        "keep_choices": list(database_backup.KEEP_CHOICES),
+        "folder": database_backup.backupDir(),
+        "backups": database_backup.listBackups(),
+    }
+
+
+@router.get("/backups")
+async def list_backups(
+    current_user: UserWithPermissions = Depends(require_admin),
+    conn: asyncpg.Connection = Depends(get_db),
+):
+    """The scheduled backup settings and the stored backups, newest first."""
+    return await _backupOverview(conn)
+
+
+@router.put("/backups/settings")
+async def update_backup_settings(
+    body: BackupSettingsUpdate,
+    current_user: UserWithPermissions = Depends(require_admin),
+    conn: asyncpg.Connection = Depends(get_db),
+):
+    """Turn scheduled backups on or off and set how many are kept. Older backups are removed at once."""
+    try:
+        saved = await database_backup.saveSettings(conn, body.enabled, body.keep)
+    except database_backup.BackupError as e:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
+    if body.keep is not None:
+        database_backup.pruneBackups(saved["keep"])
+    return await _backupOverview(conn)
+
+
+@router.post("/backups", status_code=status.HTTP_201_CREATED)
+async def create_backup(
+    current_user: UserWithPermissions = Depends(require_admin),
+    conn: asyncpg.Connection = Depends(get_db),
+):
+    """Write a backup now into the backup folder."""
+    try:
+        created = await database_backup.createBackup(conn)
+    except database_backup.BackupError as e:
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
+    return {**created, **await _backupOverview(conn)}
+
+
+@router.get("/backups/{name}")
+async def download_backup(
+    name: str,
+    current_user: UserWithPermissions = Depends(require_admin),
+):
+    """Download a stored backup."""
+    try:
+        path = database_backup.backupPath(name)
+    except database_backup.BackupError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    return FileResponse(path, media_type="application/zip", filename=name)
+
+
+@router.post("/backups/{name}/restore")
+async def restore_backup(
+    name: str,
+    confirm: bool = Form(False),
+    current_user: UserWithPermissions = Depends(require_admin),
+):
+    """Restore the database from a stored backup. This overwrites live data, so confirm must be true."""
+    if not confirm:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Restore overwrites current data. Set confirm=true to proceed.",
+        )
+    try:
+        await database_backup.restoreBackup(name)
+    except database_backup.BackupError as e:
+        code = status.HTTP_404_NOT_FOUND if str(e) == "Unknown backup" else status.HTTP_500_INTERNAL_SERVER_ERROR
+        raise HTTPException(status_code=code, detail=str(e))
+    return {"status": "restored", "name": name}
+
+
+@router.delete("/backups/{name}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_backup(
+    name: str,
+    current_user: UserWithPermissions = Depends(require_admin),
+):
+    """Remove a stored backup."""
+    try:
+        database_backup.deleteBackup(name)
+    except database_backup.BackupError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))

@@ -70,6 +70,14 @@ PUSH_CATEGORIES: Tuple[PushCategory, ...] = (
         exactTypes=(notifications.NEW_DOWNLOAD,),
     ),
     PushCategory(
+        key="requests",
+        label="Request decisions",
+        description="A request you made was approved or denied.",
+        adminOnly=False,
+        defaultEnabled=True,
+        exactTypes=(notifications.REQUEST_DECISION,),
+    ),
+    PushCategory(
         key="vpn",
         label="VPN and port alerts",
         description="The VPN kill switch engaged or released, or the forwarded port changed.",
@@ -244,8 +252,12 @@ async def resolveRecipients(
 ) -> List[int]:
     """
     Administrators receive every category. For categories tied to a media item, the
-    users who requested that item receive it as well.
+    users who requested that item receive it as well. A notice made for one user goes
+    to that user alone.
     """
+    data = notification.get("data") or {}
+    if isinstance(data, dict) and data.get("recipient_user_id"):
+        return [int(data["recipient_user_id"])]
     adminRows = await conn.fetch(
         """
         SELECT DISTINCT u.id FROM users u

@@ -1,7 +1,12 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { api } from "@/lib/api";
+import { apiErrorMessage } from "@/lib/apiError";
+import { usePermissions } from "@/contexts/PermissionContext";
+import { useToast } from "@/components/toast/ToastProvider";
+import UpdateNotice from "@/components/settings/UpdateNotice";
 import PageHeader from "@/components/PageHeader";
 import { getSystemStatus, refreshSystemStatus } from "@/lib/api/system-status";
 import type {
@@ -27,6 +32,8 @@ import {
 	Activity,
 	Download,
 	Globe,
+	Loader2,
+	Play,
 } from "lucide-react";
 import { formatMilliseconds, relativeTime } from "@/lib/format";
 import { cardGridStyle, pageWidthClass } from "@/lib/pageLayout";
@@ -321,6 +328,24 @@ function ExternalApiCard({
 
 // Celery tasks table component
 function CeleryTasksTable({ tasks }: { tasks: CeleryTaskStatus[] }) {
+	const { isAdmin } = usePermissions();
+	const toast = useToast();
+	const queryClient = useQueryClient();
+	const runNow = useMutation({
+		mutationFn: async (taskName: string) =>
+			(
+				await api.post<{ message: string }>(
+					`/system/status/tasks/${encodeURIComponent(taskName)}/run`,
+				)
+			).data,
+		onSuccess: (result) => {
+			toast.success(result.message);
+			queryClient.invalidateQueries({ queryKey: ["system-status"] });
+		},
+		onError: (error) =>
+			toast.error(apiErrorMessage(error, "The job could not be started")),
+	});
+
 	if (tasks.length === 0) {
 		return (
 			<div className="text-center py-8 text-muted-foreground">
@@ -352,6 +377,11 @@ function CeleryTasksTable({ tasks }: { tasks: CeleryTaskStatus[] }) {
 						<th className="px-4 py-3 text-left text-xs font-medium uppercase tracking-wider">
 							Status
 						</th>
+						{isAdmin && (
+							<th className="px-4 py-3 text-left text-xs font-medium uppercase tracking-wider">
+								<span className="sr-only">Run</span>
+							</th>
+						)}
 					</tr>
 				</thead>
 				<tbody className="divide-y divide-border">
@@ -401,6 +431,29 @@ function CeleryTasksTable({ tasks }: { tasks: CeleryTaskStatus[] }) {
 									</span>
 								</span>
 							</td>
+							{isAdmin && (
+								<td className="px-4 py-3 whitespace-nowrap text-right">
+									<button
+										type="button"
+										onClick={() =>
+											runNow.mutate(task.taskName)
+										}
+										disabled={
+											runNow.isPending &&
+											runNow.variables === task.taskName
+										}
+										className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-border text-xs hover:bg-muted transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+									>
+										{runNow.isPending &&
+										runNow.variables === task.taskName ? (
+											<Loader2 className="w-3.5 h-3.5 animate-spin" />
+										) : (
+											<Play className="w-3.5 h-3.5" />
+										)}
+										Run now
+									</button>
+								</td>
+							)}
 						</tr>
 					))}
 				</tbody>
@@ -514,13 +567,10 @@ export default function SystemStatusSection() {
 							{lastRefresh
 								? lastRefresh.toLocaleTimeString()
 								: "never"}
-							{systemStatus?.version && (
-								<span className="ml-4">
-									Version: {systemStatus.version}
-								</span>
-							)}
 						</div>
 					</div>
+
+					<UpdateNotice />
 
 					{/* Error state */}
 					{error && (

@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, status, Query
 from typing import List, Optional
 from pydantic import BaseModel
 import asyncpg
+from app.tasks.manual_search import queueItemSearch
 import os
 import shutil
 import json
@@ -287,6 +288,9 @@ async def add_anime(
 
         # The main anime gets its episode rows now. Related entries wait for the episode sync job.
         await anime_sync.syncAnimeQuietly(conn, mainAnime["id"])
+        # An anime added with its search on is searched for its missing episodes now.
+        if anime_data.monitored and anime_data.media_profile_id:
+            queueItemSearch("anime", mainAnime["id"])
 
         # Refresh the main anime to get updated fields
         mainAnime = await repo.getById(mainAnime["id"])

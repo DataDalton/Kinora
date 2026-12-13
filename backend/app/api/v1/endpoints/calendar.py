@@ -41,13 +41,17 @@ DEFAULT_DAYS_AFTER = 28
 MEDIA_PERMISSION_PREFIX = {mediaType.key: mediaType.scope for mediaType in media_types.DOWNLOAD_TYPES}
 
 # Calendar media type -> dispatcher key of the task that searches for it. Movies and
-# albums have a backoff-scheduled search. Missing episodes are picked up by the RSS check.
+# albums have a backoff-scheduled search. An episode that has not aired is picked up by
+# the RSS check when it is uploaded.
 SEARCH_TASK_KEYS = {
     "movie": "wanted_search",
     "album": "music_wanted_search",
     "show": "rss_monitor",
     "anime": "rss_monitor",
 }
+
+# The task that searches for an episode that has aired and has no file.
+MISSING_EPISODE_TASK_KEY = "wanted_search"
 
 
 def _activeDownloadSql(mediaType: str, mediaIdSql: str) -> str:
@@ -95,7 +99,8 @@ SHOW_SQL = f"""
            e.air_date AS calendar_date, e.has_file,
            (s.monitored AND e.monitored) AS monitored,
            EXISTS (SELECT 1 FROM media_profiles mp WHERE mp.id = s.media_profile_id) AS searchable,
-           {_episodeDownloadSql("show", "s.id", "e")} AS downloading
+           {_episodeDownloadSql("show", "s.id", "e")} AS downloading,
+           {nextEligibleSql("e", "air_date")} AS next_eligible_at
     FROM episodes e
     INNER JOIN shows s ON s.id = e.show_id
     WHERE e.air_date BETWEEN $1 AND $2
@@ -111,7 +116,8 @@ ANIME_SQL = f"""
            ae.air_date AS calendar_date, ae.has_file,
            (a.monitored AND ae.monitored) AS monitored,
            EXISTS (SELECT 1 FROM media_profiles mp WHERE mp.id = a.media_profile_id) AS searchable,
-           {_episodeDownloadSql("anime", "a.id", "ae")} AS downloading
+           {_episodeDownloadSql("anime", "a.id", "ae")} AS downloading,
+           {nextEligibleSql("ae", "air_date")} AS next_eligible_at
     FROM anime_episodes ae
     INNER JOIN anime a ON a.id = ae.anime_id
     WHERE ae.air_date BETWEEN $1 AND $2
@@ -122,7 +128,8 @@ ANIME_SQL = f"""
            a.release_date::date AS calendar_date, a.has_file,
            a.monitored,
            EXISTS (SELECT 1 FROM media_profiles mp WHERE mp.id = a.media_profile_id) AS searchable,
-           {_activeDownloadSql("anime", "a.id")} AS downloading
+           {_activeDownloadSql("anime", "a.id")} AS downloading,
+           NULL::timestamp AS next_eligible_at
     FROM anime a
     WHERE a.release_date::date BETWEEN $1 AND $2
       AND ($4 = FALSE OR a.monitored)
@@ -259,6 +266,8 @@ async def get_calendar(
         if entryState not in ("waiting", "missing") or not row["monitored"] or not row["searchable"]:
             return {"nextSearchAt": None, "nextSearchKind": None}
         taskKey = SEARCH_TASK_KEYS[mediaType]
+        if entryState == "missing" and mediaType in ("show", "anime") and row["episode_id"] is not None:
+            taskKey = MISSING_EPISODE_TASK_KEY
         nextRun = _nextRunAt(schedules[taskKey], notBefore, nowTs)
         return {
             "nextSearchAt": nextRun.isoformat().replace("+00:00", "Z"),
@@ -309,7 +318,7 @@ async def get_calendar(
             day = row["calendar_date"]
             hasFile = bool(row["has_file"])
             entryState = entryStatus(day, today, hasFile, bool(row["downloading"]), row["monitored"])
-            fields = searchFields(mediaType, row, entryState, None)
+            fields = searchFields(mediaType, row, entryState, row["next_eligible_at"])
             entries.append(
                 {
                     "key": f"{mediaType}-{row['series_id']}-{row['episode_id'] or 'series'}",

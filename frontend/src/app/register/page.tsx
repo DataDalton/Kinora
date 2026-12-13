@@ -33,6 +33,10 @@ export default function RegisterPage() {
 	const [error, setError] = useState("");
 	const [loading, setLoading] = useState(false);
 	const [checking, setChecking] = useState(true);
+	// An invite token from the link an admin shared. It opens registration even when
+	// sign ups are closed.
+	const [invite, setInvite] = useState<string | null>(null);
+	const [inviteError, setInviteError] = useState("");
 	const accountRules = useAccountRules();
 
 	// Inline first-run setup (shown after the security step for the first admin only).
@@ -68,6 +72,26 @@ export default function RegisterPage() {
 
 	useEffect(() => {
 		const checkRegistrationStatus = async () => {
+			const inviteToken = new URLSearchParams(window.location.search).get(
+				"invite",
+			);
+			if (inviteToken) {
+				try {
+					await api.get(
+						`/auth/invite/${encodeURIComponent(inviteToken)}`,
+					);
+					setInvite(inviteToken);
+				} catch (err) {
+					setInviteError(
+						apiErrorMessage(
+							err,
+							"This invite link is not valid. Ask for a new one.",
+						),
+					);
+				}
+				setChecking(false);
+				return;
+			}
 			try {
 				const response = await api.get("/auth/registration-status");
 				if (!response.data.enabled) {
@@ -117,6 +141,7 @@ export default function RegisterPage() {
 			await api.post("/auth/register", {
 				username,
 				password,
+				...(invite ? { invite } : {}),
 			});
 
 			const formData = new FormData();
@@ -281,7 +306,23 @@ export default function RegisterPage() {
 						)}
 					</div>
 
-					{currentStep === "credentials" && (
+					{currentStep === "credentials" && inviteError && (
+						<div className="space-y-6 text-center">
+							<div className="rounded-lg bg-destructive/10 border border-destructive/50 p-4">
+								<div className="text-sm text-destructive font-medium">
+									{inviteError}
+								</div>
+							</div>
+							<Link
+								href="/login"
+								className="text-sm font-medium text-primary hover:underline"
+							>
+								Go to sign in
+							</Link>
+						</div>
+					)}
+
+					{currentStep === "credentials" && !inviteError && (
 						<>
 							<h2 className="text-2xl font-bold text-foreground mb-6 text-center">
 								Create Your Account

@@ -29,7 +29,6 @@ EMPTY_READS = [
     "/transcoding/rules",
     "/tags/",
     "/history/",
-    "/history/stats",
     "/blocklist/",
     "/blocklist/count",
     "/root-folders/",

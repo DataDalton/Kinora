@@ -174,6 +174,11 @@ CMD ["uv", "run", "python", "scripts/start.py", "--interface", "asgi", "--host",
 # Production stage
 FROM base AS production
 
+# The release this image is built from, as the git tag without its v. CI passes it, and a
+# build without it reports dev.
+ARG KINORA_VERSION=dev
+ENV APP_VERSION=${KINORA_VERSION}
+
 # Copy application code
 COPY . .
 

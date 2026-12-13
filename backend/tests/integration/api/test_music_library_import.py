@@ -610,15 +610,6 @@ async def test_the_destination_must_be_a_music_root_folder(
     assert missing.status_code == 404
 
 
-async def test_the_estimate_counts_audio_files_for_music(systemAdminClient, rootFolders, sources):
-    secondAlbumFiles(sources)
-    response = await systemAdminClient.get(
-        "/library-import/estimate", params={"directory_path": sources, "media_type": "music"}
-    )
-    assert response.status_code == 200, response.text
-    assert response.json()["audio_file_count"] == 2
-
-
 # Rolling back placed files
 
 
@@ -722,7 +713,6 @@ async def test_a_cancelled_album_import_puts_its_files_back(
         ("post", "/library-import/music/import", {"directory_path": "/", "albums": [], "root_folder_path": "/"}),
         ("get", "/library-import/jobs/1", None),
         ("post", "/library-import/jobs/1/cancel", None),
-        ("get", "/library-import/estimate?directory_path=/&media_type=music", None),
     ],
 )
 async def test_music_import_needs_system_admin(adminUser, method, path, body):

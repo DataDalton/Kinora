@@ -839,6 +839,39 @@ async def _annotateMeshReports(
     results.sort(key=lambda x: (x["mesh_dead"], -(x["seeders"] or 0)))
 
 
+class SearchDownloadRequest(BaseModel):
+    media_type: str
+    media_id: int
+
+
+@router.post("/search-download", status_code=status.HTTP_202_ACCEPTED)
+async def search_download(
+    data: SearchDownloadRequest,
+    current_user: User = Depends(get_current_user),
+    conn: asyncpg.Connection = Depends(get_db),
+):
+    """
+    Queue the automatic search for a movie, show or anime, which downloads the best
+    release its media profile allows. A show or anime is searched for its missing
+    episodes. Requires the download permission for the media type.
+    """
+    from app.tasks.manual_search import VIDEO_TYPES, queueItemSearch
+
+    mediaType = media_types.downloadKey(data.media_type)
+    if mediaType not in VIDEO_TYPES:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Unsupported media type")
+    check_media_permission(current_user, mediaType, "download")
+    table = media_types.BY_KEY[mediaType].table
+    row = await conn.fetchrow(f"SELECT id, media_profile_id FROM {table} WHERE id = $1", data.media_id)
+    if not row:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Item not found")
+    if not row["media_profile_id"]:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Choose a media profile before searching")
+    if not queueItemSearch(mediaType, data.media_id):
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="The search could not be started")
+    return {"message": "Search started"}
+
+
 @router.post("/interactive")
 async def interactive_search(
     data: InteractiveSearchRequest,

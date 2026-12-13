@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, status, Query
 from typing import List, Optional
 from pydantic import BaseModel
 import asyncpg
+from app.tasks.manual_search import queueItemSearch
 import os
 import shutil
 import json
@@ -181,6 +182,9 @@ async def add_show(
 
         created = await repo.create(showData)
         await show_sync.syncShowQuietly(conn, created["id"])
+        # A show added with its search on is searched for its missing episodes now.
+        if show_data.monitored and show_data.media_profile_id:
+            queueItemSearch("show", created["id"])
         return await repo.getById(created["id"]) or created
     else:
         # User needs to create a request for approval

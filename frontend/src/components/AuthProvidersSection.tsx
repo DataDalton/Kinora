@@ -25,8 +25,15 @@ interface AuthProvider {
 	last_used_at: string;
 }
 
+interface OIDCProvider {
+	id: number;
+	name: string;
+	button_text?: string;
+}
+
 export default function AuthProvidersSection() {
 	const [unlinkingId, setUnlinkingId] = useState<number | null>(null);
+	const [linkingId, setLinkingId] = useState<number | null>(null);
 	const queryClient = useQueryClient();
 	const toast = useToast();
 
@@ -52,6 +59,38 @@ export default function AuthProvidersSection() {
 	});
 
 	const error = loadError ? loadError.message : null;
+
+	// Single sign-on providers set up on this server, offered for linking when the account
+	// has no identity from them yet.
+	const { data: ssoProviders = [] } = useQuery<OIDCProvider[]>({
+		queryKey: ["auth", "oidc-providers"],
+		queryFn: async () => (await api.get("/auth/oidc/providers")).data,
+		retry: false,
+	});
+	const linkable = ssoProviders.filter(
+		(sso) =>
+			!providers.some(
+				(linked) =>
+					linked.provider_type === "oidc" &&
+					linked.provider_name === sso.name,
+			),
+	);
+
+	// The provider returns to the callback signed in as this account, which links the identity.
+	const handleLink = async (providerId: number) => {
+		try {
+			setLinkingId(providerId);
+			const response = await api.post(
+				`/auth/me/link-provider/${providerId}`,
+			);
+			window.location.assign(response.data.authorization_url);
+		} catch (err: any) {
+			toast.error("Couldn't start linking", {
+				description: apiErrorMessage(err, "Try again in a moment."),
+			});
+			setLinkingId(null);
+		}
+	};
 
 	const handleUnlink = async (providerId: number) => {
 		if (
@@ -196,6 +235,36 @@ export default function AuthProvidersSection() {
 							</button>
 						</div>
 					))}
+				</div>
+			)}
+
+			{linkable.length > 0 && (
+				<div className="mt-6 space-y-3">
+					<h3 className="text-sm font-semibold text-foreground">
+						Link another sign-in
+					</h3>
+					<div className="flex flex-wrap gap-3">
+						{linkable.map((sso) => (
+							<button
+								key={sso.id}
+								onClick={() => handleLink(sso.id)}
+								disabled={linkingId !== null}
+								className={cn(
+									"flex items-center gap-2 px-4 py-2 rounded-lg",
+									"bg-primary/10 hover:bg-primary/20 text-primary",
+									"font-medium text-sm transition-all",
+									"cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
+								)}
+							>
+								{linkingId === sso.id ? (
+									<Loader2 className="w-4 h-4 animate-spin" />
+								) : (
+									<LinkIcon className="w-4 h-4" />
+								)}
+								Link {sso.name}
+							</button>
+						))}
+					</div>
 				</div>
 			)}
 

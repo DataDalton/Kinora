@@ -1,34 +1,13 @@
-"""Against the session database: download history stats count every active status, notifications store
-the page a click opens, request counts include cancelled requests, the system status lists every job in
-the registry, the {Air Date} token reads the episode row, a finished encode repoints the episode that
-held the input file, and TOTP setup stores its backup codes as a jsonb array."""
+"""Against the session database: notifications store the page a click opens, request counts include
+cancelled requests, the system status lists every job in the registry, the {Air Date} token reads the
+episode row, a finished encode repoints the episode that held the input file, and TOTP setup stores its
+backup codes as a jsonb array."""
 
-import secrets
 import time
 
 import pytest
 
 from tests.integration.apiSupport import systemAdminClient  # noqa: F401
-
-
-@pytest.fixture
-async def historyRows(pool):
-    hashes = [secrets.token_hex(20) for _ in range(3)]
-    for infoHash, status in zip(hashes, ("pending", "downloading", "processing")):
-        await pool.execute(
-            "INSERT INTO download_history (torrent_hash, media_type, media_id, torrent_title, indexer, status, progress) "
-            "VALUES ($1, 'audit-wave', 1, 'Active', 'YTS', $2, 0)",
-            infoHash,
-            status,
-        )
-    yield hashes
-    await pool.execute("DELETE FROM download_history WHERE torrent_hash = ANY($1)", hashes)
-
-
-async def test_history_stats_count_an_importing_download_as_in_progress(systemAdminClient, historyRows):
-    response = await systemAdminClient.get("/history/stats", params={"media_type": "audit-wave"})
-    assert response.status_code == 200, response.text
-    assert response.json()["in_progress"] == 3
 
 
 async def test_history_serves_the_status_groups(systemAdminClient):

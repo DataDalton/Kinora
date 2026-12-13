@@ -1,6 +1,6 @@
 [project]
 name = "kinora-backend"
-version = "1.0.0"
+version = "0.0.0"
 description = "Kinora media automation backend"
 requires-python = ">=3.15"
 dependencies = [

@@ -66,8 +66,8 @@ JOBS = (
     Job(
         key="wanted_search",
         task="app.tasks.wanted_search.search_wanted_media",
-        displayName="Wanted Movie Search",
-        description="Searches indexers for monitored movies without a file. Items that keep coming up empty back off automatically.",
+        displayName="Wanted Search",
+        description="Searches indexers for monitored movies without a file and for the missing episodes of monitored shows and anime. Items that keep coming up empty back off automatically.",
         setting="auto_search_interval",
         defaultMinutes=60,
     ),
@@ -128,6 +128,20 @@ JOBS = (
         displayName="Metadata Refresh",
         description="Refreshes metadata for library items with missing data or an unreleased status.",
         dailyAtHour=3,
+    ),
+    Job(
+        key="update_check",
+        task="app.tasks.update_check.check_for_update",
+        displayName="Update Check",
+        description="Looks for a newer Kinora release on GitHub and raises a notification the first time one appears.",
+        defaultMinutes=360,
+    ),
+    Job(
+        key="database_backup",
+        task="app.tasks.database_backup.backup_database",
+        displayName="Database Backup",
+        description="Writes a backup of the database and settings into the backups folder and keeps the newest copies. Turned on or off in Settings, Database.",
+        dailyAtHour=4,
     ),
     Job(
         key="metadata_prefetch",

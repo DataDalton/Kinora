@@ -5,6 +5,8 @@ import { usePermissions } from "@/contexts/PermissionContext";
 import { useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useToast } from "@/components/toast/ToastProvider";
+import { apiErrorMessage } from "@/lib/apiError";
 import { api } from "@/lib/api";
 import { invalidateMediaItem } from "@/lib/mediaQueries";
 import PageHeader from "@/components/PageHeader";
@@ -157,6 +159,7 @@ export default function AnimeDetailPage() {
 	const router = useRouter();
 	const animeId = parseInt(params.id as string);
 	const queryClient = useQueryClient();
+	const toast = useToast();
 
 	const [showDeleteModal, setShowDeleteModal] = useState(false);
 	const [showInteractiveSearch, setShowInteractiveSearch] = useState(false);
@@ -245,7 +248,13 @@ export default function AnimeDetailPage() {
 			return response.data;
 		},
 		onSuccess: () => {
+			toast.success(
+				"Search started. A download begins when a release is found.",
+			);
 			invalidateMediaItem(queryClient, "anime", animeId);
+		},
+		onError: (error) => {
+			toast.error(apiErrorMessage(error, "Could not start the search"));
 		},
 	});
 

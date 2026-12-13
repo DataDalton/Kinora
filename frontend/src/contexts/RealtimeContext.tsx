@@ -101,6 +101,13 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
 				const notification = message.notification as
 					| AppNotification
 					| undefined;
+				if (notification?.type === "request_decision") {
+					// The requester's own list shows the new status right away.
+					queryClient.invalidateQueries({ queryKey: ["requests"] });
+					queryClient.invalidateQueries({
+						queryKey: ["request-counts"],
+					});
+				}
 				if (notification) {
 					claimNotification(notification.id).then((claimed) => {
 						if (claimed) {

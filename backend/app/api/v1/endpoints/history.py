@@ -7,7 +7,7 @@ from app.db import get_db
 from app.db.listing import MAX_OFFSET
 from app.services import media_status
 from app.services import media_types
-from app.schemas.history import DownloadHistory, DownloadHistoryCreate, DownloadHistoryUpdate, DownloadHistoryStats
+from app.schemas.history import DownloadHistory, DownloadHistoryCreate, DownloadHistoryUpdate
 from app.api.v1.endpoints.auth import (
     check_media_permission,
     get_current_user,
@@ -113,43 +113,6 @@ async def get_download_history(
 
     rows = await conn.fetch(query, *params)
     return [DownloadHistory(**dict(row)) for row in rows]
-
-
-@router.get("/stats", response_model=DownloadHistoryStats)
-async def get_download_stats(
-    media_type: Optional[str] = None,
-    current_user: User = Depends(get_current_user),
-    conn: asyncpg.Connection = Depends(get_db),
-):
-    """
-    Download history counts over the media types the user may view, or over media_type alone.
-    A media_type the user may not view is refused with a 403.
-    """
-    conditions, params = visibleHistoryConditions(current_user, media_type)
-    where_clause = f" WHERE {' AND '.join(conditions)}" if conditions else ""
-
-    stats = await conn.fetchrow(
-        f"""
-        SELECT
-            COUNT(*) as total_downloads,
-            COUNT(*) FILTER (WHERE status IN {media_status.sqlList(media_status.COMPLETED_STATUSES)}) as completed,
-            COUNT(*) FILTER (WHERE status IN {media_status.sqlList(media_status.FAILED_STATUSES)}) as failed,
-            COUNT(*) FILTER (WHERE status IN {media_status.ACTIVE_DOWNLOAD_SQL}) as in_progress,
-            COALESCE(SUM(size), 0) as total_size_bytes,
-            COUNT(*) FILTER (WHERE was_upgrade = true) as upgrades
-        FROM download_history{where_clause}
-        """,
-        *params,
-    )
-
-    return DownloadHistoryStats(
-        total_downloads=stats["total_downloads"],
-        completed=stats["completed"],
-        failed=stats["failed"],
-        in_progress=stats["in_progress"],
-        total_size_bytes=stats["total_size_bytes"],
-        upgrades=stats["upgrades"],
-    )
 
 
 @router.get("/statuses")

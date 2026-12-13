@@ -101,6 +101,8 @@ celery_app = Celery(
         "app.tasks.year_reviews",
         "app.tasks.library_tie_ins",
         "app.tasks.night_prep",
+        "app.tasks.database_backup",
+        "app.tasks.update_check",
     ],
 )
 

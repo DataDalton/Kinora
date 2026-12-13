@@ -43,24 +43,3 @@ class BlocklistEntry(BlocklistBase):
     def item_url(self) -> Optional[str]:
         """The detail page of the library item the entry belongs to."""
         return media_types.itemPath(self.media_type, self.media_id)
-
-
-class BulkBlocklistCreate(BaseModel):
-    """Schema for bulk adding to blocklist"""
-
-    entries: List[BlocklistCreate] = Field(..., min_length=1)
-
-
-class BlocklistCheck(BaseModel):
-    """Schema for checking if a release is blocklisted"""
-
-    media_type: str = Field(..., max_length=50)
-    media_id: int
-    release_title: str = Field(..., max_length=1000)
-
-
-class BlocklistCheckResult(BaseModel):
-    """Schema for blocklist check result"""
-
-    is_blocked: bool
-    entry: Optional[BlocklistEntry] = None

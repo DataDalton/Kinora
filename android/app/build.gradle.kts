@@ -41,13 +41,26 @@ fun releaseSigning(): ReleaseSigning? {
 }
 
 val signing = releaseSigning()
-// The version comes from -PkinoraVersion=1.2.3, which CI takes from the git tag. A leading v and
-// any suffix after a dash are allowed. The version code packs major, minor and patch so every
-// later release gets a larger code.
-val appVersionName = providers.gradleProperty("kinoraVersion").getOrElse("0.1.0").removePrefix("v")
+// The version comes from -PkinoraVersion=1.2.3, which CI takes from the git tag. A leading v,
+// a pre-release after a dash and build metadata after a plus are allowed. Without the property
+// it is read from git the same way, so a build after a tag shows the commits since it. The
+// version code packs major, minor and patch so every later release gets a larger code.
+fun versionFromGit(): String {
+    val described = runCatching {
+        providers.exec {
+            commandLine("git", "describe", "--tags", "--match", "v[0-9]*", "--long")
+            isIgnoreExitValue = true
+        }.standardOutput.asText.get().trim()
+    }.getOrDefault("")
+    val match = Regex("""^v?(.+)-(\d+)-g([0-9a-f]+)$""").matchEntire(described) ?: return "0.0.0+dev"
+    val (tag, count, sha) = match.destructured
+    return if (count == "0") tag else "$tag+$count.g$sha"
+}
+
+val appVersionName = providers.gradleProperty("kinoraVersion").map { it.removePrefix("v") }.getOrElse(versionFromGit())
 
 fun versionCodeOf(version: String): Int {
-    val parts = version.substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 }
+    val parts = version.substringBefore('+').substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 }
     val (major, minor, patch) = (parts + listOf(0, 0, 0)).take(3)
     require(minor < 1000 && patch < 1000) { "Minor and patch numbers stay below 1000 for the version code" }
     return (major * 1_000_000 + minor * 1_000 + patch).coerceAtLeast(1)

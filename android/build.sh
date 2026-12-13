@@ -58,5 +58,23 @@ if [ -n "${KINORA_SIGNING_STORE_FILE:-}" ]; then
 fi
 
 # Gradle properties such as -PkinoraVersion=1.2.3 pass through the KINORA_GRADLE_ARGS variable.
+# The container holds only this folder and no git history, so the version is read here from
+# the newest v tag, with the commits since it and the commit as build metadata.
+case " ${KINORA_GRADLE_ARGS:-} " in
+*-PkinoraVersion=*) ;;
+*)
+    described=$(git describe --tags --match 'v[0-9]*' --long 2> /dev/null || true)
+    if [ -n "$described" ]; then
+        tag=${described%-*-g*}
+        rest=${described#"$tag"-}
+        count=${rest%%-*}
+        sha=${rest#*-g}
+        version=${tag#v}
+        if [ "$count" != "0" ]; then version="$version+$count.g$sha"; fi
+        KINORA_GRADLE_ARGS="${KINORA_GRADLE_ARGS:-} -PkinoraVersion=$version"
+    fi
+    ;;
+esac
+
 # shellcheck disable=SC2086
 exec docker run "$@" "$IMAGE" sh ./gradlew --no-daemon ${KINORA_GRADLE_ARGS:-} $tasks

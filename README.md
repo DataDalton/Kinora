@@ -16,7 +16,8 @@ Kinora is a self-hosted manager for movies, TV shows, anime and music. It search
 - **Built-in player.** Movies, episodes and music play in the browser with resume across devices. Files the browser can play are sent as they are. Anything else is repackaged or converted on the fly, with HDR tone mapped for SDR screens. Watch mode filters each library by watch state, rating, runtime, age rating and picture, offers a choice of version when a title has several files, and lists extras such as featurettes and deleted scenes on each title's page.
 - **Transcoding.** Rules convert files after import, run on a separate queue.
 - **Jellyfin.** The bundled install sets up Jellyfin on first start, creates one library per root folder and tells Jellyfin to rescan after each import.
-- **Accounts and sign-in.** Users, permission groups, two-factor authentication, passkeys, OIDC providers and forward auth. Each user sees their signed-in devices and can sign any of them out.
+- **Accounts and sign-in.** Users, permission groups, two-factor authentication, passkeys, OIDC providers and forward auth. Each user sees their signed-in devices and can sign any of them out. Invite links create an account even while registration is closed, and reset links let someone choose a new password.
+- **Backups and updates.** The database is backed up every night, keeping the newest copies, and System Status says when a newer release is out.
 - **Notifications.** In-app notifications and browser push notifications, with per-user preferences.
 - **Mesh (optional, off by default).** Kinora instances can share facts about torrents, such as malware reports, dead torrents and release details, with private meshes of people you choose or with a global mesh. Torrents from private trackers stay out of the mesh, and mesh traffic goes through the VPN.
 
@@ -37,7 +38,7 @@ Kinora is a self-hosted manager for movies, TV shows, anime and music. It search
     docker compose -f docker-compose.jellyfin.yml up -d
     ```
 
-5. Open `https://localhost` and follow the setup wizard to create the admin account, add the TMDB key and choose root folders.
+5. Open `https://localhost` and follow the setup wizard to create the admin account and add the TMDB key. Root folders are created on their own, and indexers are added later in Settings.
 
 Secrets such as the database password and signing keys are generated on first start and kept in a Docker volume.
 
@@ -116,6 +117,7 @@ The Android TV app draws the same 960 by 540 dp layout on every TV, shown here a
 | ![TV show](docs/screenshots/tv-show.png)<br>Show page with episodes                                         | ![TV season extras](docs/screenshots/tv-show-season-extras.png)<br>Season extras below the episodes                      |
 | ![TV versions](docs/screenshots/tv-player-versions.png)<br>Picking a version in the player                  | ![TV playback stats](docs/screenshots/tv-player-stats.png)<br>Playback stats overlay                                     |
 | ![TV collections](docs/screenshots/tv-collections.png)<br>Collections                                       | ![TV profile menu](docs/screenshots/tv-profile-menu.png)<br>Profile menu with Switch profile, Watch parties and Settings |
+| ![TV lyrics](docs/screenshots/tv-player-lyrics.png)<br>Lyrics that follow the song                          |                                                                                                                          |
 
 Movie posters and stills are from the Blender Foundation open films (CC-BY, © Blender Foundation, studio.blender.org). The Pioneer One artwork is from the Creative Commons series (CC BY-NC-SA). The search page shows the live TMDB and Deezer results for its query, with their artwork as those services serve it. The video playing in the Watch pages is a synthetic gradient and tone the script generates. Shows and anime use the same pages as movies, so they aren't shown separately. Music isn't shown because no openly licensed album covers were available.
 

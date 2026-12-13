@@ -1,6 +1,6 @@
 {
 	"name": "kinora",
-	"version": "1.0.0",
+	"version": "0.0.0",
 	"description": "Kinora - Media automation platform",
 	"private": true,
 	"workspaces": [

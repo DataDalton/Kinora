@@ -1,0 +1,114 @@
+name: Tests
+
+on:
+    push:
+        branches:
+            - main
+            - develop
+        paths:
+            - "backend/**"
+            - "frontend/**"
+            - "docker/backend.Dockerfile"
+            - ".github/workflows/tests.yml"
+    pull_request:
+        branches:
+            - main
+        paths:
+            - "backend/**"
+            - "frontend/**"
+            - "docker/backend.Dockerfile"
+            - ".github/workflows/tests.yml"
+    # The release workflow runs these before it tags a version.
+    workflow_call:
+    workflow_dispatch:
+
+jobs:
+    backend:
+        runs-on: ubuntu-latest
+        timeout-minutes: 120
+        permissions:
+            contents: read
+
+        steps:
+            - name: Checkout repository
+              uses: actions/checkout@v7
+
+            - name: Set up Docker Buildx
+              uses: docker/setup-buildx-action@v4
+
+            # The development image with the test tools from the dev extra. It holds the same
+            # FFmpeg and PostgreSQL client as the released image, which the suite calls.
+            - name: Build the test image
+              uses: docker/build-push-action@v7
+              with:
+                  context: ./backend
+                  file: ./docker/backend.Dockerfile
+                  target: development
+                  build-args: |
+                      INSTALL_TEST_TOOLS=true
+                  platforms: linux/amd64
+                  load: true
+                  tags: kinora-backend-test
+                  cache-from: |
+                      type=gha,scope=backend-test
+                      type=gha,scope=backend
+                  cache-to: type=gha,mode=max,scope=backend-test
+
+            # The suite creates and drops its own database and role through this superuser,
+            # and takes a free Dragonfly index for each session.
+            - name: Start Postgres and Dragonfly
+              run: |
+                  docker network create kinora-ci
+                  docker run -d --name postgres --network kinora-ci \
+                      -e POSTGRES_USER=kinora -e POSTGRES_PASSWORD=kinora_ci -e POSTGRES_DB=kinora \
+                      postgres:19-alpine
+                  docker run -d --name dragonfly --network kinora-ci --ulimit memlock=-1 \
+                      docker.dragonflydb.io/dragonflydb/dragonfly:v2.1.0 \
+                      --proactor_threads=2 --maxmemory=1gb
+                  for attempt in $(seq 1 60); do
+                      if docker exec postgres pg_isready -U kinora -d kinora >/dev/null 2>&1; then
+                          exit 0
+                      fi
+                      sleep 2
+                  done
+                  docker logs postgres
+                  exit 1
+
+            - name: Run the backend tests
+              run: |
+                  docker run --rm --network kinora-ci --user kinora -w /app \
+                      -e PYTHONPATH=/app \
+                      -e POSTGRES_HOST=postgres -e POSTGRES_USER=kinora \
+                      -e POSTGRES_PASSWORD=kinora_ci -e POSTGRES_DB=kinora \
+                      -e DRAGONFLY_HOST=dragonfly \
+                      kinora-backend-test \
+                      /app/.venv/bin/python -m pytest -q -p no:cacheprovider tests
+
+    frontend:
+        runs-on: ubuntu-latest
+        timeout-minutes: 30
+        permissions:
+            contents: read
+        defaults:
+            run:
+                working-directory: frontend
+
+        steps:
+            - name: Checkout repository
+              uses: actions/checkout@v7
+
+            - name: Set up Node
+              uses: actions/setup-node@v6
+              with:
+                  node-version: 26
+                  cache: npm
+                  cache-dependency-path: frontend/package-lock.json
+
+            - name: Install dependencies
+              run: npm ci
+
+            - name: Check types
+              run: npm run type-check
+
+            - name: Run the frontend tests
+              run: npm test

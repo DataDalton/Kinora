@@ -49,6 +49,16 @@ try {
     # Gradle properties such as -PkinoraVersion=1.2.3 pass through the KINORA_GRADLE_ARGS variable.
     $gradleArgs = if ($env:KINORA_GRADLE_ARGS) { $env:KINORA_GRADLE_ARGS -split "\s+" } else { @() }
 
+    # The container holds only this folder and no git history, so the version is read here from
+    # the newest v tag, with the commits since it and the commit as build metadata.
+    if (-not ($gradleArgs | Where-Object { $_ -like "-PkinoraVersion=*" })) {
+        $described = git describe --tags --match "v[0-9]*" --long 2>$null
+        if ($LASTEXITCODE -eq 0 -and $described -match '^v?(.+)-(\d+)-g([0-9a-f]+)$') {
+            $version = if ($Matches[2] -eq "0") { $Matches[1] } else { "$($Matches[1])+$($Matches[2]).g$($Matches[3])" }
+            $gradleArgs += "-PkinoraVersion=$version"
+        }
+    }
+
     $dockerArgs += @($image, "sh", "./gradlew", "--no-daemon") + $gradleArgs + $tasks
     docker @dockerArgs
     exit $LASTEXITCODE

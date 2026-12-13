@@ -289,7 +289,7 @@ async def test_a_show_renames_through_its_episode_files(
     os.rename(wanted, offFormat)
     await pool.execute("UPDATE episodes SET file_path = $1 WHERE file_path = $2", offFormat, wanted)
 
-    preview = await systemAdminClient.post(f"/files/show/{showId}/auto-rename/preview")
+    preview = await systemAdminClient.post("/bulk/show/rename/preview", json={"ids": [showId]})
     assert preview.status_code == 200, preview.text
     changes = [entry for entry in preview.json()["entries"] if entry["status"] == "change"]
     changes = [entry for entry in changes if entry["oldPath"] == offFormat]
@@ -299,7 +299,7 @@ async def test_a_show_renames_through_its_episode_files(
     assert everything.status_code == 200, everything.text
     assert any(entry["oldPath"] == offFormat for entry in everything.json()["entries"])
 
-    applied = await systemAdminClient.post(f"/files/show/{showId}/auto-rename", json={"entries": changes})
+    applied = await systemAdminClient.post("/bulk/show/rename", json={"entries": changes})
     assert applied.status_code == 200, applied.text
     assert applied.json()["applied"] == 1
     assert os.path.isfile(wanted) and not os.path.exists(offFormat)

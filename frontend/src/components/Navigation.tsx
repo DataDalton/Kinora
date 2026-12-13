@@ -32,7 +32,7 @@ import { getRequestCounts } from "@/lib/api/requests";
 import { logoutSession } from "@/lib/api/sessions";
 import { api } from "@/lib/api";
 import { SCOPE_ICONS, useMediaTypes } from "@/lib/mediaTypes";
-import { matchesPath, openPaths } from "@/lib/openPaths";
+import { matchesPath, openPaths, signInPaths } from "@/lib/openPaths";
 import NotificationBell from "./NotificationBell";
 import KidsProfileLock from "./watch/KidsProfileLock";
 
@@ -81,11 +81,7 @@ export default function Navigation() {
 
 	// The phone tab bar is fixed to the bottom edge. This mark on the root element lets the
 	// stylesheet reserve its height under the page, the music bar and pop-up messages.
-	const tabBarShown =
-		showsBar &&
-		!covered &&
-		pathname !== "/login" &&
-		pathname !== "/register";
+	const tabBarShown = showsBar && !covered && !signInPaths.includes(pathname);
 	useEffect(() => {
 		const root = document.documentElement;
 		if (tabBarShown) root.dataset.tabbar = "";
@@ -340,7 +336,7 @@ export default function Navigation() {
 	const token = document.cookie
 		.split("; ")
 		.find((row) => row.startsWith("access_token="));
-	const isAuthPage = pathname === "/login" || pathname === "/register";
+	const isAuthPage = signInPaths.includes(pathname);
 
 	if (!token || isAuthPage) return null;
 

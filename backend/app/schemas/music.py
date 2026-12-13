@@ -197,20 +197,6 @@ class Track(TrackBase):
     model_config = ConfigDict(from_attributes=True)
 
 
-class TrackSearch(BaseModel):
-    """Schema for track search response from Deezer"""
-
-    deezer_id: int
-    title: str
-    duration: Optional[int] = None
-    track_position: Optional[int] = None
-    disk_number: Optional[int] = None
-    explicit_lyrics: Optional[bool] = False
-    preview: Optional[str] = None
-    artist: Optional[Dict[str, Any]] = None
-    album: Optional[Dict[str, Any]] = None
-
-
 class TrackPage(BaseModel):
     """One page of library tracks with the count of every track matching the filters"""
 

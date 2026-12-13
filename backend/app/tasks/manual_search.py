@@ -2,15 +2,22 @@
 Per-item automated search.
 
 Runs the profile-driven cascading search for a single media item and downloads the best
-release, honoring that item's blocklist. Used by the "Blocklist and search again" action so
-a replacement is found without waiting for the next scheduled search cycle.
+release, honoring that item's blocklist. Used when an item is added with its search on,
+by the search button of a detail page, by an approved request and by "Blocklist and
+search again", so none of them wait for the next scheduled search cycle. A show or anime
+is searched for its missing episodes.
 """
+
+import logging
+
 
 from app.tasks.celery_app import celery_app, runAsync
 from app.db import get_pool
 from app.services.automation.search_engine import search_engine
 from app.services.media_profile import MediaProfile
-from app.services import media_types
+from app.services import media_types, series_search
+
+logger = logging.getLogger(__name__)
 
 # Video types, searched by title. Albums are searched by artist and title.
 VIDEO_TYPES = ("movie", "show", "anime")
@@ -30,6 +37,36 @@ async def _searchAsManual(media_type: str, media_id: int):
         return await async_search_media_item(media_type, media_id)
 
 
+def queueItemSearch(media_type: str, media_id: int) -> bool:
+    """
+    Queue the search for one item. Returns False when the task queue cannot be reached,
+    so adding an item never fails because its search could not be queued. The scheduled
+    search still finds the item.
+    """
+    try:
+        search_media_item.delay(media_type, media_id)
+        return True
+    except Exception as e:
+        logger.warning("Could not queue the search for %s %s. %s", media_type, media_id, e)
+        return False
+
+
+async def _searchSeries(conn, mediaType: str, seriesId: int):
+    """
+    Search a show or anime for its missing episodes. A monitored series is searched for
+    its monitored episodes. An unmonitored one was asked for by hand, so every missing
+    episode that has aired is searched. Returns None for a series with no episode rows yet.
+    """
+    table = media_types.BY_KEY[mediaType].table
+    monitored = await conn.fetchval(f"SELECT monitored FROM {table} WHERE id = $1", seriesId)
+    result = await series_search.searchMissingEpisodes(conn, mediaType, seriesId, monitoredOnly=bool(monitored))
+    if result.get("reason") == "no_episodes":
+        return None
+    if result.get("reason"):
+        return {"status": "skipped", **result}
+    return {"status": "success", **result}
+
+
 def _year_of(value):
     if not value:
         return None
@@ -41,6 +78,12 @@ async def async_search_media_item(media_type: str, media_id: int):
 
     pool = await get_pool()
     async with pool.acquire() as conn:
+        if normalized in ("show", "anime"):
+            # A series whose episodes are not listed yet falls through to the title search below.
+            seriesResult = await _searchSeries(conn, normalized, media_id)
+            if seriesResult is not None:
+                return seriesResult
+
         if normalized in VIDEO_TYPES:
             table = media_types.BY_KEY[normalized].table
             year_col = media_types.BY_KEY[normalized].dateColumn

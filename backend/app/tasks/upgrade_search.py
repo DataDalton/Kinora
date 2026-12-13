@@ -6,7 +6,7 @@ from app.tasks.jobs import recordTaskRun
 from app.db import get_pool
 from app.services.automation.search_engine import search_engine
 from app.services.media_profile import MediaProfile
-from app.services import media_types
+from app.services import media_types, series_search
 from app.services.media_status import ACTIVE_DOWNLOAD_SQL, ACTIVE_DOWNLOAD_STATUSES
 from app.services.search_backoff import eligibilityClause, recordSearchAttempt
 from app.core.clock import utcNowIso
@@ -110,20 +110,17 @@ def _query_year(year_src):
 
 
 def _episodeQuery(mediaType: str, episode: dict) -> str:
-    """
-    The search text for one episode. Shows use SxxEyy. Anime uses the absolute episode
-    number, which is how fansub releases are named.
-    """
-    if mediaType == "anime":
-        return f"{episode['title']} {episode['absolute_episode']:02d}"
-    return f"{episode['title']} S{episode['season']:02d}E{episode['episode']:02d}"
+    """The search text for one episode row."""
+    return series_search.episodeQuery(
+        mediaType, episode["title"], episode["season"], episode["episode"], episode["absolute_episode"]
+    )
 
 
 def _episodeTags(mediaType: str, episode: dict) -> list:
-    """Download client tags for one episode, in the same form the RSS monitor uses."""
-    if mediaType == "anime":
-        return ["kinora", f"anime-{episode['series_id']}", f"e{episode['absolute_episode']:03d}"]
-    return ["kinora", f"show-{episode['series_id']}", f"s{episode['season']:02d}e{episode['episode']:02d}"]
+    """Download client tags for one episode row."""
+    return series_search.episodeTags(
+        mediaType, episode["series_id"], episode["season"], episode["episode"], episode["absolute_episode"]
+    )
 
 
 async def _searchEpisodeUpgrades(conn, mediaType: str) -> int:

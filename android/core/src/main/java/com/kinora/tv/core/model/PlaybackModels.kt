@@ -65,6 +65,14 @@ data class PlaybackMediaInfo(
 @Serializable
 data class PlaybackOwner(val type: String, val id: Long, val title: String = "")
 
+/** One line of a track's lyrics. time is seconds from the start for timed lyrics, null for plain ones. */
+@Serializable
+data class LyricsLine(val time: Double? = null, val text: String = "")
+
+/** The answer to GET /music/tracks/{trackId}/lyrics. lines is empty when the track has none. */
+@Serializable
+data class TrackLyrics(val source: String? = null, val synced: Boolean = false, val lines: List<LyricsLine> = emptyList())
+
 /** One file of a movie or episode that has several. recorded marks the file the library records for the item. */
 @Serializable
 data class PlaybackVersion(

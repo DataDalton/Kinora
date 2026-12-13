@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, status, Query
 from typing import List, Optional
 from pydantic import BaseModel
 import asyncpg
+from app.tasks.manual_search import queueItemSearch
 import os
 import shutil
 
@@ -167,7 +168,11 @@ async def add_movie(
             "has_file": False,
         }
 
-        return await repo.create(movieData)
+        created = await repo.create(movieData)
+        # A movie added with its search on is searched for now, not at the next scheduled run.
+        if movie_data.monitored and movie_data.media_profile_id:
+            queueItemSearch("movie", created.id)
+        return created
     else:
         # User needs to create a request for approval
         existingRequest = await conn.fetchrow(

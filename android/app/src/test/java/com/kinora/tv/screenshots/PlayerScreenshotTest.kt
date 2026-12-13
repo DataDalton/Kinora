@@ -22,6 +22,7 @@ import com.kinora.tv.core.model.ArrivingEpisode
 import com.kinora.tv.core.model.ArrivingList
 import com.kinora.tv.core.model.Bookmark
 import com.kinora.tv.core.model.CinemaTrailer
+import com.kinora.tv.core.model.LyricsLine
 import com.kinora.tv.core.model.PartialReadiness
 import com.kinora.tv.core.model.PartyChatMessage
 import com.kinora.tv.core.model.PartyClosing
@@ -48,6 +49,7 @@ import com.kinora.tv.core.model.StatsOutput
 import com.kinora.tv.core.model.StatsSourceVideo
 import com.kinora.tv.core.model.StoredReaction
 import com.kinora.tv.core.model.SubtitleSearchResult
+import com.kinora.tv.core.model.TrackLyrics
 import com.kinora.tv.core.model.ViewerProfile
 import com.kinora.tv.core.party.PartyRoomView
 import com.kinora.tv.core.playback.SubtitleSyncJob
@@ -274,6 +276,38 @@ class PlayerScreenshotTest {
     fun playerVersions() {
         showPlayer(playerState(), MenuPage.VERSIONS)
         save("tv-player-versions")
+    }
+
+    /** Timed lyrics mark the line at the playing position and keep it in view. */
+    @Test
+    fun playerLyrics() {
+        val lines = listOf(
+            "Lanterns on the harbor wall",
+            "Counting boats that never call",
+            "The tide keeps time without a sound",
+            "And every wave comes back around",
+            "",
+            "Hold the light and hold it high",
+            "Till the morning finds the sky",
+            "Hold the light, the night is long",
+            "We will carry on the song",
+        ).mapIndexed { index, text -> LyricsLine(time = 12.0 + index * 4.0, text = text) }
+        val base = playerState()
+        val session = base.session!!.copy(
+            media = PlaybackMediaInfo("track", 9101, "Harbor Lights", "Open Air · Coastline", backdropUrl = base.session!!.media.backdropUrl),
+            subtitleTracks = emptyList(),
+            chapters = emptyList(),
+            versions = emptyList(),
+            next = null,
+        )
+        val state = base.copy(
+            session = session,
+            position = 33.0,
+            lyrics = TrackLyrics(source = "sidecar", synced = true, lines = lines),
+            lyricsTrackId = 9101,
+        )
+        showPlayer(state, MenuPage.LYRICS)
+        save("tv-player-lyrics")
     }
 
     @Test

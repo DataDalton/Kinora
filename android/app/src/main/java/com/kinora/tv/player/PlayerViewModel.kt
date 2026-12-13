@@ -47,6 +47,7 @@ import com.kinora.tv.core.model.ShowPreferencesUpdate
 import com.kinora.tv.core.model.ShowSubtitleChoice
 import com.kinora.tv.core.model.StoredReaction
 import com.kinora.tv.core.model.SubtitleSearchResult
+import com.kinora.tv.core.model.TrackLyrics
 import com.kinora.tv.core.model.ViewerProfile
 import com.kinora.tv.core.music.GainPlan
 import com.kinora.tv.core.music.MusicPreferences
@@ -142,6 +143,9 @@ data class PlayerUiState(
     val loop: Boolean = false,
     /** The item's bookmarks once the bookmarks page asked for them, null before. */
     val bookmarks: List<Bookmark>? = null,
+    /** The lyrics of the track named by lyricsTrackId, once the lyrics page asked for them. */
+    val lyrics: TrackLyrics? = null,
+    val lyricsTrackId: Long? = null,
     /** The longest clip the account may cut, 0 when it may not cut clips, null until asked. */
     val clipMaxSeconds: Int? = null,
     val clipEndsHere: Boolean = true,
@@ -1196,6 +1200,24 @@ class PlayerViewModel(
                 emptyList()
             }
             if (state.value.session?.media == media) state.update { it.copy(bookmarks = list.sortedBy(Bookmark::position)) }
+        }
+    }
+
+    /**
+     * Reads the lyrics of the track playing now, unless they are already held for it. A track
+     * the server cannot read lyrics for shows as one without lyrics.
+     */
+    fun loadLyrics() {
+        val media = state.value.session?.media?.takeIf { it.mediaType == MediaTypes.TRACK } ?: return
+        if (state.value.lyricsTrackId == media.mediaId) return
+        state.update { it.copy(lyrics = null, lyricsTrackId = media.mediaId) }
+        viewModelScope.launch {
+            val lyrics = try {
+                services.client.api.trackLyrics(media.mediaId)
+            } catch (_: IOException) {
+                TrackLyrics()
+            }
+            if (state.value.lyricsTrackId == media.mediaId) state.update { it.copy(lyrics = lyrics) }
         }
     }
 

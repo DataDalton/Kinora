@@ -270,18 +270,3 @@ async def bulk_update_tags(
         "removed": removedCount,
         "media_count": len(bulk_data.media_ids),
     }
-
-
-@router.get("/filter/{media_type}", response_model=List[int])
-async def get_media_by_tag(
-    media_type: str,
-    tag_id: int,
-    current_user: User = Depends(require_media_permission("view")),
-    conn: asyncpg.Connection = Depends(get_db),
-):
-    """Get all media IDs that have a specific tag."""
-    validateMediaType(media_type)
-
-    repo = MediaTagRepository(conn)
-    rows = await repo.getMediaForTag(tag_id, media_type)
-    return [row["media_id"] for row in rows]

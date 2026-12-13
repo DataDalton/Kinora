@@ -566,8 +566,6 @@ async def test_loudness_analysis_and_replay_gain(pool, library, account):
         assert gain["mode"] == "album" and gain["gainDb"] == pytest.approx(album["album_gain"], abs=0.01)
         await client.put("/music/preferences", json={"replayGainMode": "off"})
         assert (await client.get(f"/music/tracks/{tracks['quiet']}/gain")).json()["gainDb"] is None
-        analysis = (await client.get(f"/music/tracks/{tracks['loud']}/analysis")).json()
-        assert analysis["analyzed"] and not analysis["featuresAnalyzed"]
         await client.put("/music/preferences", json={"replayGainMode": "track"})
 
     async with musicApi(pool, account, MANAGE) as admin:

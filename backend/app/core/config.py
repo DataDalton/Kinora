@@ -32,7 +32,8 @@ class Settings(BaseSettings):
 
     # Application
     APP_NAME: str = "Kinora"
-    APP_VERSION: str = "1.0.0"
+    # Set in the image from the git tag at build time. A build without one reports dev.
+    APP_VERSION: str = "dev"
     ENVIRONMENT: str = "development"
     DEBUG: bool = True
     LOG_LEVEL: str = "info"
@@ -93,6 +94,8 @@ class Settings(BaseSettings):
     AUTO_ROOT_FOLDERS: bool = False
     MEDIA_ROOT: str = "/kinora/media"
     DOWNLOADS_ROOT: str = "/kinora/torrents"
+    # Scheduled database backups are written here, inside Kinora's data folder.
+    BACKUP_ROOT: str = "/kinora/backups"
 
     # Backend
     BACKEND_HOST: str = "0.0.0.0"

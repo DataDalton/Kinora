@@ -700,32 +700,6 @@ async def _import_anime(
     return {"id": anime_id, "title": matched_file.get("title"), "file_path": destination_path}
 
 
-@router.get("/estimate")
-async def estimate_scan(
-    directory_path: str,
-    media_type: Optional[str] = None,
-    current_user: User = Depends(require_permission("system.admin")),
-):
-    """
-    Estimate scan time for a directory. A music estimate counts audio files, every other
-    media type counts video files.
-    """
-    if not os.path.exists(directory_path):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Directory not found: {directory_path}")
-
-    try:
-        if media_type == "music":
-            return await run_in_threadpool(music_import.estimateScan, directory_path)
-        scanner = LibraryScanner()
-        estimate = scanner.estimate_scan_time(directory_path)
-        return estimate
-
-    except Exception as e:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Error estimating scan time: {str(e)}"
-        )
-
-
 class ScannedTrack(BaseModel):
     """One audio file found by a music scan, with the details read from its tags and names."""
 

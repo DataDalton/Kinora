@@ -6,6 +6,7 @@ import { api } from "@/lib/api";
 import { apiErrorMessage } from "@/lib/apiError";
 import PageHeader from "@/components/PageHeader";
 import FilePicker from "@/components/FilePicker";
+import ScheduledBackupsCard from "@/components/settings/ScheduledBackupsCard";
 import { usePermissions } from "@/contexts/PermissionContext";
 import {
 	Database,
@@ -25,6 +26,7 @@ import {
 	GitBranch,
 	HardDrive,
 	Boxes,
+	Archive,
 	X,
 } from "lucide-react";
 
@@ -810,6 +812,17 @@ export default function DatabaseBackupSection() {
 				)}
 
 				{/* Backup & Restore tab */}
+				{tab === "backup" && (
+					<section className="bg-card text-card-foreground rounded-lg border border-border p-5 mb-4">
+						<div className="flex items-center gap-2 mb-4">
+							<Archive className="w-5 h-5 text-primary" />
+							<h2 className="text-lg font-semibold">
+								Scheduled Backups
+							</h2>
+						</div>
+						<ScheduledBackupsCard />
+					</section>
+				)}
 				{tab === "backup" && (
 					<section className="bg-card text-card-foreground rounded-lg border border-border p-5">
 						<div className="flex items-center gap-2 mb-1">

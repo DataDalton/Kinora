@@ -82,17 +82,6 @@ class DownloadHistory(DownloadHistoryBase):
         return 0.0 if value is None else value
 
 
-class DownloadHistoryStats(BaseModel):
-    """Schema for download history statistics"""
-
-    total_downloads: int
-    completed: int
-    failed: int
-    in_progress: int
-    total_size_bytes: int
-    upgrades: int
-
-
 class DownloadHistoryFilter(BaseModel):
     """Schema for filtering download history"""
 

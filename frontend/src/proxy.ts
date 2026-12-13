@@ -1,10 +1,6 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
-import { matchesPath, openPaths } from "@/lib/openPaths";
-
-// Sign-in pages. A signed-out visitor may open them and a signed-in one is sent home.
-// The register page also runs the first-admin setup on a fresh install.
-const signInPaths = ["/login", "/register"];
+import { matchesPath, openPaths, signInPaths } from "@/lib/openPaths";
 
 export function proxy(request: NextRequest) {
 	const token = request.cookies.get("access_token")?.value;

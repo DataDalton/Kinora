@@ -50,6 +50,7 @@ import kotlinx.serialization.json.JsonObject
 /** The pages of the player menu. Back goes to the page that opened a page, see [parentPage], and from the main page out of the menu. */
 enum class MenuPage {
     MAIN, AUDIO, SUBTITLES, SUBTITLE_DELAY, SUBTITLE_STYLE, SECOND_SUBTITLE, QUALITY, SPEED, CHAPTERS, BOOKMARKS, CLIP, SLEEP, INFO, PARTY,
+    LYRICS,
     VERSIONS, SUBTITLE_SYNC, SUBTITLE_SEARCH, SUBTITLE_LANGUAGE,
     PARTY_CHAT, PARTY_PEOPLE, PARTY_REMOVE, PARTY_INVITE, PARTY_QUEUE, PARTY_QUEUE_ENTRY, PARTY_EPISODES,
     PARTY_HOST, PARTY_QR, PARTY_GUEST_COUNT, PARTY_PIN, PARTY_LEAVE, PARTY_JOINS, PARTY_END,
@@ -58,7 +59,8 @@ enum class MenuPage {
 
 /** The page Back returns to, null for the main page, which closes the menu. */
 fun parentPage(page: MenuPage): MenuPage? = when (page) {
-    MenuPage.MAIN -> null
+    // Back from the lyrics returns to the track, since they are read while it plays.
+    MenuPage.MAIN, MenuPage.LYRICS -> null
     MenuPage.SUBTITLE_DELAY, MenuPage.SUBTITLE_STYLE, MenuPage.SUBTITLE_SYNC, MenuPage.SUBTITLE_SEARCH -> MenuPage.SUBTITLES
     MenuPage.SUBTITLE_LANGUAGE -> MenuPage.SUBTITLE_SEARCH
     MenuPage.PARTY_CHAT, MenuPage.PARTY_PEOPLE, MenuPage.PARTY_QUEUE, MenuPage.PARTY_HOST -> MenuPage.PARTY
@@ -290,6 +292,9 @@ fun menuItems(page: MenuPage, state: PlayerUiState, viewModel: PlayerMenuActions
                     add(MenuItem("Make a clip", state.clipStatus, LucideIcons.Scissors, chevron = true) { open(MenuPage.CLIP) })
                 }
             }
+            if (state.isMusic) {
+                add(MenuItem("Lyrics", null, LucideIcons.MicVocal, chevron = true) { open(MenuPage.LYRICS) })
+            }
             add(MenuItem("Sleep timer", sleepSummary(state), LucideIcons.Moon, chevron = true) { open(MenuPage.SLEEP) })
             state.party?.let { party ->
                 add(
@@ -434,7 +439,7 @@ fun menuItems(page: MenuPage, state: PlayerUiState, viewModel: PlayerMenuActions
 
         MenuPage.SUBTITLE_LANGUAGE -> languageItems(state, viewModel, open)
 
-        MenuPage.PARTY_CHAT, MenuPage.PARTY_PIN, MenuPage.PARTY_QR, MenuPage.PARTY_START_PIN -> emptyList()
+        MenuPage.PARTY_CHAT, MenuPage.PARTY_PIN, MenuPage.PARTY_QR, MenuPage.PARTY_START_PIN, MenuPage.LYRICS -> emptyList()
 
         MenuPage.PARTY_PEOPLE -> peopleItems(state, viewModel, open)
 
@@ -833,6 +838,7 @@ fun menuTitle(page: MenuPage): String = when (page) {
     MenuPage.SUBTITLE_STYLE -> "Subtitle style"
     MenuPage.SPEED -> "Speed"
     MenuPage.BOOKMARKS -> "Bookmarks"
+    MenuPage.LYRICS -> "Lyrics"
     MenuPage.CLIP -> "Make a clip"
     MenuPage.SECOND_SUBTITLE -> "Second subtitle"
     MenuPage.QUALITY -> "Quality"

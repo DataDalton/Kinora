@@ -512,34 +512,6 @@ async def getTrackGain(
     return gain
 
 
-@router.get("/tracks/{trackId}/analysis")
-async def getTrackAnalysis(
-    trackId: int, listener: Listener = Depends(musicListener), conn: asyncpg.Connection = Depends(get_db)
-):
-    await _visibleTrack(conn, listener, trackId)
-    row = await conn.fetchrow("SELECT * FROM track_analysis WHERE track_id = $1", trackId)
-    if row is None:
-        return {"trackId": trackId, "analyzed": False}
-    return {
-        "trackId": trackId,
-        "analyzed": row["loudness_version"] > 0,
-        "featuresAnalyzed": row["features_version"] > 0,
-        "loudness": row["loudness"],
-        "loudnessRange": row["loudness_range"],
-        "truePeak": row["true_peak"],
-        "trackGain": row["track_gain"],
-        "trackPeak": row["track_peak"],
-        "tempo": row["tempo"],
-        "key": music_listening.keyName(row["musical_key"], row["key_mode"]),
-        "keyConfidence": row["key_confidence"],
-        "energy": row["energy"],
-        "danceability": row["danceability"],
-        "moods": list(row["moods"] or []),
-        "error": row["error"],
-        "analyzedAt": row["analyzed_at"].isoformat() if row["analyzed_at"] else None,
-    }
-
-
 # Analysis
 
 

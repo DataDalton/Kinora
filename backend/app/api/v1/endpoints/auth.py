@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, status, Request
 from app.core.passkeys import authenticationOptions, passkeySite
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 import asyncpg
+from pydantic import BaseModel, Field
 from curl_cffi.requests.errors import RequestsError
 import json
 
@@ -47,6 +48,7 @@ from app.core.permissions import (
     getGroupByName,
     assignUserToGroup,
     mediaPermission,
+    setUserGroups,
 )
 from app.schemas.user import (
     User,
@@ -73,6 +75,8 @@ from app.schemas.user import (
     UserSessionInfo,
     SessionRevokeResult,
     LogoutRequest,
+    PASSWORD_MAX_LENGTH,
+    PASSWORD_MIN_LENGTH,
 )
 from app.core.two_factor import (
     BACKUP_CODE_LENGTH,
@@ -84,7 +88,8 @@ from app.core.two_factor import (
     recordFailedAttempt,
     verifyTotpOrBackupCode,
 )
-from app.core.auth_cache import getCachedAuthState, setCachedAuthUser
+from app.core import account_links
+from app.core.auth_cache import bumpAuthVersion, getCachedAuthState, setCachedAuthUser
 from app.core.sessions import (
     createSession,
     isSessionActive,
@@ -128,16 +133,22 @@ async def get_account_rules():
 
 
 async def createSelfServiceUser(
-    conn: asyncpg.Connection, username: str, hashedPassword: Optional[str], takenDetail: str, markLoggedIn: bool
+    conn: asyncpg.Connection,
+    username: str,
+    hashedPassword: Optional[str],
+    takenDetail: str,
+    markLoggedIn: bool,
+    invite: Optional[asyncpg.Record] = None,
 ) -> asyncpg.Record:
     """
     Create an account for someone signing up by themselves, through the register form or an
     auth provider. The first account joins FIRST_USER_GROUP. Later accounts need registration
-    to be open and join SELF_REGISTERED_GROUP. A taken username raises 400 with takenDetail.
+    to be open, or an invite link, and join SELF_REGISTERED_GROUP or the invite's groups. A
+    taken username raises 400 with takenDetail.
     """
     isFirstUser = await conn.fetchval("SELECT COUNT(*) FROM users") == 0
 
-    if not isFirstUser and not await isRegistrationOpen(conn):
+    if not isFirstUser and invite is None and not await isRegistrationOpen(conn):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="User registration is currently disabled",
@@ -158,9 +169,12 @@ async def createSelfServiceUser(
     )
 
     await createDefaultProfile(conn, userRow["id"], username)
-    group = await getGroupByName(conn, FIRST_USER_GROUP if isFirstUser else SELF_REGISTERED_GROUP)
-    if group:
-        await assignUserToGroup(conn, userRow["id"], group["id"])
+    if invite is not None and invite["group_ids"] and not isFirstUser:
+        await setUserGroups(conn, userRow["id"], list(invite["group_ids"]), invite["created_by"])
+    else:
+        group = await getGroupByName(conn, FIRST_USER_GROUP if isFirstUser else SELF_REGISTERED_GROUP)
+        if group:
+            await assignUserToGroup(conn, userRow["id"], group["id"])
 
     return userRow
 
@@ -308,19 +322,82 @@ def require_any_permission(*permissions: str):
     return dependency
 
 
+class RegisterRequest(UserCreate):
+    # The token of an invite link, which allows registering while registration is closed.
+    invite: Optional[str] = None
+
+
+class ResetPasswordRequest(BaseModel):
+    token: str
+    password: str = Field(..., min_length=PASSWORD_MIN_LENGTH, max_length=PASSWORD_MAX_LENGTH)
+
+
+INVALID_LINK_DETAIL = "This link is not valid. It may have been used already or expired."
+
+
 @router.post("/register", response_model=User, status_code=status.HTTP_201_CREATED)
-async def register(user_data: UserCreate, conn: asyncpg.Connection = Depends(get_db)):
+async def register(user_data: RegisterRequest, conn: asyncpg.Connection = Depends(get_db)):
     """
-    Register a new user. The group assignment is described on createSelfServiceUser.
+    Register a new user. The group assignment is described on createSelfServiceUser. With an
+    invite token the account is created even while registration is closed, and the invite is spent.
     """
-    user_row = await createSelfServiceUser(
-        conn,
-        user_data.username,
-        get_password_hash(user_data.password),
-        takenDetail="Username already registered",
-        markLoggedIn=False,
-    )
+    invite = None
+    if user_data.invite:
+        invite = await account_links.findUsable(conn, account_links.INVITE, user_data.invite)
+        if invite is None:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=INVALID_LINK_DETAIL)
+    async with conn.transaction():
+        user_row = await createSelfServiceUser(
+            conn,
+            user_data.username,
+            get_password_hash(user_data.password),
+            takenDetail="Username already registered",
+            markLoggedIn=False,
+            invite=invite,
+        )
+        if invite is not None and not await account_links.spend(conn, invite["id"], user_row["id"]):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=INVALID_LINK_DETAIL)
+    if invite is not None:
+        await bumpAuthVersion()
     return User(**dict(user_row))
+
+
+@router.get("/invite/{token}")
+async def check_invite(token: str, conn: asyncpg.Connection = Depends(get_db)):
+    """Whether an invite link can still be used, for the register page."""
+    invite = await account_links.findUsable(conn, account_links.INVITE, token)
+    if invite is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=INVALID_LINK_DETAIL)
+    return {"valid": True, "expiresAt": invite["expires_at"]}
+
+
+@router.get("/reset-password/{token}")
+async def check_reset_link(token: str, conn: asyncpg.Connection = Depends(get_db)):
+    """The account a reset link is for, so the page can name it."""
+    link = await account_links.findUsable(conn, account_links.RESET, token)
+    if link is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=INVALID_LINK_DETAIL)
+    username = await conn.fetchval("SELECT username FROM users WHERE id = $1", link["user_id"])
+    return {"username": username, "expiresAt": link["expires_at"]}
+
+
+@router.post("/reset-password")
+async def reset_password(body: ResetPasswordRequest, conn: asyncpg.Connection = Depends(get_db)):
+    """Set a new password through a reset link. Every device signed in to the account signs out."""
+    link = await account_links.findUsable(conn, account_links.RESET, body.token)
+    if link is None:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=INVALID_LINK_DETAIL)
+    async with conn.transaction():
+        if not await account_links.spend(conn, link["id"], link["user_id"]):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=INVALID_LINK_DETAIL)
+        await conn.execute(
+            "UPDATE users SET hashed_password = $1, updated_at = NOW() WHERE id = $2",
+            get_password_hash(body.password),
+            link["user_id"],
+        )
+        await revokeUserSessions(conn, link["user_id"])
+    await bumpAuthVersion()
+    return {"message": "Password changed. Sign in with the new password."}
 
 
 def issueTokens(userId: int, username: str, sessionId: Optional[str]) -> Token:

@@ -45,6 +45,9 @@ vi.mock("@/components/FileQualityInfo", () => ({ default: () => null }));
 vi.mock("@/components/TagsEditor", () => ({ default: () => null }));
 vi.mock("@/components/CastCrewSection", () => ({ default: () => null }));
 vi.mock("@/components/SeasonEpisodeList", () => ({ default: () => null }));
+vi.mock("@/components/toast/ToastProvider", () => ({
+	useToast: () => ({ success: vi.fn(), error: vi.fn() }),
+}));
 
 const get = vi.mocked(api.get);
 

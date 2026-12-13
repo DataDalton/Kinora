@@ -43,14 +43,6 @@ async def test_a_single_entry_needs_view_permission_for_its_type(adminUser, hist
         assert (await client.get(f"/history/{historyRows['manual']}")).status_code == 403
 
 
-async def test_stats_count_only_viewable_media_types(adminUser, historyRows, pool):
-    movieCount = await pool.fetchval("SELECT COUNT(*) FROM download_history WHERE media_type = 'movie'")
-    async with clientWith(adminUser, ["movies.view"]) as client:
-        stats = (await client.get("/history/stats")).json()
-        assert stats["total_downloads"] == movieCount
-        assert (await client.get("/history/stats", params={"media_type": "album"})).status_code == 403
-
-
 async def test_indexers_list_only_viewable_media_types(adminUser, historyRows):
     async with clientWith(adminUser, ["movies.view"]) as client:
         indexers = (await client.get("/history/indexers")).json()

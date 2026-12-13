@@ -24,8 +24,8 @@ from app.services import rename_plan
 from app.services import jellyfin
 from app.services import release_vocab
 from app.services import episode_files, library_paths
-from app.schemas.bulk import RenameApplyRequest, RenameApplyResult, RenamePreviewResponse
-from app.api.v1.endpoints.bulk import applyRenameEntries, previewResponse, validateFileType, validateMediaType
+from app.schemas.bulk import RenamePreviewResponse
+from app.api.v1.endpoints.bulk import previewResponse, validateFileType, validateMediaType
 from app.services.playback.active_streams import removePath
 
 router = APIRouter()
@@ -453,42 +453,6 @@ async def _fetch_item_with_file(conn, media_type: str, media_id: int):
             detail="No file associated with this media item",
         )
     return row
-
-
-@router.post("/{media_type}/{media_id}/auto-rename/preview", response_model=RenamePreviewResponse)
-async def auto_rename_preview(
-    media_type: str,
-    media_id: int,
-    current_user: User = Depends(require_media_permission("manage")),
-    conn: asyncpg.Connection = Depends(get_db),
-):
-    """
-    Show where the media profile naming format puts each file of one item. Changes nothing.
-    """
-    row = await _fetch_item_with_file(conn, media_type, media_id)
-    plans = await rename_plan.buildPreview(conn, {media_type: [row]})
-    return previewResponse([entry for plan in plans for entry in plan.entries])
-
-
-@router.post("/{media_type}/{media_id}/auto-rename", response_model=RenameApplyResult)
-async def auto_rename_files(
-    media_type: str,
-    media_id: int,
-    request: RenameApplyRequest,
-    current_user: User = Depends(require_media_permission("manage")),
-    conn: asyncpg.Connection = Depends(get_db),
-):
-    """
-    Rename one item's files using the media profile naming format, applying only the
-    previewed entries whose paths still match.
-    """
-    await _fetch_item_with_file(conn, media_type, media_id)
-    if any(entry.mediaType != media_type or entry.itemId != media_id for entry in request.entries):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Every entry must belong to this item",
-        )
-    return await applyRenameEntries(conn, request.entries)
 
 
 @router.post("/{media_type}/{media_id}/manual-import", response_model=FileOperationResult)

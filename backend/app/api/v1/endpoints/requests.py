@@ -22,7 +22,7 @@ from app.core.permissions import (
 )
 from app.services.metadata.tmdb import tmdb_service
 from app.services.metadata.anilist import anilist_service
-from app.services import library_paths, music_library
+from app.services import library_paths, music_library, notifications
 
 router = APIRouter()
 
@@ -323,6 +323,8 @@ async def approve_request(
     if request["auto_search"]:
         queueSearch(mediaType, createdMediaId)
 
+    await notifyRequester(request, current_user.id, approved=True, mediaId=createdMediaId, notes=reviewNotes)
+
     # Fetch with usernames
     result = await conn.fetchrow(
         """
@@ -338,6 +340,29 @@ async def approve_request(
     )
 
     return formatRequestResponse(dict(result))
+
+
+async def notifyRequester(request, reviewerId: int, approved: bool, mediaId=None, notes=None) -> None:
+    """
+    Tell the person who made a request that it was approved or denied. Skipped when they
+    reviewed their own request. An approved request links to the item it created.
+    """
+    if request["user_id"] == reviewerId:
+        return
+    data = {"poster": request["poster_path"], "request_id": request["id"]}
+    if approved and mediaId is not None:
+        data.update(
+            {"media_type": "album" if request["media_type"] == "music" else request["media_type"], "media_id": mediaId}
+        )
+    await notifications.notifyUser(
+        request["user_id"],
+        request["id"],
+        notifications.REQUEST_DECISION,
+        f"Request approved, {request['title']}" if approved else f"Request denied, {request['title']}",
+        message=notes,
+        severity=notifications.SEVERITY_SUCCESS if approved else notifications.SEVERITY_WARNING,
+        data=data,
+    )
 
 
 def queueSearch(mediaType: str, mediaId: int) -> None:
@@ -390,6 +415,8 @@ async def deny_request(
         reviewNotes,
         request_id,
     )
+
+    await notifyRequester(request, current_user.id, approved=False, notes=reviewNotes)
 
     # Fetch with usernames
     result = await conn.fetchrow(

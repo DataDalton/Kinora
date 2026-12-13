@@ -40,7 +40,6 @@ from app.schemas.music import (
     TrackCreate,
     TrackPage,
     TrackUpdate,
-    TrackSearch,
 )
 from app.api.v1.endpoints.auth import require_permission
 from app.schemas.user import User
@@ -527,30 +526,6 @@ async def search_albums(
             artist=album.get("artist"),
         )
         for album in results
-    ]
-
-
-@router.get("/search/tracks", response_model=List[TrackSearch])
-async def search_tracks(
-    query: str,
-    limit: int = Query(25, ge=1, le=MAX_SEARCH_LIMIT),
-    current_user: User = Depends(require_permission("music.view")),
-):
-    """Search for tracks using Deezer API."""
-    results = await deezer_service.search_track(query, limit)
-    return [
-        TrackSearch(
-            deezer_id=track["id"],
-            title=track["title"],
-            duration=track.get("duration"),
-            track_position=track.get("track_position"),
-            disk_number=track.get("disk_number"),
-            explicit_lyrics=track.get("explicit_lyrics", False),
-            preview=track.get("preview"),
-            artist=track.get("artist"),
-            album=track.get("album"),
-        )
-        for track in results
     ]
 
 

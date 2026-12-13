@@ -10,6 +10,14 @@ on:
     pull_request:
         branches:
             - main
+    # The release workflow calls this with the tag it created, since a tag made by the
+    # workflow token does not start this workflow on its own.
+    workflow_call:
+        inputs:
+            releaseTag:
+                description: Version tag to build and publish, such as v1.2.0
+                required: true
+                type: string
     workflow_dispatch:
 
 env:
@@ -28,6 +36,28 @@ jobs:
         steps:
             - name: Checkout repository
               uses: actions/checkout@v7
+              with:
+                  # Tags are needed to name the version.
+                  fetch-depth: 0
+
+            # The version is the newest v tag, with the commits since it and the commit
+            # added as build metadata when this is not the tagged commit itself.
+            - name: Read the version
+              id: version
+              run: |
+                  described=$(git describe --tags --match 'v[0-9]*' --long 2>/dev/null || true)
+                  if [ -z "$described" ]; then
+                      version="0.0.0+$(git rev-parse --short HEAD)"
+                  else
+                      tag=${described%-*-g*}
+                      rest=${described#"$tag"-}
+                      count=${rest%%-*}
+                      sha=${rest#*-g}
+                      version=${tag#v}
+                      if [ "$count" != "0" ]; then version="$version+$count.g$sha"; fi
+                  fi
+                  echo "version=$version" >> "$GITHUB_OUTPUT"
+
 
             # QEMU lets the amd64 runner build the arm64 image as well.
             - name: Set up QEMU
@@ -43,6 +73,7 @@ jobs:
                   username: ${{ github.actor }}
                   password: ${{ secrets.GITHUB_TOKEN }}
 
+            # The release workflow passes its tag in. Other runs read the version from the git ref.
             - name: Extract metadata for Docker
               id: meta
               uses: docker/metadata-action@v6
@@ -51,8 +82,10 @@ jobs:
                   tags: |
                       type=ref,event=branch
                       type=ref,event=pr
-                      type=semver,pattern={{version}}
-                      type=semver,pattern={{major}}.{{minor}}
+                      type=semver,pattern={{version}},value=${{ inputs.releaseTag }},enable=${{ inputs.releaseTag != '' }}
+                      type=semver,pattern={{major}}.{{minor}},value=${{ inputs.releaseTag }},enable=${{ inputs.releaseTag != '' }}
+                      type=semver,pattern={{version}},enable=${{ inputs.releaseTag == '' }}
+                      type=semver,pattern={{major}}.{{minor}},enable=${{ inputs.releaseTag == '' }}
                       type=sha
                       type=raw,value=latest,enable={{is_default_branch}}
 
@@ -61,6 +94,8 @@ jobs:
               with:
                   context: ./backend
                   file: ./docker/backend.Dockerfile
+                  build-args: |
+                      KINORA_VERSION=${{ steps.version.outputs.version }}
                   push: ${{ github.event_name != 'pull_request' }}
                   platforms: linux/amd64,linux/arm64
                   tags: ${{ steps.meta.outputs.tags }}
@@ -101,8 +136,10 @@ jobs:
                   tags: |
                       type=ref,event=branch
                       type=ref,event=pr
-                      type=semver,pattern={{version}}
-                      type=semver,pattern={{major}}.{{minor}}
+                      type=semver,pattern={{version}},value=${{ inputs.releaseTag }},enable=${{ inputs.releaseTag != '' }}
+                      type=semver,pattern={{major}}.{{minor}},value=${{ inputs.releaseTag }},enable=${{ inputs.releaseTag != '' }}
+                      type=semver,pattern={{version}},enable=${{ inputs.releaseTag == '' }}
+                      type=semver,pattern={{major}}.{{minor}},enable=${{ inputs.releaseTag == '' }}
                       type=sha
                       type=raw,value=latest,enable={{is_default_branch}}
 
@@ -156,8 +193,10 @@ jobs:
                   tags: |
                       type=ref,event=branch
                       type=ref,event=pr
-                      type=semver,pattern={{version}}
-                      type=semver,pattern={{major}}.{{minor}}
+                      type=semver,pattern={{version}},value=${{ inputs.releaseTag }},enable=${{ inputs.releaseTag != '' }}
+                      type=semver,pattern={{major}}.{{minor}},value=${{ inputs.releaseTag }},enable=${{ inputs.releaseTag != '' }}
+                      type=semver,pattern={{version}},enable=${{ inputs.releaseTag == '' }}
+                      type=semver,pattern={{major}}.{{minor}},enable=${{ inputs.releaseTag == '' }}
                       type=sha
                       type=raw,value=latest,enable={{is_default_branch}}
 

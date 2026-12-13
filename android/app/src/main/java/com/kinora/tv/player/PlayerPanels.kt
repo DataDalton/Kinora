@@ -3,12 +3,14 @@ package com.kinora.tv.player
 import android.annotation.SuppressLint
 import android.graphics.BitmapFactory
 import android.util.Base64
+import android.view.KeyEvent as AndroidKeyEvent
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebView
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -21,6 +23,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -29,6 +34,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -41,9 +47,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.tv.material3.Icon
@@ -54,6 +63,7 @@ import androidx.tv.material3.Text
 import com.kinora.tv.core.model.CinemaTrailer
 import com.kinora.tv.core.model.PartyInviteLink
 import com.kinora.tv.core.model.PartyReactions
+import com.kinora.tv.core.model.TrackLyrics
 import com.kinora.tv.core.party.PartyRoom
 import com.kinora.tv.core.party.PartyRoomView
 import com.kinora.tv.ui.components.KinoraButton
@@ -63,6 +73,7 @@ import com.kinora.tv.ui.components.tryRequestFocus
 import com.kinora.tv.ui.icons.LucideIcons
 import com.kinora.tv.ui.theme.KinoraColors
 import com.kinora.tv.ui.theme.Overscan
+import kotlinx.coroutines.launch
 
 /**
  * Cinema mode. Trailers of unwatched library titles play one after another before a movie,
@@ -328,13 +339,69 @@ fun PartyQrPanel(link: PartyInviteLink?, modifier: Modifier = Modifier) {
     }
 }
 
+/** The lines kept above the line being sung, so it sits in the upper part of the panel. */
+private const val LYRICS_LINES_ABOVE = 3
+
+/** How far one press of up or down moves plain lyrics, in pixels. */
+private const val LYRICS_SCROLL_STEP = 240f
+
+/**
+ * The lyrics of the track playing. Timed lyrics mark the line being sung and keep it in view
+ * as the track plays. Plain lyrics scroll with the remote.
+ */
+@Composable
+fun LyricsPanel(lyrics: TrackLyrics?, position: Double, modifier: Modifier = Modifier) {
+    val holder = remember { FocusRequester() }
+    LaunchedEffect(Unit) { holder.tryRequestFocus() }
+    val lines = lyrics?.lines.orEmpty()
+    val current = if (lyrics?.synced == true) lines.indexOfLast { line -> line.time?.let { it <= position } == true } else -1
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(current) {
+        if (current >= 0) listState.animateScrollToItem((current - LYRICS_LINES_ABOVE).coerceAtLeast(0))
+    }
+    // Up and down move plain lyrics a few lines at a time. Timed lyrics follow the track.
+    val scrollKeys = Modifier.onPreviewKeyEvent { event ->
+        val step = when (event.nativeKeyEvent.keyCode) {
+            AndroidKeyEvent.KEYCODE_DPAD_DOWN -> LYRICS_SCROLL_STEP
+            AndroidKeyEvent.KEYCODE_DPAD_UP -> -LYRICS_SCROLL_STEP
+            else -> return@onPreviewKeyEvent false
+        }
+        if (lyrics?.synced == false && event.nativeKeyEvent.action == AndroidKeyEvent.ACTION_DOWN) {
+            scope.launch { listState.animateScrollBy(step) }
+        }
+        true
+    }
+    SidePanel("Lyrics", modifier.focusRequester(holder).then(scrollKeys).focusable(), width = 560.dp) {
+        when {
+            lyrics == null -> Text("Loading", style = MaterialTheme.typography.bodyMedium, color = KinoraColors.Muted)
+            lines.isEmpty() -> Text("No lyrics for this track.", style = MaterialTheme.typography.bodyMedium, color = KinoraColors.Muted)
+            else -> LazyColumn(state = listState, userScrollEnabled = false) {
+                itemsIndexed(lines) { index, line ->
+                    val sung = index == current
+                    Text(
+                        line.text.ifBlank { " " },
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = if (sung) FontWeight.Bold else FontWeight.Normal,
+                        color = when {
+                            !lyrics.synced || sung -> KinoraColors.Text
+                            else -> KinoraColors.Muted
+                        },
+                        modifier = Modifier.padding(vertical = 6.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
 /** A panel along the right edge in the look of the player menu, for pages with more than rows. */
 @Composable
-fun SidePanel(title: String, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+fun SidePanel(title: String, modifier: Modifier = Modifier, width: Dp = 420.dp, content: @Composable ColumnScope.() -> Unit) {
     Column(
         modifier
             .fillMaxHeight()
-            .width(420.dp)
+            .width(width)
             .background(KinoraColors.Background.copy(alpha = 0.94f))
             .padding(top = Overscan.vertical, bottom = Overscan.vertical, start = 24.dp, end = Overscan.horizontal),
     ) {

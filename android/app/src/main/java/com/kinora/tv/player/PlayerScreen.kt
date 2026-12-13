@@ -182,8 +182,13 @@ fun PlayerScreen(request: PlayerRequest, playQueue: PlayQueue, onExit: () -> Uni
         if (state.bookmarks == null) viewModel.loadBookmarks()
     }
     // Another item, such as the next episode started on its own, has other tracks, so an open menu goes back to its main page.
+    // The lyrics stay open and follow the next track.
     LaunchedEffect(playingKey) {
-        if (playingKey != null && menuPage?.let(::isPartyPage) == false) menuPage = MenuPage.MAIN
+        val page = menuPage
+        if (playingKey != null && page != null && page != MenuPage.LYRICS && !isPartyPage(page)) menuPage = MenuPage.MAIN
+    }
+    LaunchedEffect(menuPage, playingKey) {
+        if (menuPage == MenuPage.LYRICS) viewModel.loadLyrics()
     }
     // Party pages read what they list from the server when they open.
     LaunchedEffect(menuPage) {
@@ -456,6 +461,11 @@ fun PlayerPagePanel(page: MenuPage, state: PlayerUiState, viewModel: PlayerMenuA
             modifier = modifier,
         )
         page == MenuPage.PARTY_QR -> PartyQrPanel(state.partyPanel.inviteLink, modifier)
+        page == MenuPage.LYRICS -> LyricsPanel(
+            state.lyrics.takeIf { state.lyricsTrackId == state.session?.media?.mediaId },
+            state.position,
+            modifier,
+        )
         page == MenuPage.PARTY_START_PIN -> PartyPinPanel(
             state.partyStart.pin.isNotEmpty(),
             onSet = { pin ->

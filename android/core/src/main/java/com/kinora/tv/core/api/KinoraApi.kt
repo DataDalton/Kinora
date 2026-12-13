@@ -50,6 +50,7 @@ import com.kinora.tv.core.model.SimilarTitles
 import com.kinora.tv.core.model.SoundtrackAlbums
 import com.kinora.tv.core.model.SoundtrackTitles
 import com.kinora.tv.core.model.TitleMoments
+import com.kinora.tv.core.model.TrackLyrics
 import com.kinora.tv.core.model.ViewerProfile
 import com.kinora.tv.core.model.WatchCard
 import com.kinora.tv.core.model.WatchCollection
@@ -222,6 +223,14 @@ class KinoraApi(private val transport: ApiTransport) {
                 .build(),
         ),
         YearReview.serializer(),
+    )
+
+    // Lyrics
+
+    /** A track's lyrics from an LRC file beside it or its tags. */
+    suspend fun trackLyrics(trackId: Long): TrackLyrics = transport.get(
+        transport.url("music", "tracks", trackId.toString(), "lyrics"),
+        TrackLyrics.serializer(),
     )
 
     // Bookmarks

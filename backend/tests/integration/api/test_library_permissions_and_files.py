@@ -97,7 +97,6 @@ async def test_a_viewer_reads_the_music_library(viewerClient):
         "/music/tracks?page=1000000000000000000",
         "/music/search/artists?query=a&limit=100000",
         "/music/search/albums?query=a&limit=0",
-        "/music/search/tracks?query=a&limit=100000",
     ],
 )
 async def test_out_of_range_paging_is_a_validation_error(systemAdminClient, path):
