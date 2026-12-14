@@ -23,6 +23,11 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.ClickableSurfaceDefaults
@@ -30,10 +35,14 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
+import com.kinora.tv.core.model.AudioSettings
 import com.kinora.tv.core.model.Bookmark
+import com.kinora.tv.core.model.EqPresets
 import com.kinora.tv.core.model.MediaTypes
+import com.kinora.tv.core.model.MusicSettings
 import com.kinora.tv.core.model.PartyMember
 import com.kinora.tv.core.model.PartyReactions
+import com.kinora.tv.core.model.PictureSettings
 import com.kinora.tv.core.model.PlaybackSubtitleTrack
 import com.kinora.tv.core.model.SubtitleSearchResult
 import com.kinora.tv.core.playback.SleepTimer
@@ -55,6 +64,7 @@ enum class MenuPage {
     PARTY_CHAT, PARTY_PEOPLE, PARTY_REMOVE, PARTY_INVITE, PARTY_QUEUE, PARTY_QUEUE_ENTRY, PARTY_EPISODES,
     PARTY_HOST, PARTY_QR, PARTY_GUEST_COUNT, PARTY_PIN, PARTY_LEAVE, PARTY_JOINS, PARTY_END,
     PARTY_START, PARTY_START_QUEUE, PARTY_START_LEAVE, PARTY_START_PIN,
+    SOUND, EQUALIZER, PICTURE, FRAME_STEP, SCREENSHOT, REMOTE_KEYS,
 }
 
 /** The page Back returns to, null for the main page, which closes the menu. */
@@ -69,6 +79,7 @@ fun parentPage(page: MenuPage): MenuPage? = when (page) {
     MenuPage.PARTY_QR, MenuPage.PARTY_GUEST_COUNT, MenuPage.PARTY_PIN, MenuPage.PARTY_LEAVE, MenuPage.PARTY_JOINS, MenuPage.PARTY_END,
     -> MenuPage.PARTY_HOST
     MenuPage.PARTY_START_QUEUE, MenuPage.PARTY_START_LEAVE, MenuPage.PARTY_START_PIN -> MenuPage.PARTY_START
+    MenuPage.EQUALIZER -> MenuPage.SOUND
     else -> MenuPage.MAIN
 }
 
@@ -187,9 +198,49 @@ interface PlayerMenuActions {
     fun playInParty(partyId: Long) {}
 
     fun addToParty(partyId: Long) {}
+
+    /** Changes the audio settings. A change that ends passthrough waits for confirmAudio. */
+    fun changeAudio(transform: (AudioSettings) -> AudioSettings) {}
+
+    /** Applies the waiting audio change and decodes the sound on this TV. */
+    fun confirmAudio() {}
+
+    /** Applies the waiting audio change through Keep surround over ARC. */
+    fun keepSurroundInstead() {}
+
+    fun cancelAudio() {}
+
+    fun resetAudio() {}
+
+    fun selectEqPreset(preset: String) {}
+
+    fun setEqBand(index: Int, gainDb: Double) {}
+
+    /** Saves the edited bands as a custom preset of the profile. */
+    fun saveEqPreset() {}
+
+    fun deleteEqPreset(presetId: String) {}
+
+    fun changePicture(transform: (PictureSettings) -> PictureSettings) {}
+
+    fun resetPicture() {}
+
+    fun changeMusic(transform: (MusicSettings) -> MusicSettings) {}
+
+    /** Saves the audio and picture settings with the title, or back to the profile's when off. */
+    fun setSettingsRemembered(remembered: Boolean) {}
+
+    /** Steps frames forward, or back for a negative count, and pauses. */
+    fun stepFrame(frames: Int) {}
+
+    fun takeScreenshot(subtitles: Boolean) {}
 }
 
-/** One row of the menu. selected draws a check, chevron marks a row that opens a list. */
+/**
+ * One row of the menu. selected draws a check, chevron marks a row that opens a list. A row
+ * with adjust shows its value between arrows, and left and right call adjust with minus one
+ * and one.
+ */
 data class MenuItem(
     val title: String,
     val description: String? = null,
@@ -197,6 +248,8 @@ data class MenuItem(
     val selected: Boolean = false,
     val chevron: Boolean = false,
     val heading: Boolean = false,
+    val value: String? = null,
+    val adjust: ((Int) -> Unit)? = null,
     val onClick: () -> Unit = {},
 )
 
@@ -215,6 +268,7 @@ fun menuItems(page: MenuPage, state: PlayerUiState, viewModel: PlayerMenuActions
             val audioPosition = session.audioTracks.indexOfFirst { it.index == session.selectedAudioIndex }
             val audioLabel = session.audioTracks.getOrNull(audioPosition)?.let { TrackLabels.audio(it, audioPosition) } ?: "Default"
             add(MenuItem("Audio", audioLabel, PlayerIcons.AudioLines, chevron = true) { open(MenuPage.AUDIO) })
+            add(MenuItem("Audio settings", soundSummary(state), PlayerIcons.SlidersHorizontal, chevron = true) { open(MenuPage.SOUND) })
             val subtitleIndex = state.burnedSubtitle?.index ?: state.textSubtitleIndex
             val subtitlePosition = session.subtitleTracks.indexOfFirst { it.index == subtitleIndex }
             val subtitleLabel =
@@ -235,12 +289,18 @@ fun menuItems(page: MenuPage, state: PlayerUiState, viewModel: PlayerMenuActions
                 add(MenuItem("Version", version?.let(::versionLabel), LucideIcons.Layers, chevron = true) { open(MenuPage.VERSIONS) })
             }
             add(MenuItem("Quality", qualitySummary(state), PlayerIcons.Gauge, chevron = true) { open(MenuPage.QUALITY) })
+            if (state.isVideo && !session.listen) {
+                add(MenuItem("Picture", pictureSummary(state), LucideIcons.Sun, chevron = true) { open(MenuPage.PICTURE) })
+            }
             if (state.party == null) {
                 add(MenuItem("Speed", PlayerViewModel.speedLabel(state.speed), LucideIcons.Gauge, chevron = true) { open(MenuPage.SPEED) })
             }
             if (session.chapters.isNotEmpty()) {
                 val chapter = chapterAt(session.chapters, state.position)
                 add(MenuItem("Chapters", chapter?.title, PlayerIcons.ListVideo, chevron = true) { open(MenuPage.CHAPTERS) })
+            }
+            if (state.isVideo && !session.listen) {
+                add(MenuItem("Frame step", "One frame at a time", LucideIcons.ChevronRight, chevron = true) { open(MenuPage.FRAME_STEP) })
             }
             state.showAutoplay?.let { autoplay ->
                 add(
@@ -261,12 +321,16 @@ fun menuItems(page: MenuPage, state: PlayerUiState, viewModel: PlayerMenuActions
                         },
                     )
                 }
-                add(
-                    MenuItem("Loop", if (state.loop) "Starts over at the end" else "Off", LucideIcons.Repeat, selected = state.loop) {
-                        viewModel.setLoop(!state.loop)
-                    },
-                )
+                // A song repeats by the music settings below, which hold the same choice as Loop.
+                if (!state.isMusic) {
+                    add(
+                        MenuItem("Loop", if (state.loop) "Starts over at the end" else "Off", LucideIcons.Repeat, selected = state.loop) {
+                            viewModel.setLoop(!state.loop)
+                        },
+                    )
+                }
             }
+            if (state.isMusic && state.party == null) musicItems(state, viewModel).forEach(::add)
             if (state.isVideo) {
                 if (state.party == null) {
                     val listening = session.listen
@@ -290,6 +354,11 @@ fun menuItems(page: MenuPage, state: PlayerUiState, viewModel: PlayerMenuActions
                 )
                 if (!session.listen && state.clipMaxSeconds != 0) {
                     add(MenuItem("Make a clip", state.clipStatus, LucideIcons.Scissors, chevron = true) { open(MenuPage.CLIP) })
+                }
+                if (!session.listen) {
+                    add(MenuItem("Screenshot", state.screenshotStatus ?: "Saves this frame to Screenshots", PlayerIcons.Camera, chevron = true) {
+                        open(MenuPage.SCREENSHOT)
+                    })
                 }
             }
             if (state.isMusic) {
@@ -331,6 +400,7 @@ fun menuItems(page: MenuPage, state: PlayerUiState, viewModel: PlayerMenuActions
                     viewModel.setStatsOpen(!state.statsOpen)
                 },
             )
+            add(MenuItem("Remote buttons", "What each button does here", LucideIcons.Tv, chevron = true) { open(MenuPage.REMOTE_KEYS) })
         }
 
         MenuPage.AUDIO -> session.audioTracks.mapIndexed { position, track ->
@@ -375,6 +445,18 @@ fun menuItems(page: MenuPage, state: PlayerUiState, viewModel: PlayerMenuActions
         MenuPage.SUBTITLE_DELAY -> delayItems(state, viewModel)
 
         MenuPage.SUBTITLE_STYLE -> styleItems(state, viewModel)
+
+        MenuPage.SOUND -> soundItems(state, viewModel, open)
+
+        MenuPage.EQUALIZER -> equalizerItems(state, viewModel)
+
+        MenuPage.PICTURE -> pictureItems(state, viewModel)
+
+        MenuPage.FRAME_STEP -> frameStepItems(state, viewModel)
+
+        MenuPage.SCREENSHOT -> screenshotItems(state, viewModel)
+
+        MenuPage.REMOTE_KEYS -> remoteKeyItems()
 
         MenuPage.SPEED -> PlayerViewModel.SPEEDS.map { speed ->
             MenuItem(PlayerViewModel.speedLabel(speed), selected = speed == state.speed) {
@@ -537,8 +619,110 @@ private fun styleItems(state: PlayerUiState, viewModel: PlayerMenuActions): List
         options.forEach { (value, label) ->
             add(MenuItem(label, selected = style[key].equals(value, ignoreCase = true)) { viewModel.setSubtitleStyle(key, value) })
         }
+        if (key == "background" && SubtitleStyles.boxed(style)) {
+            // Left and right step through the swatches, OK moves to the next one.
+            val boxColor = SubtitleStyles.boxColor(style)
+            val colors = SubtitleStyles.BOX_COLORS.map { it.first }
+            add(
+                valueItem(
+                    "Box color",
+                    SubtitleStyles.boxColorLabel(boxColor),
+                    PlayerIcons.Palette,
+                    { viewModel.setSubtitleStyle(SubtitleStyles.BOX_COLOR_KEY, cycle(colors, boxColor)) },
+                ) { step -> viewModel.setSubtitleStyle(SubtitleStyles.BOX_COLOR_KEY, stepIn(colors, boxColor, step)) },
+            )
+            val opacity = SubtitleStyles.boxOpacity(style)
+            add(
+                valueItem(
+                    "Box opacity",
+                    "$opacity%",
+                    PlayerIcons.Contrast,
+                    { viewModel.setSubtitleStyle(SubtitleStyles.BOX_OPACITY_KEY, SubtitleStyles.DEFAULT_BOX_OPACITY.toString()) },
+                ) { step ->
+                    val next = (opacity + step * SubtitleStyles.BOX_OPACITY_STEP).coerceIn(0, SubtitleStyles.BOX_OPACITY_MAX)
+                    viewModel.setSubtitleStyle(SubtitleStyles.BOX_OPACITY_KEY, next.toString())
+                },
+            )
+        }
+        if (key == "size") {
+            val free = SubtitleStyles.sizePercent(style)
+            add(
+                valueItem(
+                    "Free size",
+                    free?.let { "$it%" } ?: "By the size",
+                    LucideIcons.Type,
+                    { viewModel.setSubtitleStyle(SubtitleStyles.SIZE_PERCENT_KEY, "") },
+                ) { step ->
+                    val from = free ?: SubtitleStyles.shownSizePercent(style)
+                    val next = (from + step * SubtitleStyles.SIZE_PERCENT_STEP).coerceIn(SubtitleStyles.SIZE_PERCENT_MIN, SubtitleStyles.SIZE_PERCENT_MAX)
+                    viewModel.setSubtitleStyle(SubtitleStyles.SIZE_PERCENT_KEY, next.toString())
+                },
+            )
+        }
+        if (key == "position") {
+            val free = SubtitleStyles.positionPercent(style)
+            add(
+                valueItem(
+                    "Height",
+                    free?.let { "$it% from the bottom" } ?: "By the position",
+                    LucideIcons.ArrowLeftRight,
+                    { viewModel.setSubtitleStyle(SubtitleStyles.POSITION_PERCENT_KEY, "") },
+                ) { step ->
+                    val from = free ?: SubtitleStyles.shownPositionPercent(style)
+                    val next = (from + step * SubtitleStyles.POSITION_PERCENT_STEP).coerceIn(0, SubtitleStyles.POSITION_PERCENT_MAX)
+                    viewModel.setSubtitleStyle(SubtitleStyles.POSITION_PERCENT_KEY, next.toString())
+                },
+            )
+            // OK goes back to centered, left and right move the text across the picture.
+            val across = SubtitleStyles.horizontalPercent(style)
+            add(
+                valueItem(
+                    "Left to right",
+                    SubtitleStyles.horizontalLabel(across),
+                    LucideIcons.ArrowLeftRight,
+                    { viewModel.setSubtitleStyle(SubtitleStyles.HORIZONTAL_PERCENT_KEY, "") },
+                ) { step ->
+                    val from = across ?: SubtitleStyles.CENTER_PERCENT
+                    val next = (from + step * SubtitleStyles.HORIZONTAL_PERCENT_STEP).coerceIn(0, SubtitleStyles.HORIZONTAL_PERCENT_MAX)
+                    viewModel.setSubtitleStyle(SubtitleStyles.HORIZONTAL_PERCENT_KEY, next.toString())
+                },
+            )
+        }
+    }
+    add(MenuItem("Font", heading = true))
+    val font = SubtitleStyles.font(style)
+    SubtitleStyles.FONTS.forEach { (value, label) ->
+        add(MenuItem(label, selected = font == value) { viewModel.setSubtitleStyle(SubtitleStyles.FONT_KEY, value) })
     }
     add(MenuItem("Saved to this profile", "Styled and picture subtitles keep the look of the file", heading = true))
+}
+
+/** What the audio settings row says, the settings that are on or Off. */
+private fun soundSummary(state: PlayerUiState): String {
+    val audio = state.playerSettings.audio
+    val parts = listOfNotNull(
+        "Clear dialog".takeIf { audio.dialog != "off" },
+        "Night mode".takeIf { audio.night != "off" },
+        "Leveling".takeIf { audio.leveling },
+        EqPresets.label(audio.eq.preset, state.eqPresets).takeIf { !audio.eq.isFlat },
+        "Boost ${audio.boost}%".takeIf { audio.boost != 100 },
+        SoundLabels.DOWNMIX[audio.downmix].takeIf { audio.downmix != AudioSettings.DOWNMIX_AUTO },
+        SoundLabels.balance(audio.balance).takeIf { audio.balance != 0 },
+        SoundLabels.delay(audio.delayMs).takeIf { audio.delayMs != 0 },
+        "Surround over ARC".takeIf { audio.keepSurroundOverArc },
+    )
+    return parts.joinToString(" · ").ifEmpty { "Off" }
+}
+
+private fun pictureSummary(state: PlayerUiState): String {
+    val picture = state.playerSettings.picture
+    val parts = listOfNotNull(
+        "Brightness ${SoundLabels.signed(picture.brightness)}".takeIf { picture.brightness != 0 },
+        "Contrast ${SoundLabels.signed(picture.contrast)}".takeIf { picture.contrast != 0 },
+        "Saturation ${SoundLabels.signed(picture.saturation)}".takeIf { picture.saturation != 0 },
+        SoundLabels.ASPECT[picture.aspect],
+    )
+    return parts.joinToString(" · ")
 }
 
 private fun styleSummary(state: PlayerUiState): String {
@@ -827,7 +1011,8 @@ fun PlayerMenuPanel(page: MenuPage, items: List<MenuItem>, refocusKey: Any?, mod
 private val STAY_OPEN_PAGES = setOf(
     MenuPage.MAIN, MenuPage.PARTY, MenuPage.SUBTITLE_STYLE, MenuPage.BOOKMARKS, MenuPage.CLIP, MenuPage.SUBTITLE_SEARCH,
     MenuPage.SUBTITLE_SYNC, MenuPage.PARTY_PEOPLE, MenuPage.PARTY_INVITE, MenuPage.PARTY_QUEUE, MenuPage.PARTY_HOST,
-    MenuPage.PARTY_START,
+    MenuPage.PARTY_START, MenuPage.SOUND, MenuPage.EQUALIZER, MenuPage.PICTURE, MenuPage.FRAME_STEP, MenuPage.SCREENSHOT,
+    MenuPage.REMOTE_KEYS,
 )
 
 fun menuTitle(page: MenuPage): String = when (page) {
@@ -868,6 +1053,12 @@ fun menuTitle(page: MenuPage): String = when (page) {
     MenuPage.PARTY_START_QUEUE -> "Episodes to queue"
     MenuPage.PARTY_START_LEAVE -> "When I leave"
     MenuPage.PARTY_START_PIN -> "PIN"
+    MenuPage.SOUND -> "Audio settings"
+    MenuPage.EQUALIZER -> "Equalizer"
+    MenuPage.PICTURE -> "Picture"
+    MenuPage.FRAME_STEP -> "Frame step"
+    MenuPage.SCREENSHOT -> "Screenshot"
+    MenuPage.REMOTE_KEYS -> "Remote buttons"
 }
 
 @Composable
@@ -880,6 +1071,18 @@ private fun MenuHeading(item: MenuItem) {
 
 @Composable
 private fun MenuRow(item: MenuItem, modifier: Modifier = Modifier) {
+    // Left and right change the value of an adjustable row in place of moving the focus.
+    val adjustKeys = item.adjust?.let { adjust ->
+        Modifier.onPreviewKeyEvent { event ->
+            val step = when (event.key) {
+                Key.DirectionLeft -> -1
+                Key.DirectionRight -> 1
+                else -> return@onPreviewKeyEvent false
+            }
+            if (event.type == KeyEventType.KeyDown) adjust(step)
+            true
+        }
+    } ?: Modifier
     Surface(
         onClick = item.onClick,
         shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(8.dp)),
@@ -890,7 +1093,7 @@ private fun MenuRow(item: MenuItem, modifier: Modifier = Modifier) {
             focusedContainerColor = Color.White,
             focusedContentColor = Color.Black,
         ),
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier.then(adjustKeys).fillMaxWidth(),
     ) {
         Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             val leading = item.icon ?: if (item.selected) LucideIcons.Check else null
@@ -905,6 +1108,11 @@ private fun MenuRow(item: MenuItem, modifier: Modifier = Modifier) {
                 item.description?.let {
                     Text(it, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
+            }
+            item.value?.let { value ->
+                Icon(PlayerIcons.ChevronLeft, contentDescription = null, modifier = Modifier.size(18.dp))
+                Text(value, style = MaterialTheme.typography.titleSmall, maxLines = 1, modifier = Modifier.padding(horizontal = 4.dp))
+                Icon(LucideIcons.ChevronRight, contentDescription = "Left and right change it", modifier = Modifier.size(18.dp))
             }
             if (item.icon != null && item.selected) Icon(LucideIcons.Check, contentDescription = null, modifier = Modifier.size(20.dp))
             if (item.chevron) Icon(LucideIcons.ChevronRight, contentDescription = null, modifier = Modifier.size(20.dp))

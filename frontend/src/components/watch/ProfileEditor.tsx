@@ -28,6 +28,8 @@ import PictureQualitySection, {
 	DEFAULT_PICTURE_SETTINGS,
 } from "./PictureQualitySection";
 import { DEFAULT_SUBTITLE_STYLE } from "@/lib/api/subtitles";
+import { DEFAULT_PLAYER_SETTINGS } from "@/lib/api/playerSettings";
+import PlayerDefaultsSection from "./PlayerDefaultsSection";
 import { DEFAULT_STILL_WATCHING_AFTER } from "@/lib/playback/markers";
 import { formCardGridStyle } from "@/lib/pageLayout";
 
@@ -273,6 +275,10 @@ export default function ProfileEditor({
 			profile?.remoteMaxQuality ??
 			DEFAULT_PICTURE_SETTINGS.remoteMaxQuality,
 	});
+	const [initialPlayerSettings] = useState(
+		profile?.playerSettings ?? DEFAULT_PLAYER_SETTINGS,
+	);
+	const [playerSettings, setPlayerSettings] = useState(initialPlayerSettings);
 	const [pinAction, setPinAction] = useState<PinAction>("keep");
 	const [newPin, setNewPin] = useState("");
 	const [proofKind, setProofKind] = useState<"pin" | "password">("pin");
@@ -346,6 +352,12 @@ export default function ProfileEditor({
 			subtitleStyle,
 			...picture,
 		};
+		// Sent only when changed, so a player change made meanwhile is not overwritten.
+		if (
+			JSON.stringify(playerSettings) !==
+			JSON.stringify(initialPlayerSettings)
+		)
+			input.playerSettings = playerSettings;
 		if (pinAction === "set") input.pin = newPin;
 		if (pinAction === "remove") input.pin = null;
 		if (needsProof) {
@@ -615,6 +627,13 @@ export default function ProfileEditor({
 				<PictureQualitySection
 					settings={picture}
 					onChange={setPicture}
+					dropdownClass={dropdownClass}
+				/>
+
+				<PlayerDefaultsSection
+					settings={playerSettings}
+					onChange={setPlayerSettings}
+					eqPresets={profile?.eqPresets ?? []}
 					dropdownClass={dropdownClass}
 				/>
 

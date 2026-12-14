@@ -32,6 +32,24 @@ import {
 } from "@/lib/playback/sessionReporter";
 import { useVolumeSetting } from "@/lib/playback/volumeStore";
 import { useRemoteMusicSource } from "@/lib/remote/usePlayerSources";
+import {
+	CROSSFADE_MAX_SECONDS,
+	DEFAULT_MUSIC_SETTINGS,
+	normalizeMusicSettings,
+	saveProfilePlayerSettings,
+	type MusicSettings,
+	type RepeatMode,
+} from "@/lib/api/playerSettings";
+import { getActiveProfile } from "@/lib/api/watch";
+import {
+	crossfadeGains,
+	nextIndexOf,
+	restoreOrder,
+	shuffleAfter,
+	shuffleFrom,
+} from "@/lib/playback/musicQueue";
+import { useSleepTimer } from "./useSleepTimer";
+import { MusicOptionsContext, type MusicOptionsValue } from "./musicOptions";
 
 export interface MusicTrack {
 	id: number;
@@ -146,8 +164,13 @@ export const PRELOAD_LEAD_SECONDS = 20;
 // Within this many seconds of the end, the next track is started on a timer at the end
 // itself, since timeupdate events come too far apart to start it on time.
 export const HANDOFF_LEAD_SECONDS = 0.35;
-// The element of a finished track is released after its ended event, or after this long.
+// The element of a finished track is released after its ended event, or after this long
+// past the end of a crossfade.
 const RELEASE_AFTER_HANDOFF_MS = 3000;
+// Steps of a crossfade's volume change.
+const CROSSFADE_TICK_MS = 50;
+// Time a crossfade slider rests before its value is saved.
+const MUSIC_SAVE_DELAY_MS = 500;
 
 // Holds the music queue and two audio elements for the whole app, so playback continues
 // across page navigation and the next track follows without a gap. Each track plays
@@ -163,9 +186,12 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
 	const slotSeqRef = useRef(0);
 	// Set while the next track takes over from a preloaded slot. The track change that
 	// follows adopts that slot instead of opening a session.
-	const handoffRef = useRef<{ trackId: number; fromSlot: number } | null>(
-		null,
-	);
+	const handoffRef = useRef<{
+		trackId: number;
+		fromSlot: number;
+		// Length of the crossfade that started the track, zero for a gapless start.
+		fadeSeconds: number;
+	} | null>(null);
 	const handoffTimerRef = useRef<number | null>(null);
 	const [queue, setQueue] = useState<MusicTrack[]>([]);
 	const [index, setIndex] = useState(0);
@@ -179,6 +205,24 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
 	const [position, setPosition] = useState(0);
 	const [mediaDuration, setMediaDuration] = useState(0);
 	const { volume, muted } = useVolumeSetting();
+	// Repeat, shuffle and crossfade from the profile, and the speed for this tab.
+	const [musicSettings, setMusicSettings] = useState<MusicSettings>(
+		DEFAULT_MUSIC_SETTINGS,
+	);
+	const [rate, setRateState] = useState(1);
+	const [saveError, setSaveError] = useState<string | null>(null);
+	// The queue in the order it was given, so turning shuffle off restores it.
+	const originalQueueRef = useRef<MusicTrack[]>([]);
+	// Share of the volume each element plays at, below one only during a crossfade.
+	const fadeRef = useRef<[number, number]>([1, 1]);
+	const crossfadeRef = useRef<{
+		timer: number;
+		from: number;
+		to: number;
+	} | null>(null);
+	// The sleep timer's fade over its last seconds.
+	const sleepFactorRef = useRef(1);
+	const rateRef = useRef(1);
 
 	const current = queue[index] ?? null;
 	const currentId = current?.id ?? null;
@@ -199,11 +243,14 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
 	const indexRef = useRef(index);
 	const sessionOpenRef = useRef(sessionOpen);
 	const volumeRef = useRef({ volume, muted });
+	const musicSettingsRef = useRef(musicSettings);
 	useEffect(() => {
 		queueRef.current = queue;
 		indexRef.current = index;
 		sessionOpenRef.current = sessionOpen;
 		volumeRef.current = { volume, muted };
+		musicSettingsRef.current = musicSettings;
+		rateRef.current = rate;
 	});
 
 	const applyVolume = useCallback(
@@ -214,7 +261,7 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
 			gainGraph.apply(
 				element,
 				slotsRef.current[slot].gain,
-				level,
+				level * fadeRef.current[slot] * sleepFactorRef.current,
 				silent,
 			);
 		},
@@ -234,8 +281,26 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
 		[applyVolume],
 	);
 
+	// Ends a crossfade, playing the incoming element at its full share. An outgoing element
+	// still playing stays silent until it is released.
+	const finishCrossfade = useCallback(() => {
+		const fade = crossfadeRef.current;
+		if (!fade) return;
+		window.clearInterval(fade.timer);
+		crossfadeRef.current = null;
+		fadeRef.current[fade.to] = 1;
+		fadeRef.current[fade.from] = 0;
+	}, []);
+
 	// Ends what a slot holds. A session that never played ends at the start.
 	const releaseSlot = useCallback((slot: number) => {
+		const fade = crossfadeRef.current;
+		if (fade && (fade.from === slot || fade.to === slot)) {
+			window.clearInterval(fade.timer);
+			crossfadeRef.current = null;
+			fadeRef.current = [1, 1];
+		}
+		fadeRef.current[slot] = 1;
 		const state = slotsRef.current[slot];
 		if (state.reporter) state.reporter.stop();
 		else if (state.session)
@@ -251,21 +316,38 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
 		}
 	};
 
+	// A new queue. With shuffle on it plays in shuffled order from the chosen track.
 	const playQueue = useCallback((tracks: MusicTrack[], startIndex = 0) => {
 		if (tracks.length === 0) return;
-		setQueue(tracks);
-		setIndex(Math.min(Math.max(startIndex, 0), tracks.length - 1));
+		const start = Math.min(Math.max(startIndex, 0), tracks.length - 1);
+		originalQueueRef.current = tracks;
+		if (musicSettingsRef.current.shuffle) {
+			setQueue(shuffleFrom(tracks, start));
+			setIndex(0);
+		} else {
+			setQueue(tracks);
+			setIndex(start);
+		}
 		setPlayToken((token) => token + 1);
 		setSessionOpen(true);
 	}, []);
 
+	// The next button. Repeat all goes from the last track to the first.
 	const next = useCallback(() => {
 		setSessionOpen(true);
-		setIndex((value) => {
-			const target = value + 1;
-			return target < queue.length ? target : value;
-		});
-	}, [queue.length]);
+		const target = nextIndexOf(
+			index,
+			queue.length,
+			musicSettings.repeat === "all" ? "all" : "off",
+		);
+		if (target === null) return;
+		if (target === index) {
+			const audio = activeElement();
+			if (audio) audio.currentTime = 0;
+			return;
+		}
+		setIndex(target);
+	}, [index, queue.length, musicSettings.repeat, activeElement]);
 
 	const previous = useCallback(() => {
 		setSessionOpen(true);
@@ -277,6 +359,17 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
 		setIndex((value) => (value > 0 ? value - 1 : value));
 		if (index === 0 && audio) audio.currentTime = 0;
 	}, [index, activeElement]);
+
+	// Pauses the active element, and the outgoing one of a crossfade too.
+	const pauseAll = useCallback(() => {
+		const fade = crossfadeRef.current;
+		if (fade) {
+			elementOf(fade.from)?.pause();
+			finishCrossfade();
+			applyVolume(fade.to);
+		}
+		activeElement()?.pause();
+	}, [activeElement, elementOf, finishCrossfade, applyVolume]);
 
 	const toggle = useCallback(() => {
 		const audio = activeElement();
@@ -290,13 +383,13 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
 			if (result && typeof result.catch === "function")
 				result.catch(() => {});
 		} else {
-			audio.pause();
+			pauseAll();
 		}
-	}, [sessionOpen, activeElement]);
+	}, [sessionOpen, activeElement, pauseAll]);
 
 	const pause = useCallback(() => {
-		activeElement()?.pause();
-	}, [activeElement]);
+		pauseAll();
+	}, [pauseAll]);
 
 	const seek = useCallback(
 		(seconds: number) => {
@@ -319,36 +412,86 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
 		setError(null);
 	}, [activeElement]);
 
-	// Starts the preloaded next track on the other element and makes it the active one.
-	// Returns false when the next track is not loaded there.
-	const handOff = useCallback((): boolean => {
-		clearHandoffTimer();
-		const from = activeSlotRef.current;
-		const to = 1 - from;
-		const target = slotsRef.current[to];
-		const nextTrack = queueRef.current[indexRef.current + 1];
-		const element = elementOf(to);
-		if (
-			!nextTrack ||
-			!element ||
-			!target.ready ||
-			target.trackId !== nextTrack.id ||
-			!sessionOpenRef.current
-		)
-			return false;
-		handoffRef.current = { trackId: nextTrack.id, fromSlot: from };
-		activeSlotRef.current = to;
-		applyVolume(to);
-		const result = element.play();
-		if (result && typeof result.catch === "function")
-			result.catch(() => {});
-		setIndex((value) => value + 1);
-		return true;
-	}, [elementOf, applyVolume]);
+	// The queue position that follows the playing track on its own, or null. A queue of one
+	// track that repeats plays it again on the same element, so it has none.
+	const followingIndex = useCallback((): number | null => {
+		const target = nextIndexOf(
+			indexRef.current,
+			queueRef.current.length,
+			musicSettingsRef.current.repeat,
+		);
+		return target === indexRef.current ? null : target;
+	}, []);
+
+	// Fades the outgoing element out and the incoming one in over the given seconds.
+	const startCrossfade = useCallback(
+		(from: number, to: number, seconds: number) => {
+			finishCrossfade();
+			fadeRef.current[to] = 0;
+			fadeRef.current[from] = 1;
+			applyVolume(to);
+			applyVolume(from);
+			const startedAt = Date.now();
+			const timer = window.setInterval(() => {
+				const progress = (Date.now() - startedAt) / (seconds * 1000);
+				const gains = crossfadeGains(progress);
+				fadeRef.current[to] = gains.incoming;
+				fadeRef.current[from] = gains.outgoing;
+				if (progress >= 1) finishCrossfade();
+				applyVolume(to);
+				applyVolume(from);
+			}, CROSSFADE_TICK_MS);
+			crossfadeRef.current = { timer, from, to };
+		},
+		[applyVolume, finishCrossfade],
+	);
+
+	// Starts the preloaded next track on the other element and makes it the active one,
+	// fading across when fadeSeconds is above zero. Returns false when the next track is not
+	// loaded there.
+	const handOff = useCallback(
+		(fadeSeconds = 0): boolean => {
+			clearHandoffTimer();
+			const from = activeSlotRef.current;
+			const to = 1 - from;
+			const target = slotsRef.current[to];
+			const nextPosition = followingIndex();
+			const nextTrack =
+				nextPosition === null
+					? undefined
+					: queueRef.current[nextPosition];
+			const element = elementOf(to);
+			if (
+				nextPosition === null ||
+				!nextTrack ||
+				!element ||
+				!target.ready ||
+				target.trackId !== nextTrack.id ||
+				!sessionOpenRef.current
+			)
+				return false;
+			handoffRef.current = {
+				trackId: nextTrack.id,
+				fromSlot: from,
+				fadeSeconds,
+			};
+			activeSlotRef.current = to;
+			if (fadeSeconds > 0) startCrossfade(from, to, fadeSeconds);
+			else applyVolume(to);
+			const result = element.play();
+			if (result && typeof result.catch === "function")
+				result.catch(() => {});
+			setIndex(nextPosition);
+			return true;
+		},
+		[elementOf, applyVolume, followingIndex, startCrossfade],
+	);
 
 	// Loads the next track of the queue into the element that is not playing.
 	const preloadNext = useCallback(() => {
-		const nextTrack = queueRef.current[indexRef.current + 1];
+		const nextPosition = followingIndex();
+		const nextTrack =
+			nextPosition === null ? undefined : queueRef.current[nextPosition];
 		if (!nextTrack || !sessionOpenRef.current) return;
 		const slot = 1 - activeSlotRef.current;
 		if (slotsRef.current[slot].trackId === nextTrack.id) return;
@@ -387,6 +530,8 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
 					return;
 				}
 				element.preload = "auto";
+				element.defaultPlaybackRate = rateRef.current;
+				element.playbackRate = rateRef.current;
 				slotsRef.current[slot].detach = detach;
 				slotsRef.current[slot].ready = true;
 			} catch {
@@ -397,7 +542,7 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
 				}
 			}
 		})();
-	}, [elementOf, releaseSlot, loadGain, gainGraph]);
+	}, [elementOf, releaseSlot, loadGain, gainGraph, followingIndex]);
 
 	// Opens a session for the current track, plays it and reports progress until the track
 	// changes or the queue is cleared. A track loaded ahead of time plays from its element.
@@ -508,6 +653,8 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
 					state.detach = detach;
 					state.ready = true;
 					reportOn(active);
+					audio.defaultPlaybackRate = rateRef.current;
+					audio.playbackRate = rateRef.current;
 					const result = audio.play();
 					if (result && typeof result.catch === "function")
 						result.catch(() => {});
@@ -537,7 +684,10 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
 					if (slots.current[slot].seq === seq) releaseSlot(slot);
 				};
 				element?.addEventListener("ended", release);
-				timer = window.setTimeout(release, RELEASE_AFTER_HANDOFF_MS);
+				timer = window.setTimeout(
+					release,
+					RELEASE_AFTER_HANDOFF_MS + handingOff.fadeSeconds * 1000,
+				);
 				return;
 			}
 			releaseSlot(slot);
@@ -584,19 +734,74 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
 	);
 
 	// Latest handlers for the element and Media Session listeners registered once.
+	// The sleep timer pauses after a set time or at the end of the playing track, fading out
+	// over its last seconds. Ending with the track stops the next one from starting.
+	// Set when the sleep timer runs out and cleared when playback starts again. A timer that
+	// ends with the track runs out as the position reaches the end, just before the ended
+	// event, which must not start the next track then.
+	const sleepStoppedRef = useRef(false);
+	const stopForSleep = useCallback(() => {
+		sleepStoppedRef.current = true;
+		clearHandoffTimer();
+		pauseAll();
+	}, [pauseAll]);
+	const sleep = useSleepTimer({
+		position,
+		endPosition: duration > 0 ? duration : null,
+		onDone: stopForSleep,
+	});
+	const sleepFactor = sleep.state.volumeFactor;
+	const sleepAtTrackEnd = sleep.timer?.kind === "item";
+	useEffect(() => {
+		sleepFactorRef.current = sleepFactor;
+		applyVolume(0);
+		applyVolume(1);
+	}, [sleepFactor, applyVolume]);
+
+	// Moves on when a track ends by itself: the same track again for repeat one, the next one,
+	// or the first one again for repeat all.
+	const advance = useCallback((): boolean => {
+		const audio = activeElement();
+		const target = nextIndexOf(index, queue.length, musicSettings.repeat);
+		if (musicSettings.repeat === "one" || target === index) {
+			if (!audio) return false;
+			audio.currentTime = 0;
+			const result = audio.play();
+			if (result && typeof result.catch === "function")
+				result.catch(() => {});
+			return true;
+		}
+		if (target === null) return false;
+		setSessionOpen(true);
+		setIndex(target);
+		return true;
+	}, [activeElement, index, queue.length, musicSettings.repeat]);
+
 	const nextRef = useRef(next);
 	const previousRef = useRef(previous);
 	const hasNextRef = useRef(false);
 	const toggleRef = useRef(toggle);
 	const handOffRef = useRef(handOff);
 	const preloadNextRef = useRef(preloadNext);
+	const advanceRef = useRef(advance);
+	const sleepAtTrackEndRef = useRef(sleepAtTrackEnd);
+	const clearSleepRef = useRef(sleep.chooseMinutes);
 	useEffect(() => {
 		toggleRef.current = toggle;
 		nextRef.current = next;
 		previousRef.current = previous;
-		hasNextRef.current = index < queue.length - 1;
+		const following = nextIndexOf(
+			index,
+			queue.length,
+			musicSettings.repeat,
+		);
+		hasNextRef.current =
+			following !== null && following !== index && !sleepAtTrackEnd;
 		handOffRef.current = handOff;
 		preloadNextRef.current = preloadNext;
+		advanceRef.current = advance;
+		sleepAtTrackEndRef.current = sleepAtTrackEnd;
+		clearSleepRef.current = sleep.chooseMinutes;
 	});
 
 	// Both elements carry the listeners, and only events of the active one count.
@@ -608,7 +813,10 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
 			const isActive = () => activeSlotRef.current === slot;
 			const onPlay = () => {
 				gainGraph.activate();
-				if (isActive()) setPlaying(true);
+				if (isActive()) {
+					sleepStoppedRef.current = false;
+					setPlaying(true);
+				}
 			};
 			const onPause = () => {
 				if (isActive()) setPlaying(false);
@@ -618,7 +826,23 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
 				setPosition(audio.currentTime);
 				const remaining = audio.duration - audio.currentTime;
 				if (!Number.isFinite(remaining) || !hasNextRef.current) return;
+				if (sleepStoppedRef.current) return;
 				if (remaining <= PRELOAD_LEAD_SECONDS) preloadNextRef.current();
+				// A crossfade starts its length before the end, at most half the track.
+				const fade = Math.min(
+					musicSettingsRef.current.crossfadeSeconds,
+					audio.duration / 2,
+				);
+				if (
+					fade > 0 &&
+					remaining <= fade &&
+					remaining > HANDOFF_LEAD_SECONDS &&
+					!audio.paused &&
+					slotsRef.current[1 - slot].ready
+				) {
+					handOffRef.current(remaining / (audio.playbackRate || 1));
+					return;
+				}
 				if (
 					remaining <= HANDOFF_LEAD_SECONDS &&
 					!audio.paused &&
@@ -644,9 +868,13 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
 			};
 			const onEnded = () => {
 				if (!isActive()) return;
+				if (sleepAtTrackEndRef.current || sleepStoppedRef.current) {
+					setPlaying(false);
+					clearSleepRef.current(null);
+					return;
+				}
 				if (handOffRef.current()) return;
-				if (hasNextRef.current) nextRef.current();
-				else setPlaying(false);
+				if (!advanceRef.current()) setPlaying(false);
 			};
 			const listeners: Array<[string, () => void]> = [
 				["play", onPlay],
@@ -784,13 +1012,13 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
 				mediaSession.setPositionState({
 					duration,
 					position: Math.min(position, duration),
-					playbackRate: 1,
+					playbackRate: rate,
 				});
 			} catch {
 				// Rejects positions past the end while the duration settles.
 			}
 		}
-	}, [current, playing, position, duration]);
+	}, [current, playing, position, duration, rate]);
 
 	// Starts a track sent from another device once its title, artist, album and artwork are
 	// read from the library. A later request replaces an earlier one still loading. When the
@@ -817,6 +1045,110 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
 			);
 		},
 		[playQueue],
+	);
+
+	// Repeat, shuffle and crossfade come from the active profile and are saved back to it.
+	const profileIdRef = useRef<number | null>(null);
+	const musicSaveTimerRef = useRef<number | null>(null);
+	useEffect(() => {
+		let active = true;
+		getActiveProfile().then(
+			(profile) => {
+				if (!active || !profile) return;
+				profileIdRef.current = profile.id;
+				if (profile.playerSettings)
+					setMusicSettings(
+						normalizeMusicSettings(profile.playerSettings.music),
+					);
+			},
+			() => {},
+		);
+		return () => {
+			active = false;
+			if (musicSaveTimerRef.current !== null)
+				window.clearTimeout(musicSaveTimerRef.current);
+		};
+	}, []);
+	const changeMusicSettings = useCallback(
+		(change: Partial<MusicSettings>, delayMs: number) => {
+			const nextSettings = normalizeMusicSettings({
+				...musicSettingsRef.current,
+				...change,
+			});
+			musicSettingsRef.current = nextSettings;
+			setMusicSettings(nextSettings);
+			if (musicSaveTimerRef.current !== null)
+				window.clearTimeout(musicSaveTimerRef.current);
+			const save = async () => {
+				musicSaveTimerRef.current = null;
+				try {
+					if (profileIdRef.current === null) {
+						const profile = await getActiveProfile();
+						if (!profile) return;
+						profileIdRef.current = profile.id;
+					}
+					await saveProfilePlayerSettings(profileIdRef.current, {
+						music: musicSettingsRef.current,
+					});
+					setSaveError(null);
+				} catch {
+					setSaveError("The music setting could not be saved.");
+				}
+			};
+			if (delayMs > 0)
+				musicSaveTimerRef.current = window.setTimeout(
+					() => void save(),
+					delayMs,
+				);
+			else void save();
+		},
+		[],
+	);
+	const setRepeat = useCallback(
+		(repeatMode: RepeatMode) =>
+			changeMusicSettings({ repeat: repeatMode }, 0),
+		[changeMusicSettings],
+	);
+	// Turning shuffle on mixes the tracks after the playing one. Turning it off puts them back
+	// in the order they were given. The playing track goes on either way.
+	const setShuffle = useCallback(
+		(shuffle: boolean) => {
+			changeMusicSettings({ shuffle }, 0);
+			const position = indexRef.current;
+			setQueue((list) => {
+				if (shuffle) return shuffleAfter(list, position);
+				if (originalQueueRef.current.length === 0) return list;
+				return restoreOrder(list, position, originalQueueRef.current);
+			});
+		},
+		[changeMusicSettings],
+	);
+	const setCrossfadeSeconds = useCallback(
+		(seconds: number) =>
+			changeMusicSettings(
+				{
+					crossfadeSeconds: Math.min(
+						Math.max(Math.round(seconds), 0),
+						CROSSFADE_MAX_SECONDS,
+					),
+				},
+				MUSIC_SAVE_DELAY_MS,
+			),
+		[changeMusicSettings],
+	);
+	// Speed applies to both elements, so the next track starts at it too.
+	const setRate = useCallback(
+		(value: number) => {
+			rateRef.current = value;
+			setRateState(value);
+			for (const slot of [0, 1]) {
+				const element = elementOf(slot);
+				if (!element) continue;
+				element.defaultPlaybackRate = value;
+				element.playbackRate = value;
+			}
+		},
+		[elementOf],
 	);
 
 	// Registers the music player as a play-on device while a track is loaded.
@@ -876,13 +1208,44 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
 		() => ({ position, duration }),
 		[position, duration],
 	);
+	const sleepSecondsLeft = sleep.state.secondsLeft;
+	const options = useMemo<MusicOptionsValue>(
+		() => ({
+			...musicSettings,
+			rate,
+			sleepTimer: sleep.timer,
+			sleepSecondsLeft,
+			setRepeat,
+			setShuffle,
+			setCrossfadeSeconds,
+			setRate,
+			chooseSleepMinutes: sleep.chooseMinutes,
+			chooseSleepAtTrackEnd: sleep.chooseItemEnd,
+			saveError,
+		}),
+		[
+			musicSettings,
+			rate,
+			sleep.timer,
+			sleepSecondsLeft,
+			setRepeat,
+			setShuffle,
+			setCrossfadeSeconds,
+			setRate,
+			sleep.chooseMinutes,
+			sleep.chooseItemEnd,
+			saveError,
+		],
+	);
 
 	return (
 		<MusicPlayerContext.Provider value={value}>
 			<MusicProgressContext.Provider value={progress}>
-				{children}
-				<audio ref={firstAudioRef} preload="auto" hidden />
-				<audio ref={secondAudioRef} preload="auto" hidden />
+				<MusicOptionsContext.Provider value={options}>
+					{children}
+					<audio ref={firstAudioRef} preload="auto" hidden />
+					<audio ref={secondAudioRef} preload="auto" hidden />
+				</MusicOptionsContext.Provider>
 			</MusicProgressContext.Provider>
 		</MusicPlayerContext.Provider>
 	);

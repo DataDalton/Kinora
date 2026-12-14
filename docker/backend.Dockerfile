@@ -89,6 +89,9 @@ RUN apt-get update && apt-get install -y \
 # amd64, and the non-free media driver adds the encoders Intel leaves out of the free one.
 # libmfx-gen1.2 is Intel's oneVPL runtime for Gen12 and newer GPUs. FFmpeg's QSV encoders
 # and filters load it at run time, and without it every QSV session fails to open.
+#
+# The fonts draw text subtitles into screenshots. DejaVu covers Latin, Greek and Cyrillic, and
+# Noto CJK covers Chinese, Japanese and Korean.
 COPY --from=ffmpeg /opt/ffmpeg /opt/ffmpeg
 RUN sed -i 's/^Components: main$/Components: main non-free/' /etc/apt/sources.list.d/debian.sources \
     && case "$(dpkg --print-architecture)" in \
@@ -103,6 +106,8 @@ RUN sed -i 's/^Components: main$/Components: main non-free/' /etc/apt/sources.li
     mesa-vulkan-drivers \
     libvulkan1 \
     ocl-icd-libopencl1 \
+    fonts-dejavu-core \
+    fonts-noto-cjk \
     $intelPackages \
     && ln -s /opt/ffmpeg/bin/ffmpeg /usr/local/bin/ffmpeg \
     && ln -s /opt/ffmpeg/bin/ffprobe /usr/local/bin/ffprobe \

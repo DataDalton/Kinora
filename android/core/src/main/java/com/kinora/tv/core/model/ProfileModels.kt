@@ -30,11 +30,15 @@ data class ViewerProfile(
     val startInWatchMode: Boolean = false,
     val audioLanguage: String? = null,
     val subtitleLanguage: String? = null,
+    @Serializable(with = LooseStringMapSerializer::class)
     val subtitleStyle: Map<String, String> = emptyMap(),
     val ambientMode: Boolean = false,
     val spoilerFree: Boolean = false,
     // How many trailers of unwatched library titles play before a movie, 0 for none.
     val cinemaTrailers: Int = 0,
+    // The player's audio, picture and music defaults, full, and the profile's custom equalizer presets.
+    val playerSettings: PlayerSettings = PlayerSettings(),
+    val eqPresets: List<EqPreset> = emptyList(),
     val isDefault: Boolean = false,
     val active: Boolean = false,
     val createdAt: String? = null,

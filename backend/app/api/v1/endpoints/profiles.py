@@ -6,6 +6,10 @@ refused while a kids profile is active, unless the account has no other kind of 
 Selecting a profile stores it on the sign-in session. A profile with a PIN needs it to be
 selected, and changing or removing that PIN needs the current PIN or the account password.
 Wrong answers count against the login limits of the account from the client address.
+
+playerSettings carries the audio, picture and music settings of the player, full on the way
+out and partial on the way in, see app.services.playback.player_settings. eqPresets is the
+profile's list of saved equalizer presets, replaced whole by a change.
 """
 
 from datetime import datetime
@@ -23,6 +27,7 @@ from app.db import get_db
 from app.schemas.user import UserWithPermissions
 from app.services import profiles
 from app.services.languages import normalizeLanguage
+from app.services.playback import player_settings
 from app.services.subtitles import style as subtitle_style
 
 router = APIRouter()
@@ -119,6 +124,24 @@ class SubtitleStyleBody(BaseModel):
     color: Optional[Color] = None
     background: Optional[Literal["none", "shadow", "box"]] = None
     position: Optional[Literal["bottom", "raised"]] = None
+    font: Optional[Literal["default", "serif", "mono", "rounded", "condensed"]] = None
+    # A free subtitle size in percent. Null follows the size preset.
+    sizePercent: Optional[int] = Field(
+        None, ge=subtitle_style.SIZE_PERCENT_RANGE[0], le=subtitle_style.SIZE_PERCENT_RANGE[1], strict=True
+    )
+    # Distance from the bottom edge in percent of the picture height. Null follows the position preset.
+    positionPercent: Optional[int] = Field(
+        None, ge=subtitle_style.POSITION_PERCENT_RANGE[0], le=subtitle_style.POSITION_PERCENT_RANGE[1], strict=True
+    )
+    # Where the center of the text sits in percent of the picture width. Null keeps it centered.
+    horizontalPercent: Optional[int] = Field(
+        None, ge=subtitle_style.HORIZONTAL_PERCENT_RANGE[0], le=subtitle_style.HORIZONTAL_PERCENT_RANGE[1], strict=True
+    )
+    # Color and opacity percent of the box behind the text, used while the background is the box.
+    boxColor: Optional[Color] = None
+    boxOpacity: Optional[int] = Field(
+        None, ge=subtitle_style.BOX_OPACITY_RANGE[0], le=subtitle_style.BOX_OPACITY_RANGE[1], strict=True
+    )
 
 
 class ProfileUpdate(ProfileFields):
@@ -146,6 +169,11 @@ class ProfileUpdate(ProfileFields):
     cinemaTrailers: Optional[int] = Field(None, ge=0, le=MAX_CINEMA_TRAILERS)
     # Keys of the subtitle style to change, or null to go back to the default style.
     subtitleStyle: Optional[SubtitleStyleBody] = None
+    # A partial nested object of player settings. A leaf sent as null goes back to its default, and
+    # null for the whole object resets every player setting.
+    playerSettings: Optional[Dict[str, Any]] = None
+    # The full list of saved equalizer presets, or null for none.
+    eqPresets: Optional[List[Dict[str, Any]]] = None
 
 
 class SelectBody(BaseModel):
@@ -177,7 +205,9 @@ class ProfileOut(BaseModel):
     cinemaTrailers: int = 0
     audioLanguage: Optional[str] = None
     subtitleLanguage: Optional[str] = None
-    subtitleStyle: Dict[str, str]
+    subtitleStyle: Dict[str, Any]
+    playerSettings: Dict[str, Any]
+    eqPresets: List[Dict[str, Any]]
     isDefault: bool
     active: bool
     createdAt: Optional[datetime] = None
@@ -287,6 +317,8 @@ def serializeProfile(row: Dict[str, Any], activeId: Optional[int], defaultId: Op
         "audioLanguage": row["audio_language"],
         "subtitleLanguage": row["subtitle_language"],
         "subtitleStyle": subtitle_style.profileStyle(row),
+        "playerSettings": player_settings.fullSettings(row.get("player_settings")),
+        "eqPresets": player_settings.storedPresets(row.get("eq_presets")),
         "isDefault": row["id"] == defaultId,
         "active": row["id"] == activeId,
         "createdAt": row["created_at"],
@@ -486,6 +518,21 @@ async def updateProfile(
         assignments["subtitle_style"] = (
             None if changes is None else subtitle_style.mergedStyle(row.get("subtitle_style"), changes)
         )
+    try:
+        if "playerSettings" in sent:
+            assignments["player_settings"] = (
+                None
+                if body.playerSettings is None
+                else player_settings.mergeStored(
+                    row.get("player_settings"), player_settings.checkChanges(body.playerSettings)
+                )
+            )
+        if "eqPresets" in sent:
+            assignments["eq_presets"] = (
+                player_settings.checkPresets(body.eqPresets) or None if body.eqPresets is not None else None
+            )
+    except player_settings.PlayerSettingsError as error:
+        raise HTTPException(status_code=422, detail=str(error))
     becomesKids = assignments.get("is_kids", row["is_kids"])
     if becomesKids and assignments.get("max_age", row["max_age"]) is None:
         assignments["max_age"] = profiles.DEFAULT_KIDS_MAX_AGE

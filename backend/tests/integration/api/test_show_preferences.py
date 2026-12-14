@@ -176,6 +176,7 @@ async def test_track_choices_carry_over_to_the_next_episodes(pool, account, show
             "effectiveAutoplayNext": True,
             "audioLanguage": None,
             "subtitle": None,
+            "playerSettings": None,
         }
 
         saved = await api.put(

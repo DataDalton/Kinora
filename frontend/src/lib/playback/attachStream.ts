@@ -4,8 +4,9 @@ import { dispatchStreamProblem, streamProblemOf } from "./streamProblems";
 export interface AttachOptions {
 	// Position in seconds the media seeks to once it is ready.
 	startPosition: number;
-	// Called once with a plain message when the stream cannot continue.
-	onFatalError: (message: string, status?: number) => void;
+	// Called once with a plain message when the stream cannot continue. decode is true when
+	// the browser gave up decoding it, which a fresh session at the same position often clears.
+	onFatalError: (message: string, status?: number, decode?: boolean) => void;
 	// Called when hls.js has read a stream with several variants, with a way to pin one.
 	onLevels?: (levels: StreamLevel[], control: LevelControl) => void;
 	// Called with the index of the variant playing after each switch.
@@ -256,6 +257,7 @@ export async function attachStream(
 				options.onFatalError(
 					"This browser could not decode the stream.",
 					status,
+					data.type === Hls.ErrorTypes.MEDIA_ERROR,
 				);
 			}
 		});

@@ -28,8 +28,42 @@
 			"size": "medium",
 			"color": "#ffffff",
 			"background": "shadow",
-			"position": "bottom"
+			"position": "bottom",
+			"font": "default",
+			"sizePercent": null,
+			"positionPercent": null,
+			"horizontalPercent": null,
+			"boxColor": "#000000",
+			"boxOpacity": 75
 		},
+		"playerSettings": {
+			"audio": {
+				"dialog": "off",
+				"night": "off",
+				"leveling": false,
+				"eq": {
+					"preset": "flat",
+					"bands": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+				},
+				"boost": 100,
+				"downmix": "auto",
+				"balance": 0,
+				"delayMs": 0,
+				"keepSurroundOverArc": false
+			},
+			"picture": {
+				"brightness": 0,
+				"contrast": 0,
+				"saturation": 0,
+				"aspect": "fit"
+			},
+			"music": {
+				"repeat": "off",
+				"shuffle": false,
+				"crossfadeSeconds": 0
+			}
+		},
+		"eqPresets": [],
 		"isDefault": true,
 		"active": true,
 		"createdAt": "2026-12-01T18:22:41",
@@ -64,8 +98,42 @@
 			"size": "large",
 			"color": "#ffff00",
 			"background": "box",
-			"position": "raised"
+			"position": "raised",
+			"font": "default",
+			"sizePercent": null,
+			"positionPercent": null,
+			"horizontalPercent": null,
+			"boxColor": "#000000",
+			"boxOpacity": 75
 		},
+		"playerSettings": {
+			"audio": {
+				"dialog": "off",
+				"night": "off",
+				"leveling": false,
+				"eq": {
+					"preset": "flat",
+					"bands": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+				},
+				"boost": 100,
+				"downmix": "auto",
+				"balance": 0,
+				"delayMs": 0,
+				"keepSurroundOverArc": false
+			},
+			"picture": {
+				"brightness": 0,
+				"contrast": 0,
+				"saturation": 0,
+				"aspect": "fit"
+			},
+			"music": {
+				"repeat": "off",
+				"shuffle": false,
+				"crossfadeSeconds": 0
+			}
+		},
+		"eqPresets": [],
 		"isDefault": false,
 		"active": false,
 		"createdAt": "2026-12-01T18:22:42",
@@ -100,8 +168,42 @@
 			"size": "medium",
 			"color": "#ffffff",
 			"background": "shadow",
-			"position": "bottom"
+			"position": "bottom",
+			"font": "default",
+			"sizePercent": null,
+			"positionPercent": null,
+			"horizontalPercent": null,
+			"boxColor": "#000000",
+			"boxOpacity": 75
 		},
+		"playerSettings": {
+			"audio": {
+				"dialog": "off",
+				"night": "off",
+				"leveling": false,
+				"eq": {
+					"preset": "flat",
+					"bands": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+				},
+				"boost": 100,
+				"downmix": "auto",
+				"balance": 0,
+				"delayMs": 0,
+				"keepSurroundOverArc": false
+			},
+			"picture": {
+				"brightness": 0,
+				"contrast": 0,
+				"saturation": 0,
+				"aspect": "fit"
+			},
+			"music": {
+				"repeat": "off",
+				"shuffle": false,
+				"crossfadeSeconds": 0
+			}
+		},
+		"eqPresets": [],
 		"isDefault": false,
 		"active": false,
 		"createdAt": "2026-12-01T18:22:43",

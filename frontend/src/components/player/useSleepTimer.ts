@@ -28,7 +28,9 @@ export function useSleepTimer({
 	onDone,
 }: SleepTimerOptions) {
 	const [timer, setTimer] = useState<SleepTimer | null>(null);
-	const [now, setNow] = useState(() => Date.now());
+	// The clock is read only once a timer in minutes is chosen, so the first render, which the
+	// build also runs ahead of time, reads no clock.
+	const [now, setNow] = useState(0);
 
 	useEffect(() => {
 		if (timer?.kind !== "minutes") return;

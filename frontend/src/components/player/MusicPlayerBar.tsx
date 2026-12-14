@@ -6,9 +6,12 @@ import {
 	ChevronUp,
 	ListMusic,
 	Loader2,
+	Moon,
 	Music2,
+	Shuffle,
 	SkipBack,
 	SkipForward,
+	SlidersHorizontal,
 	Volume1,
 	Volume2,
 	VolumeX,
@@ -20,7 +23,20 @@ import { useSidebar } from "@/contexts/SidebarContext";
 import { useVolumeSetting, volumeStore } from "@/lib/playback/volumeStore";
 import { formatTimecode } from "@/lib/playback/time";
 import { useMusicPlayer, useMusicProgress } from "./MusicPlayerContext";
+import { useMusicOptions } from "./musicOptions";
 import SeekBar from "./SeekBar";
+import { musicOptionsActive, nextRepeat, RepeatIcon } from "./MusicOptionsMenu";
+
+// The options menu opens on request, so its code loads then.
+const MusicOptionsMenu = dynamic(() => import("./MusicOptionsMenu"), {
+	ssr: false,
+});
+
+const REPEAT_TITLES = {
+	off: "Repeat is off",
+	all: "Repeating the queue",
+	one: "Repeating this track",
+} as const;
 
 // The expanded view opens on request, so its code loads then.
 const NowPlayingView = dynamic(
@@ -40,14 +56,18 @@ export default function MusicPlayerBar() {
 	const { position, duration } = useMusicProgress();
 	const { collapsed } = useSidebar();
 	const { volume, muted } = useVolumeSetting();
+	const options = useMusicOptions();
 	// The expanded view with the large cover, likes and lyrics.
 	const [expanded, setExpanded] = useState(false);
+	const [optionsOpen, setOptionsOpen] = useState(false);
 	const { current } = player;
 	if (!current) return null;
 
 	const VolumeIcon =
 		muted || volume === 0 ? VolumeX : volume < 0.5 ? Volume1 : Volume2;
-	const hasNext = player.index < player.queue.length - 1;
+	const hasNext =
+		player.index < player.queue.length - 1 ||
+		(options.repeat === "all" && player.queue.length > 0);
 
 	return (
 		<>
@@ -108,6 +128,21 @@ export default function MusicPlayerBar() {
 						</div>
 						<div className="flex items-center gap-1">
 							<button
+								onClick={() =>
+									options.setShuffle(!options.shuffle)
+								}
+								className={`hidden md:inline-flex ${BUTTON_CLASS} ${options.shuffle ? "text-primary" : ""}`}
+								aria-label="Shuffle"
+								aria-pressed={options.shuffle}
+								title={
+									options.shuffle
+										? "Shuffle is on"
+										: "Shuffle"
+								}
+							>
+								<Shuffle className="w-4 h-4" />
+							</button>
+							<button
 								onClick={player.previous}
 								className={BUTTON_CLASS}
 								aria-label="Previous track"
@@ -138,6 +173,21 @@ export default function MusicPlayerBar() {
 								title="Next track"
 							>
 								<SkipForward className="w-5 h-5" />
+							</button>
+							<button
+								onClick={() =>
+									options.setRepeat(
+										nextRepeat(options.repeat),
+									)
+								}
+								className={`hidden md:inline-flex ${BUTTON_CLASS} ${options.repeat !== "off" ? "text-primary" : ""}`}
+								aria-label={`Repeat, ${options.repeat}`}
+								title={REPEAT_TITLES[options.repeat]}
+							>
+								<RepeatIcon
+									repeat={options.repeat}
+									className="w-4 h-4"
+								/>
 							</button>
 						</div>
 						<div className="hidden md:flex items-center gap-1">
@@ -178,6 +228,33 @@ export default function MusicPlayerBar() {
 							<ListMusic className="w-4 h-4" />
 							{player.index + 1} / {player.queue.length}
 						</span>
+						{options.sleepTimer && (
+							<span
+								className="hidden md:flex items-center gap-1 text-xs text-primary whitespace-nowrap"
+								title="Sleep timer"
+							>
+								<Moon className="w-4 h-4" />
+								{options.sleepTimer.kind === "item"
+									? "End of track"
+									: options.sleepSecondsLeft !== null
+										? `${Math.ceil(options.sleepSecondsLeft / 60)} min`
+										: null}
+							</span>
+						)}
+						<button
+							onClick={() => setOptionsOpen((value) => !value)}
+							className={`hidden md:inline-flex ${BUTTON_CLASS} ${musicOptionsActive(options) ? "text-primary" : ""}`}
+							aria-label="Music options"
+							aria-haspopup="dialog"
+							aria-expanded={optionsOpen}
+							title={
+								options.rate !== 1
+									? `Shuffle, repeat, crossfade, speed and sleep timer. Playing at ${options.rate}x`
+									: "Shuffle, repeat, crossfade, speed and sleep timer"
+							}
+						>
+							<SlidersHorizontal className="w-4 h-4" />
+						</button>
 						<button
 							onClick={() => setExpanded((value) => !value)}
 							className={BUTTON_CLASS}
@@ -222,11 +299,18 @@ export default function MusicPlayerBar() {
 					</div>
 				</div>
 			</div>
+			{optionsOpen && (
+				<MusicOptionsMenu
+					options={options}
+					onClose={() => setOptionsOpen(false)}
+					bottomOffset="calc(5rem + var(--tabbar) + var(--below-bars) + 8px)"
+				/>
+			)}
 			{expanded && (
 				<NowPlayingView
 					onClose={() => setExpanded(false)}
-					bottomOffset={80}
-					className={`transition-all duration-300 ${collapsed ? "md:ml-20" : "md:ml-64"}`}
+					bottomOffset="calc(5rem + var(--tabbar) + var(--below-bars))"
+					className={`now-playing-below-nav transition-all duration-300 ${collapsed ? "md:ml-20" : "md:ml-64"}`}
 				/>
 			)}
 		</>

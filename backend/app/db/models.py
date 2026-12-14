@@ -738,6 +738,20 @@ mediaFiles = Table(
     Index("idx_media_files_media", "media_type", "media_id"),
 )
 
+# Loudness of one audio stream of a media file, see app.services.media_analysis.loudness.
+mediaLoudness = Table(
+    "media_loudness",
+    metadata,
+    Column("media_file_id", Integer, ForeignKey("media_files.id", ondelete="CASCADE"), primary_key=True),
+    Column("stream_index", Integer, primary_key=True),
+    Column("integrated_lufs", Float),
+    Column("true_peak_dbtp", Float),
+    Column("loudness_range", Float),
+    Column("file_size", BigInteger),
+    Column("error", Text),
+    Column("measured_at", DateTime(timezone=True), server_default=func.now(), nullable=False),
+)
+
 # Collections table
 collections = Table(
     "collections",

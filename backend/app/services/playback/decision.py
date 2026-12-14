@@ -24,6 +24,8 @@ screen that shows their base layer and tone map the base layer for SDR.
 from dataclasses import dataclass, field, replace
 from typing import Any, Dict, Iterable, List, Optional
 
+from app.services.playback import server_audio
+
 METHOD_DIRECT = "direct"
 METHOD_REMUX = "remux"
 METHOD_AUDIO = "audio"
@@ -226,6 +228,9 @@ class PlaybackDecision:
     audioCodec: Optional[str] = None
     audioChannels: Optional[int] = None
     audioBitrate: Optional[int] = None
+    # The ffmpeg filter chain of a conversion that applies the viewer's audio settings, see
+    # app.services.playback.server_audio.
+    audioFilter: Optional[str] = None
 
     def toDict(self) -> Dict[str, Any]:
         return dict(self.__dict__)
@@ -542,6 +547,7 @@ def decidePlayback(
     dolbyVisionReshape: bool = False,
     dolbyVisionMaxHeight: Optional[int] = None,
     contentFactor: Optional[float] = None,
+    serverAudio: Optional[Any] = None,
 ) -> PlaybackDecision:
     """
     The playback method for a probed file. audio and subtitle are the chosen stream entries
@@ -551,6 +557,9 @@ def decidePlayback(
     tells whether the server can apply Dolby Vision RPUs and dolbyVisionMaxHeight the
     largest picture it applies them to while playing. contentFactor is the title's measured
     bitrate need, see app.services.night_prep.measure, which scales the bitrate of a conversion.
+    serverAudio is an AudioPlan of app.services.playback.server_audio. With it the chosen audio
+    track is always converted to Dolby Digital through the plan's filter chain, and the video is
+    copied whenever nothing else needs it converted.
     Raises PlaybackRefused when the file cannot be played for this user on this device.
     """
     streams = row.get("streams") or []
@@ -605,7 +614,9 @@ def decidePlayback(
     chosenIsFirst = audio is None or not firstAudio or firstAudio[0].get("index") == audio.get("index")
 
     convertVideo = bool(videoReasons or capReasons or burn or hdr.toneMap or hdr.dolbyVisionReshape)
-    if not convertVideo and not hdr.stripDolbyVision and container in caps.containers and audioPlayable:
+    forceAudio = serverAudio is not None and audio is not None
+    directPossible = not hdr.stripDolbyVision and container in caps.containers and audioPlayable
+    if not convertVideo and directPossible and not forceAudio:
         if chosenIsFirst:
             return PlaybackDecision(
                 method=METHOD_DIRECT,
@@ -701,6 +712,19 @@ def decidePlayback(
 
     if audio is None:
         decision.audioAction = None
+    elif forceAudio:
+        decision.audioAction = "convert"
+        decision.audioCodec = server_audio.OUTPUT_CODEC
+        decision.audioChannels = serverAudio.channels
+        decision.audioBitrate = server_audio.OUTPUT_BITRATE
+        decision.audioFilter = serverAudio.filter
+        layout = server_audio.describeChannels(serverAudio.channels)
+        if serverAudio.processed:
+            reasons.append(f"The audio settings are applied on the server, in Dolby Digital {layout}.")
+        else:
+            reasons.append(f"The audio is converted to Dolby Digital {layout} for surround sound over ARC.")
+        if decision.method == METHOD_REMUX:
+            decision.method = METHOD_AUDIO
     elif audioCopyable:
         decision.audioAction = "copy"
         decision.audioCodec = audioCodec

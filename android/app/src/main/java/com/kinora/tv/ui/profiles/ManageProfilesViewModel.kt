@@ -3,6 +3,8 @@ package com.kinora.tv.ui.profiles
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.kinora.tv.core.api.KinoraApi
+import com.kinora.tv.core.model.EqPreset
+import com.kinora.tv.core.model.PlayerSettings
 import com.kinora.tv.core.model.ViewerProfile
 import com.kinora.tv.player.SubtitleStyles
 import com.kinora.tv.ui.LoadState
@@ -46,6 +48,11 @@ data class ProfileDraft(
     val spoilerFree: Boolean = false,
     val cinemaTrailers: Int = 0,
     val subtitleStyle: Map<String, String> = DEFAULT_SUBTITLE_STYLE,
+    val playerSettings: PlayerSettings = PlayerSettings(),
+    val eqPresets: List<EqPreset> = emptyList(),
+    // The values the editor opened with, so a save sends these blocks only when they changed.
+    val originalSubtitleStyle: Map<String, String> = DEFAULT_SUBTITLE_STYLE,
+    val originalPlayerSettings: PlayerSettings = PlayerSettings(),
     val hdrMode: String = "auto",
     val toneMapping: String = "auto",
     val maxQuality: String = "original",
@@ -86,6 +93,10 @@ data class ProfileDraft(
             spoilerFree = profile.spoilerFree,
             cinemaTrailers = profile.cinemaTrailers,
             subtitleStyle = DEFAULT_SUBTITLE_STYLE + profile.subtitleStyle,
+            playerSettings = profile.playerSettings.normalized(),
+            eqPresets = profile.eqPresets,
+            originalSubtitleStyle = DEFAULT_SUBTITLE_STYLE + profile.subtitleStyle,
+            originalPlayerSettings = profile.playerSettings.normalized(),
             hdrMode = profile.hdrMode,
             toneMapping = profile.toneMapping,
             maxQuality = profile.maxQuality,
@@ -146,8 +157,16 @@ class ManageProfilesViewModel(private val api: KinoraApi, private val onChanged:
             try {
                 if (draft.id == null) {
                     val created = api.createProfile(body(draft, creating = true))
-                    if (draft.subtitleStyle != ProfileDraft.DEFAULT_SUBTITLE_STYLE) {
-                        api.updateProfile(created.id, buildJsonObject { put("subtitleStyle", styleJson(draft.subtitleStyle)) })
+                    val styled = draft.subtitleStyle != ProfileDraft.DEFAULT_SUBTITLE_STYLE
+                    val tuned = draft.playerSettings != PlayerSettings()
+                    if (styled || tuned) {
+                        api.updateProfile(
+                            created.id,
+                            buildJsonObject {
+                                if (styled) put("subtitleStyle", SubtitleStyles.toJson(draft.subtitleStyle))
+                                if (tuned) put("playerSettings", draft.playerSettings.toJson())
+                            },
+                        )
                     }
                 } else {
                     api.updateProfile(draft.id, body(draft, creating = false))
@@ -196,11 +215,10 @@ class ManageProfilesViewModel(private val api: KinoraApi, private val onChanged:
 
         private val PIN_PATTERN = Regex("^[0-9]{4,8}$")
 
-        private fun styleJson(style: Map<String, String>) = JsonObject(style.mapValues { JsonPrimitive(it.value) })
-
         /**
          * The fields the editor sends. A change sends cleared limits as null so the server removes
-         * them, and a new profile leaves the subtitle style for a follow-up change, as the web does.
+         * them. The subtitle style and player settings go only when changed in this edit, and a
+         * new profile leaves them for a follow-up change, as the web does.
          */
         fun body(draft: ProfileDraft, creating: Boolean): JsonObject = buildJsonObject {
             put("name", draft.name.trim())
@@ -225,7 +243,9 @@ class ManageProfilesViewModel(private val api: KinoraApi, private val onChanged:
             put("toneMapping", draft.toneMapping)
             put("maxQuality", draft.maxQuality)
             put("remoteMaxQuality", draft.remoteMaxQuality)
-            if (!creating) put("subtitleStyle", styleJson(draft.subtitleStyle))
+            // Each block goes only when this edit changed it, so a change made on another device stays.
+            if (!creating && draft.subtitleStyle != draft.originalSubtitleStyle) put("subtitleStyle", SubtitleStyles.toJson(draft.subtitleStyle))
+            if (!creating && draft.playerSettings != draft.originalPlayerSettings) put("playerSettings", draft.playerSettings.toJson())
             when (draft.pinChange) {
                 PinChange.Keep -> Unit
                 PinChange.Set -> put("pin", draft.newPin)

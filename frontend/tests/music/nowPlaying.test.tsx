@@ -108,6 +108,12 @@ describe("synced lyrics", () => {
 			screen.getByRole("button", { name: "Show lyrics and details" }),
 		);
 		const view = await screen.findByRole("dialog", { name: "Now playing" });
+		// The view ends above the bar, which on a phone sits above the tab bar, and starts
+		// below the phone navigation bar.
+		expect(view.style.bottom).toBe(
+			"calc(5rem + var(--tabbar) + var(--below-bars))",
+		);
+		expect(view.className).toContain("now-playing-below-nav");
 		const lyrics = await within(view).findByRole("list", {
 			name: "Lyrics",
 		});

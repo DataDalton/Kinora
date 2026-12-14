@@ -106,6 +106,13 @@ async def test_adding_an_album_by_deezer_artist_adds_the_artist(systemAdminClien
     assert response.json()["artist_id"] == artistId
 
 
+async def test_an_artist_is_added_without_files(systemAdminClient, pool, rootFolders, cleanMusic):
+    response = await systemAdminClient.post("/music/artists", json={"name": "Music Test Artist", "monitored": False})
+    assert response.status_code == 201, response.text
+    assert response.json()["name"] == "Music Test Artist"
+    assert await pool.fetchval("SELECT has_files FROM artists WHERE id = $1", response.json()["id"]) is False
+
+
 async def test_a_root_folder_of_another_library_is_refused(systemAdminClient, rootFolders, cleanMusic):
     response = await systemAdminClient.post(
         "/music/artists", json={"name": "Music Test Artist", "root_folder_id": rootFolders["movies"]["id"]}

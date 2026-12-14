@@ -1,6 +1,12 @@
 import axios from "axios";
 import api from "../api";
 import type { DeviceCapabilities } from "../playback/capabilities";
+import type {
+	AudioSettings,
+	EqPreset,
+	PlaybackLoudness,
+	TitlePlayerSettings,
+} from "./playerSettings";
 
 export type PlaybackMediaType = "movie" | "episode" | "anime_episode" | "track";
 // What a play session starts. An extra follows its movie, show or anime for permissions, and its
@@ -24,6 +30,9 @@ export interface PlaybackSessionRequest {
 	audioOnly?: boolean;
 	// Remember the version fileId names for the movie, or for the show or anime of an episode.
 	rememberVersion?: boolean;
+	// Audio settings the server applies while transcoding the audio, for surround over ARC.
+	// The web player never sends it.
+	serverAudio?: AudioSettings | null;
 	capabilities: DeviceCapabilities;
 }
 
@@ -198,6 +207,8 @@ export interface PlaybackSession {
 		width: number | null;
 		height: number | null;
 		hdrType: string | null;
+		// Frames per second of the video stream, for frame step. Absent from older servers.
+		frameRate?: number | null;
 	} | null;
 	audioTracks: PlaybackAudioTrack[];
 	subtitleTracks: PlaybackSubtitleTrack[];
@@ -233,6 +244,15 @@ export interface PlaybackSession {
 	ambientMode?: boolean;
 	// The profile hides spoilers and this episode is unwatched, so seek previews ahead stay hidden.
 	spoilerFree?: boolean;
+	// The profile's player settings with the title's override laid over them, in the shape of
+	// PlayerSettings in api/playerSettings. Absent from older servers.
+	playerSettings?: unknown;
+	// True when the title has its own override of the audio and picture settings.
+	playerSettingsRemembered?: boolean;
+	// The measured loudness of the selected audio stream, or null until it is measured.
+	loudness?: PlaybackLoudness | null;
+	// The profile's saved equalizer presets.
+	eqPresets?: EqPreset[];
 }
 
 // The subtitle a profile last picked for a show, as a language with the forced and
@@ -253,6 +273,8 @@ export interface ShowPreferences {
 	effectiveAutoplayNext: boolean;
 	audioLanguage: string | null;
 	subtitle: ShowSubtitleChoice | null;
+	// The title's override of the audio and picture settings, or null.
+	playerSettings?: TitlePlayerSettings | null;
 }
 
 // Fields left out keep their stored value. Null clears a choice.
@@ -260,6 +282,7 @@ export interface ShowPreferencesUpdate {
 	autoplayNext?: boolean | null;
 	audioLanguage?: string | null;
 	subtitle?: ShowSubtitleChoice | null;
+	playerSettings?: TitlePlayerSettings | null;
 }
 
 // A show or anime, or one of their episodes, which stands for its series. A movie keeps its own

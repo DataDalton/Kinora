@@ -69,6 +69,22 @@ body {
 	}
 }
 
+/* On a phone the now playing view opened from the music bar starts below the navigation
+   bar. Its content scrolls as one column, and the lyrics keep a height of their own so a
+   synced line can still be scrolled into view. */
+@media (max-width: 767px) {
+	.now-playing-below-nav {
+		top: calc(4rem + var(--safe-top));
+	}
+	.now-playing-body {
+		overflow-y: auto;
+	}
+	.now-playing-lyrics {
+		flex: none;
+		height: 60vh;
+	}
+}
+
 /* The settings section list shows as a sidebar where the screen has room for it beside
    the app sidebar, and as a picker above the section everywhere narrower. */
 .settings-sidebar {

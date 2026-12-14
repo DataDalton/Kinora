@@ -3,6 +3,7 @@ package com.kinora.tv.core.playback
 import com.kinora.tv.core.api.ApiTransport
 import com.kinora.tv.core.api.KinoraJson
 import com.kinora.tv.core.model.ArrivingList
+import com.kinora.tv.core.model.AudioSettings
 import com.kinora.tv.core.model.CinemaTrailer
 import com.kinora.tv.core.model.CinemaTrailers
 import com.kinora.tv.core.model.DeviceCapabilities
@@ -15,6 +16,7 @@ import com.kinora.tv.core.model.PlaybackVersions
 import com.kinora.tv.core.model.ProgressAnswer
 import com.kinora.tv.core.model.ProgressReport
 import com.kinora.tv.core.model.SavedSubtitleOffset
+import com.kinora.tv.core.model.Screenshot
 import com.kinora.tv.core.model.ShowPreferences
 import com.kinora.tv.core.model.ShowPreferencesUpdate
 import com.kinora.tv.core.model.StopReport
@@ -63,6 +65,8 @@ data class SessionRequest(
     val capabilities: DeviceCapabilities,
     // True stores fileId as the profile's version choice for later items.
     val rememberVersion: Boolean = false,
+    // Audio settings the server applies while it converts the sound to Dolby Digital 5.1, for Keep surround over ARC.
+    val serverAudio: AudioSettings? = null,
 ) {
     /** The request body. Optional fields are left out unless set, and a chosen subtitle of null is sent as null. */
     fun toJson(): JsonObject = buildJsonObject {
@@ -78,6 +82,7 @@ data class SessionRequest(
         choice.hdrMode?.let { put("hdrMode", it) }
         if (choice.audioOnly == true) put("audioOnly", true)
         if (rememberVersion && fileId != null) put("rememberVersion", true)
+        serverAudio?.let { put("serverAudio", KinoraJson.encodeToJsonElement(AudioSettings.serializer(), it)) }
         put("capabilities", KinoraJson.encodeToJsonElement(DeviceCapabilities.serializer(), capabilities))
     }
 }
@@ -238,6 +243,21 @@ class PlaybackApi(private val transport: ApiTransport) {
         val url = transport.url("playback", "show-preferences", kind, id.toString())
         val body = transport.jsonBody(ShowPreferencesUpdate.serializer(), update)
         return transport.decode(transport.execute(Request.Builder().url(url).put(body).build()), ShowPreferences.serializer())
+    }
+
+    /**
+     * Saves the frame at position of the session's original file to the account's screenshots.
+     * subtitles burns in the subtitle stream subtitleIndex, the one the player shows.
+     */
+    suspend fun screenshot(playSessionId: String, position: Double, subtitles: Boolean, subtitleIndex: Int? = null): Screenshot {
+        val url = transport.url("playback", "sessions", playSessionId, "screenshot")
+        val json = buildJsonObject {
+            put("position", position.coerceAtLeast(0.0))
+            put("subtitles", subtitles)
+            if (subtitles && subtitleIndex != null) put("subtitleIndex", subtitleIndex)
+        }
+        val body = transport.jsonBody(JsonObject.serializer(), json)
+        return transport.decode(transport.execute(Request.Builder().url(url).post(body).build()), Screenshot.serializer())
     }
 
     /** Stores the profile's subtitle delay for one track of the file. The answer holds the delay the server kept. */

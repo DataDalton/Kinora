@@ -54,6 +54,7 @@ from app.api.v1.endpoints import watch_party
 from app.api.v1.endpoints import offline_downloads
 from app.api.v1.endpoints import music_library_features
 from app.api.v1.endpoints import player_extras
+from app.api.v1.endpoints import screenshots
 from app.api.v1.endpoints import discovery
 from app.api.v1.endpoints import library_tie_ins
 from app.api.v1.endpoints import compute_pool
@@ -105,6 +106,8 @@ api_router.include_router(playback_quality.router, prefix="/playback", tags=["pl
 api_router.include_router(playback_activity.router, prefix="/playback", tags=["playback"])
 api_router.include_router(player_extras.router, prefix="/playback", tags=["playback"])
 api_router.include_router(player_extras.publicRouter, prefix="/clips", tags=["playback"])
+api_router.include_router(screenshots.sessionRouter, prefix="/playback", tags=["playback"])
+api_router.include_router(screenshots.router, prefix="/screenshots", tags=["playback"])
 api_router.include_router(profiles.router, prefix="/profiles", tags=["profiles"])
 api_router.include_router(subtitles.router, prefix="/subtitles", tags=["subtitles"])
 api_router.include_router(watch.router, prefix="/watch", tags=["watch"])

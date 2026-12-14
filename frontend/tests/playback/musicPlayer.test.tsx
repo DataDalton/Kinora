@@ -27,6 +27,7 @@ import {
 	stopPlaybackSession,
 	type PlaybackSession,
 } from "@/lib/api/playback";
+import { useMusicOptions } from "@/components/player/musicOptions";
 import { stubMediaElements } from "./mediaElementStub";
 
 vi.mock("@/lib/api/playback", async (importOriginal) => {
@@ -205,6 +206,50 @@ describe("music queue", () => {
 		expect(createSession).toHaveBeenCalledTimes(3);
 	});
 
+	test("a sleep timer that ends with the track keeps the next track from starting", async () => {
+		function SleepStarter() {
+			const options = useMusicOptions();
+			return (
+				<button onClick={options.chooseSleepAtTrackEnd}>
+					sleep at the end
+				</button>
+			);
+		}
+		const { container } = render(
+			<MusicPlayerProvider>
+				<QueueStarter />
+				<SleepStarter />
+				<MusicPlayerBar />
+			</MusicPlayerProvider>,
+		);
+		const audio = container.querySelector("audio") as HTMLAudioElement;
+		fireEvent.click(screen.getByText("start queue"));
+		await waitFor(() => expect(lastRequestedTrack()).toBe(1));
+		await waitFor(() => expect(audio.paused).toBe(false));
+		fireEvent.click(screen.getByText("sleep at the end"));
+
+		// The position reaches the end first, which runs the timer out. The ended event follows.
+		act(() => {
+			audio.currentTime = 200;
+			audio.dispatchEvent(new Event("timeupdate"));
+		});
+		act(() => {
+			audio.dispatchEvent(new Event("ended"));
+		});
+		await act(async () => {
+			await Promise.resolve();
+		});
+		expect(createSession).toHaveBeenCalledTimes(1);
+		expect(audio.paused).toBe(true);
+
+		// Playing again goes on as usual, and the next end starts the next track.
+		fireEvent.click(screen.getByRole("button", { name: "Play" }));
+		act(() => {
+			audio.dispatchEvent(new Event("ended"));
+		});
+		await waitFor(() => expect(lastRequestedTrack()).toBe(2));
+	});
+
 	test("a track queued twice in a row plays again through a new session", async () => {
 		function RepeatStarter() {
 			const player = useMusicPlayer();
@@ -337,7 +382,7 @@ describe("stopping the music session", () => {
 
 		fireEvent.click(screen.getByText("stop session"));
 		expect(audio.paused).toBe(true);
-		expect(stopSession).toHaveBeenCalledWith("s1", 42);
+		await waitFor(() => expect(stopSession).toHaveBeenCalledWith("s1", 42));
 		// The bar stays and nothing starts again on its own.
 		expect(screen.getByText("Song 1")).toBeTruthy();
 		expect(createSession).toHaveBeenCalledTimes(1);

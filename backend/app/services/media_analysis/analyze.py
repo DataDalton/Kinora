@@ -17,7 +17,10 @@ runPass is the automatic pass, started by the dispatcher and soon after new file
 collects finished thumbnail sheets, then, while media analysis is on and the background work
 governor gives it slots, asks the stream service for the sheets of files that lack them,
 keeping no more requests queued than the governor has slots, and analyzes files newest first,
-as many at once as the governor allows, until its time budget is spent.
+as many at once as the governor allows, until its time budget is spent. Each round of the pass
+also measures the loudness of a batch of audio tracks under the same slots, see
+app.services.media_analysis.loudness, so markers and loudness both advance while either has a
+backlog.
 """
 
 import asyncio
@@ -29,7 +32,7 @@ from typing import Any, Dict, List, Optional
 
 from app.services import media_files
 from app.services.background import governor
-from app.services.media_analysis import blackframes, fingerprints, markers, settings, store, thumbnails
+from app.services.media_analysis import blackframes, fingerprints, loudness, markers, settings, store, thumbnails
 from app.services.media_analysis.markers import Marker
 from app.services.media_analysis.store import FileInfo
 from app.services.pool.scheduler import KIND_ANALYSIS
@@ -306,17 +309,27 @@ async def runPass(pool, client, budgetSeconds: float, force: bool = False, decis
             for info in await store.thumbnailCandidates(pool, decision.serverSlots - queued):
                 if await requestSheets(pool, client, info, SCHEDULED_REQUEST_SECONDS):
                     summary["requested"] += 1
+    summary["loudness"] = {"measured": 0, "failed": 0}
     while time.monotonic() < deadline:
         batch = await store.candidates(pool, PASS_BATCH)
-        if not batch:
+        streams = await loudness.candidates(pool, PASS_BATCH)
+        if not batch and not streams:
             break
-        # Whole-track fingerprints are only reused within a season, so a cache per batch stays small.
-        cache = FingerprintCache()
-        results, status = await governor.runWithSlots(
-            client, KIND_ANALYSIS, batch, lambda info: analyzeFile(pool, info, cache), deadline, decisionOf
-        )
-        for result in results:
-            summary["analyzed" if result["status"] == "analyzed" else "failed"] += 1
+        status = "ok"
+        if batch:
+            # Whole-track fingerprints are only reused within a season, so a cache per batch stays small.
+            cache = FingerprintCache()
+            results, status = await governor.runWithSlots(
+                client, KIND_ANALYSIS, batch, lambda info: analyzeFile(pool, info, cache), deadline, decisionOf
+            )
+            for result in results:
+                summary["analyzed" if result["status"] == "analyzed" else "failed"] += 1
+        if streams and status == "ok":
+            results, status = await governor.runWithSlots(
+                client, KIND_ANALYSIS, streams, lambda target: loudness.measure(pool, target), deadline, decisionOf
+            )
+            for result in results:
+                summary["loudness"]["measured" if result["status"] == "measured" else "failed"] += 1
         if status == "paused":
             summary["status"] = "paused for playback"
             return summary
@@ -326,12 +339,17 @@ async def runPass(pool, client, budgetSeconds: float, force: bool = False, decis
 
 
 async def analyzeItem(pool, client, mediaType: str, mediaId: int) -> Dict[str, Any]:
-    """Analyze every file of one item now and ask for its sheets, whatever their state."""
+    """
+    Analyze every file of one item now, measure the loudness of its audio tracks and ask for its
+    sheets, whatever their state.
+    """
     files = await store.filesOfItem(pool, mediaType, mediaId)
     cache = FingerprintCache()
     results = []
     for info in files:
         results.append(await analyzeFile(pool, info, cache))
+        for target in await loudness.targetsOfFile(pool, info.id):
+            await loudness.measure(pool, target)
         if client is not None:
             await requestSheets(pool, client, info, ON_DEMAND_REQUEST_SECONDS)
     return {"status": "ok", "files": len(files), "results": results}

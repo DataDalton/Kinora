@@ -96,6 +96,8 @@ class Settings(BaseSettings):
     DOWNLOADS_ROOT: str = "/kinora/torrents"
     # Scheduled database backups are written here, inside Kinora's data folder.
     BACKUP_ROOT: str = "/kinora/backups"
+    # Screenshots viewers save from the player are written here, inside Kinora's data folder.
+    SCREENSHOT_ROOT: str = "/kinora/screenshots"
 
     # Backend
     BACKEND_HOST: str = "0.0.0.0"

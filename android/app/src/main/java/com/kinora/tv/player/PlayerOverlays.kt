@@ -273,6 +273,7 @@ fun FeedbackOverlay(feedback: Feedback, modifier: Modifier = Modifier) {
         Feedback.Kind.SPEED -> LucideIcons.Gauge
         Feedback.Kind.CAPTIONS -> LucideIcons.Captions
         Feedback.Kind.BOOKMARK -> LucideIcons.BookMarked
+        Feedback.Kind.SCREENSHOT -> PlayerIcons.Camera
     }
     Column(
         modifier.clip(panelShape).background(overlayBackground).padding(horizontal = 28.dp, vertical = 20.dp),

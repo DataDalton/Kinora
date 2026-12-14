@@ -4,14 +4,43 @@ import type { PlaybackMediaType, PlaybackSubtitleTrack } from "./playback";
 export type SubtitleSize = "small" | "medium" | "large" | "huge";
 export type SubtitleBackground = "none" | "shadow" | "box";
 export type SubtitlePosition = "bottom" | "raised";
+export type SubtitleTypeface =
+	| "default"
+	| "serif"
+	| "mono"
+	| "rounded"
+	| "condensed";
 
-// How a profile wants text subtitles drawn. Color is a hex value such as #ffffff.
+// How a profile wants text subtitles drawn. Color is a hex value such as #ffffff. Font,
+// sizePercent, positionPercent and horizontalPercent are left out by older servers and then
+// take their defaults.
 export interface SubtitleStyle {
 	size: SubtitleSize;
 	color: string;
 	background: SubtitleBackground;
 	position: SubtitlePosition;
+	font?: SubtitleTypeface;
+	// Text size in percent of the medium size. Null follows the size preset.
+	sizePercent?: number | null;
+	// Distance of the text from the bottom edge in percent of the picture height. Null
+	// follows the position preset.
+	positionPercent?: number | null;
+	// Where the center of the text sits in percent of the picture width, from the left edge.
+	// Null keeps the text centered.
+	horizontalPercent?: number | null;
+	// Color and opacity percent of the box behind the text, used while the background is the
+	// box. Older servers leave them out, and the box is then black and mostly solid.
+	boxColor?: string;
+	boxOpacity?: number;
 }
+
+export const SUBTITLE_SIZE_PERCENT_MIN = 50;
+export const SUBTITLE_SIZE_PERCENT_MAX = 300;
+export const SUBTITLE_POSITION_PERCENT_MAX = 100;
+export const SUBTITLE_HORIZONTAL_PERCENT_MAX = 100;
+export const SUBTITLE_BOX_OPACITY_MAX = 100;
+export const DEFAULT_SUBTITLE_BOX_COLOR = "#000000";
+export const DEFAULT_SUBTITLE_BOX_OPACITY = 75;
 
 export const DEFAULT_SUBTITLE_STYLE: SubtitleStyle = {
 	size: "medium",
@@ -20,12 +49,38 @@ export const DEFAULT_SUBTITLE_STYLE: SubtitleStyle = {
 	position: "bottom",
 };
 
+const FONTS: SubtitleTypeface[] = [
+	"default",
+	"serif",
+	"mono",
+	"rounded",
+	"condensed",
+];
 const SIZES: SubtitleSize[] = ["small", "medium", "large", "huge"];
 const BACKGROUNDS: SubtitleBackground[] = ["none", "shadow", "box"];
 const POSITIONS: SubtitlePosition[] = ["bottom", "raised"];
 const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
 
-// Fills missing or unknown style fields from the defaults, so any stored value renders.
+// A stored percent rounded inside its range, kept as null when stored as null and left out
+// when missing or not a number.
+function percentField<
+	K extends "sizePercent" | "positionPercent" | "horizontalPercent",
+>(
+	key: K,
+	value: unknown,
+	min: number,
+	max: number,
+): Partial<Record<K, number | null>> {
+	if (value === null) return { [key]: null } as Partial<Record<K, null>>;
+	if (typeof value !== "number" || !Number.isFinite(value)) return {};
+	return {
+		[key]: Math.round(Math.min(Math.max(value, min), max)),
+	} as Partial<Record<K, number>>;
+}
+
+// Fills missing or unknown style fields from the defaults, so any stored value renders. The
+// font, size percent and position percent stay out unless stored, and then draw in the
+// player's font and by the size and position presets.
 export function normalizeSubtitleStyle(raw: unknown): SubtitleStyle {
 	const value = (raw && typeof raw === "object" ? raw : {}) as Record<
 		string,
@@ -52,6 +107,41 @@ export function normalizeSubtitleStyle(raw: unknown): SubtitleStyle {
 			value.position,
 			DEFAULT_SUBTITLE_STYLE.position,
 		),
+		...(FONTS.includes(value.font as SubtitleTypeface)
+			? { font: value.font as SubtitleTypeface }
+			: {}),
+		...percentField(
+			"sizePercent",
+			value.sizePercent,
+			SUBTITLE_SIZE_PERCENT_MIN,
+			SUBTITLE_SIZE_PERCENT_MAX,
+		),
+		...percentField(
+			"positionPercent",
+			value.positionPercent,
+			0,
+			SUBTITLE_POSITION_PERCENT_MAX,
+		),
+		...percentField(
+			"horizontalPercent",
+			value.horizontalPercent,
+			0,
+			SUBTITLE_HORIZONTAL_PERCENT_MAX,
+		),
+		...(typeof value.boxColor === "string" && HEX_COLOR.test(value.boxColor)
+			? { boxColor: value.boxColor.toLowerCase() }
+			: {}),
+		...(typeof value.boxOpacity === "number" &&
+		Number.isFinite(value.boxOpacity)
+			? {
+					boxOpacity: Math.round(
+						Math.min(
+							Math.max(value.boxOpacity, 0),
+							SUBTITLE_BOX_OPACITY_MAX,
+						),
+					),
+				}
+			: {}),
 	};
 }
 

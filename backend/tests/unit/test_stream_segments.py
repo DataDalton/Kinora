@@ -382,6 +382,8 @@ def test_audio_only_conversion_cuts_on_time():
     assert "-vn" in args
     assert args[args.index("-hls_time") + 1] == f"{segments.SEGMENT_SECONDS:g}"
     assert args[args.index("-c:a") + 1] == "flac"
+    # Full length frames, whatever the frame length of the source codec.
+    assert args[args.index("-af") + 1] == commands.FLAC_FRAME_FILTER
 
 
 def test_subtitle_command():

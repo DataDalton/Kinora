@@ -199,6 +199,7 @@ OUTPUT_FIELDS = (
     "audioCodec",
     "audioChannels",
     "audioBitrate",
+    "audioFilter",
 )
 GPU_ENCODE = "gpu"
 CPU_ENCODE = "cpu"

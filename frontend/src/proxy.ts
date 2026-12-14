@@ -29,8 +29,9 @@ export function proxy(request: NextRequest) {
 
 export const config = {
 	matcher: [
-		// The manifest, service worker, and icons are fetched without the session cookie,
-		// so they must not redirect to the login page.
-		"/((?!api|_next/static|_next/image|favicon.ico|manifest.webmanifest|sw.js|sw-offline.js|icons/).*)",
+		// The manifest, service worker, icons and audio worklets are fetched without the
+		// session cookie, as by a guest in a watch party, so they must not redirect to the
+		// login page.
+		"/((?!api|_next/static|_next/image|favicon.ico|manifest.webmanifest|sw.js|sw-offline.js|icons/|worklets/).*)",
 	],
 };

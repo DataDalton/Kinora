@@ -47,6 +47,9 @@ export function startSessionReporting(
 	const streamToken = streamTokenFromUrl(session.streamUrl);
 	let stopped = false;
 	let lastReportAt = 0;
+	// The reports still on their way. A stop waits for them, since a stop that reached the
+	// server first would end the session and the report behind it would find it gone.
+	let inFlight: Promise<unknown> = Promise.resolve();
 
 	const position = () =>
 		Number.isFinite(media.currentTime) ? media.currentTime : 0;
@@ -54,7 +57,7 @@ export function startSessionReporting(
 	const report = (extra: Partial<ProgressReport> = {}) => {
 		if (stopped) return;
 		lastReportAt = Date.now();
-		reportProgress(playSessionId, {
+		const sent = reportProgress(playSessionId, {
 			position: position(),
 			paused: media.paused,
 			...extra,
@@ -64,6 +67,7 @@ export function startSessionReporting(
 					onLimit(answer.reason ?? PLAYBACK_LIMIT_MESSAGE);
 			})
 			.catch(() => {});
+		inFlight = Promise.all([inFlight, sent]);
 	};
 
 	// The server already ended the session, so no stop call follows.
@@ -127,7 +131,12 @@ export function startSessionReporting(
 			window.removeEventListener("pagehide", onPageHide);
 			if (stopped) return;
 			stopped = true;
-			stopPlaybackSession(playSessionId, position()).catch(() => {});
+			const finalPosition = position();
+			inFlight.then(() =>
+				stopPlaybackSession(playSessionId, finalPosition).catch(
+					() => {},
+				),
+			);
 		},
 	};
 }

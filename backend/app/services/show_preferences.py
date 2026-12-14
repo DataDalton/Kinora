@@ -7,12 +7,14 @@ detail page, and a session for an episode of the series, or for the movie, appli
 its request names no track. A stored subtitle choice is either off, or a language with the
 forced and hearing impaired flags of the picked track. Movies store track choices only. The
 version columns hold the resolution, HDR format and edition of the version the viewer picked,
-see app.services.playback.versions.
+see app.services.playback.versions. player_settings holds the audio and picture settings the
+viewer chose to remember for the title, see app.services.playback.player_settings.
 """
 
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.services.languages import normalizeLanguage
+from app.services.playback import player_settings
 
 # Episode type to its series type, table and series column.
 EPISODE_SERIES = {
@@ -36,6 +38,7 @@ _COLUMNS = (
     "version_resolution",
     "version_hdr",
     "version_edition",
+    "player_settings",
 )
 
 
@@ -140,6 +143,8 @@ def describe(stored: Dict[str, Any], showType: str, showId: int, profileAutoplay
         "effectiveAutoplayNext": profileAutoplay if override is None else bool(override),
         "audioLanguage": stored.get("audio_language"),
         "subtitle": subtitle,
+        # The remembered audio and picture override of the title, or None.
+        "playerSettings": player_settings.titleOverride(stored.get("player_settings")),
     }
 
 

@@ -202,6 +202,12 @@ object DeviceProbe {
         }.toSet()
     }
 
+    /** The server names of the audio codecs this TV decodes, such as ac3, eac3 and truehd. */
+    fun audioDecoders(): Set<String> = (decoders ?: readDecoders().also { decoders = it }).second
+
+    /** The passthrough encodings and decoded channel limit of the current audio route. */
+    fun audioRoute(context: Context): AudioOutputInfo = audioOutput(context)
+
     @OptIn(UnstableApi::class)
     @Suppress("DEPRECATION")
     private fun audioOutput(context: Context): AudioOutputInfo {

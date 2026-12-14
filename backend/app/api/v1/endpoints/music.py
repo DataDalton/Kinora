@@ -220,6 +220,7 @@ async def add_artist(
         "picture_xl": artist_data.picture_xl,
         "deezer_id": artist_data.deezer_id,
         "monitored": artist_data.monitored,
+        "has_files": False,
         "root_folder_id": rootFolderId,
         "nb_album": artist_data.nb_album,
         "nb_fan": artist_data.nb_fan,

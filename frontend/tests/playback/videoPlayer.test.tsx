@@ -380,6 +380,46 @@ describe("video player", () => {
 		expect(screen.queryByRole("alert")).toBeNull();
 	});
 
+	test("a decode failure restarts the stream once at the same position, then shows the error", async () => {
+		attach.mockClear();
+		createSession.mockResolvedValueOnce(makeSession());
+		const { video } = renderPlayer();
+		await screen.findByText("The Movie");
+		await waitFor(() => expect(attach).toHaveBeenCalled());
+		video.currentTime = 1200;
+
+		createSession.mockResolvedValueOnce(
+			makeSession({ playSessionId: "restarted" }),
+		);
+		act(() =>
+			fatalErrorOf("first")(
+				"This browser could not decode the stream.",
+				undefined,
+				true,
+			),
+		);
+		await waitFor(() => expect(createSession).toHaveBeenCalledTimes(2));
+		expect(createSession.mock.calls[1][0]).toMatchObject({
+			startPosition: 1200,
+		});
+		await waitFor(() => expect(fatalErrorOf("restarted")).toBeTruthy());
+		expect(screen.queryByRole("alert")).toBeNull();
+
+		act(() =>
+			fatalErrorOf("restarted")(
+				"This browser could not decode the stream.",
+				undefined,
+				true,
+			),
+		);
+		expect(
+			await screen.findByText(
+				"This browser could not decode the stream.",
+			),
+		).toBeTruthy();
+		expect(createSession).toHaveBeenCalledTimes(2);
+	});
+
 	test("a session an administrator stopped shows the reason and is not renewed", async () => {
 		attach.mockClear();
 		createSession.mockResolvedValueOnce(makeSession());

@@ -262,7 +262,7 @@ describe("session progress reporting", () => {
 		streamUrl: "/stream/s1/file?t=tok",
 	};
 
-	test("reports on an interval and on pause", () => {
+	test("reports on an interval and on pause", async () => {
 		vi.useFakeTimers();
 		const { media, setPaused } = fakeMedia();
 		const reporter = startSessionReporting(media, SESSION);
@@ -281,9 +281,72 @@ describe("session progress reporting", () => {
 		);
 
 		reporter.stop();
-		expect(post).toHaveBeenLastCalledWith("/playback/sessions/s1/stop", {
-			position: 42,
-		});
+		await vi.waitFor(() =>
+			expect(post).toHaveBeenLastCalledWith(
+				"/playback/sessions/s1/stop",
+				{
+					position: 42,
+				},
+			),
+		);
+	});
+
+	test("a stop waits for the reports on their way, so none reaches an ended session", async () => {
+		const answers: Array<() => void> = [];
+		post.mockImplementation(
+			((url: string) =>
+				new Promise((resolve) => {
+					if (url.endsWith("/progress"))
+						answers.push(() => resolve({ status: 204, data: "" }));
+					else resolve({ status: 204, data: "" });
+				})) as never,
+		);
+		const { media } = fakeMedia();
+		const reporter = startSessionReporting(media, SESSION);
+		// A track that ends reports the end, and the player releases it right after.
+		media.dispatchEvent(new Event("ended"));
+		reporter.stop();
+		media.dispatchEvent(new Event("seeked"));
+		await Promise.resolve();
+		const urls = () => post.mock.calls.map((call) => call[0]);
+		expect(urls()).toEqual(["/playback/sessions/s1/progress"]);
+		answers.forEach((answer) => answer());
+		await vi.waitFor(() =>
+			expect(urls()).toEqual([
+				"/playback/sessions/s1/progress",
+				"/playback/sessions/s1/stop",
+			]),
+		);
+		// Nothing more is reported for the stopped session.
+		reporter.report();
+		await Promise.resolve();
+		expect(urls()).toHaveLength(2);
+	});
+
+	test("a stop that waited sends the position from when it was asked", async () => {
+		let answer: () => void = () => {};
+		post.mockImplementation(
+			((url: string) =>
+				new Promise((resolve) => {
+					if (url.endsWith("/progress"))
+						answer = () => resolve({ status: 204, data: "" });
+					else resolve({ status: 204, data: "" });
+				})) as never,
+		);
+		const { media } = fakeMedia();
+		const reporter = startSessionReporting(media, SESSION);
+		reporter.report();
+		reporter.stop();
+		media.currentTime = 99;
+		answer();
+		await vi.waitFor(() =>
+			expect(post).toHaveBeenLastCalledWith(
+				"/playback/sessions/s1/stop",
+				{
+					position: 42,
+				},
+			),
+		);
 	});
 
 	test("reports the end of the item", () => {

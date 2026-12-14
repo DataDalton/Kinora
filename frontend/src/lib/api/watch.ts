@@ -6,6 +6,14 @@ import type {
 	WatchProgress,
 } from "./playback";
 import { normalizeSubtitleStyle, type SubtitleStyle } from "./subtitles";
+import { boxColorOf, boxOpacityOf } from "../playback/subtitles/style";
+import {
+	normalizeEqPresets,
+	normalizePlayerSettings,
+	type EqPreset,
+	type PlayerSettings,
+	type PlayerSettingsPatch,
+} from "./playerSettings";
 import { DEFAULT_STILL_WATCHING_AFTER } from "../playback/markers";
 import type { Bookmark, Clip } from "./playerExtras";
 
@@ -451,6 +459,11 @@ export interface ViewerProfile {
 	subtitleLanguage: string | null;
 	// How text subtitles look for this profile.
 	subtitleStyle: SubtitleStyle;
+	// Audio, picture and music player defaults, merged with the defaults. Always set by
+	// normalizeProfile.
+	playerSettings?: PlayerSettings;
+	// Saved equalizer presets.
+	eqPresets?: EqPreset[];
 	active: boolean;
 	// True when the session chose this profile itself. The server may leave it out.
 	chosen?: boolean;
@@ -480,6 +493,9 @@ export interface ProfileInput {
 	audioLanguage?: string | null;
 	subtitleLanguage?: string | null;
 	subtitleStyle?: SubtitleStyle;
+	// Part of the player settings, or null to reset all of them.
+	playerSettings?: PlayerSettingsPatch | null;
+	eqPresets?: EqPreset[];
 	// A new PIN, or null to remove it.
 	pin?: string | null;
 	// Proof for changing or removing an existing PIN, one of the two.
@@ -634,6 +650,10 @@ export function normalizeProfile(raw: Raw): ViewerProfile {
 		subtitleStyle: normalizeSubtitleStyle(
 			field(raw, "subtitleStyle", "subtitle_style"),
 		),
+		playerSettings: normalizePlayerSettings(
+			field(raw, "playerSettings", "player_settings"),
+		),
+		eqPresets: normalizeEqPresets(field(raw, "eqPresets", "eq_presets")),
 		active: Boolean(raw.active),
 		chosen: typeof chosen === "boolean" ? chosen : undefined,
 	};
@@ -1040,20 +1060,24 @@ export async function getActiveProfile(): Promise<ViewerProfile | null> {
 	}
 }
 
-// The create route takes no subtitle style, so a style other than the default is saved
-// with a second request once the profile exists.
+// The create route takes no subtitle style or player settings, so values other than the
+// defaults are saved with a second request once the profile exists.
 export async function createProfile(
 	input: ProfileInput,
 ): Promise<ViewerProfile> {
-	const { subtitleStyle, ...fields } = input;
+	const { subtitleStyle, playerSettings, eqPresets, ...fields } = input;
 	const response = await api.post("/profiles", fields);
 	const created = normalizeProfile(response.data ?? {});
+	const later: ProfileInput = {};
 	if (
-		!subtitleStyle ||
-		sameSubtitleStyle(subtitleStyle, created.subtitleStyle)
+		subtitleStyle &&
+		!sameSubtitleStyle(subtitleStyle, created.subtitleStyle)
 	)
-		return created;
-	return updateProfile(created.id, { subtitleStyle });
+		later.subtitleStyle = subtitleStyle;
+	if (playerSettings) later.playerSettings = playerSettings;
+	if (eqPresets && eqPresets.length > 0) later.eqPresets = eqPresets;
+	if (Object.keys(later).length === 0) return created;
+	return updateProfile(created.id, later);
 }
 
 function sameSubtitleStyle(
@@ -1064,7 +1088,14 @@ function sameSubtitleStyle(
 		first.size === second.size &&
 		first.color.toLowerCase() === second.color.toLowerCase() &&
 		first.background === second.background &&
-		first.position === second.position
+		first.position === second.position &&
+		(first.font ?? null) === (second.font ?? null) &&
+		(first.sizePercent ?? null) === (second.sizePercent ?? null) &&
+		(first.positionPercent ?? null) === (second.positionPercent ?? null) &&
+		(first.horizontalPercent ?? null) ===
+			(second.horizontalPercent ?? null) &&
+		boxColorOf(first) === boxColorOf(second) &&
+		boxOpacityOf(first) === boxOpacityOf(second)
 	);
 }
 

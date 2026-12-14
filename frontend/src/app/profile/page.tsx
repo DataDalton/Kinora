@@ -13,6 +13,7 @@ import {
 	X,
 	Loader2,
 	Key,
+	Camera,
 } from "lucide-react";
 import { api } from "@/lib/api";
 import PageHeader from "@/components/PageHeader";
@@ -22,16 +23,18 @@ import SignedInDevices from "@/components/SignedInDevices";
 import NotificationPreferences from "@/components/NotificationPreferences";
 import PlaybackPreferences from "@/components/PlaybackPreferences";
 import PushNotificationSettings from "@/components/PushNotificationSettings";
+import ScreenshotsGallery from "@/components/ScreenshotsGallery";
 import { useAccountRules } from "@/hooks/useAccountRules";
 import { apiErrorMessage } from "@/lib/apiError";
 import { SESSIONS_QUERY_KEY } from "@/lib/api/sessions";
 
-type ProfileSection = "account" | "security" | "notifications";
+type ProfileSection = "account" | "security" | "notifications" | "screenshots";
 
 const PROFILE_SECTIONS: ProfileSection[] = [
 	"account",
 	"security",
 	"notifications",
+	"screenshots",
 ];
 
 interface UserData {
@@ -288,6 +291,11 @@ function ProfileContent() {
 			label: "Notifications",
 			icon: Bell,
 		},
+		{
+			id: "screenshots" as ProfileSection,
+			label: "Screenshots",
+			icon: Camera,
+		},
 	];
 
 	return (
@@ -457,6 +465,9 @@ function ProfileContent() {
 								<NotificationPreferences />
 								<PushNotificationSettings />
 							</div>
+						)}
+						{selectedSection === "screenshots" && (
+							<ScreenshotsGallery />
 						)}
 					</div>
 				</div>

@@ -43,6 +43,7 @@ import {
 } from "@/lib/playback/subtitles/offset";
 import MeshOffsetHint from "./MeshOffsetHint";
 import {
+	cuePreviewBottomShare,
 	cuePreviewStyle,
 	SUBTITLE_BACKGROUND_LABELS,
 	SUBTITLE_COLORS,
@@ -58,6 +59,7 @@ import {
 	vttUrlOf,
 } from "@/lib/playback/subtitles/tracks";
 import SubtitleSearchPanel, { searchLanguageCode } from "./SubtitleSearchPanel";
+import SubtitleShapeControls from "./SubtitleShapeControls";
 
 const FIELD_CLASS =
 	"w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-background border border-border focus:border-primary/50 focus:outline-none text-sm text-left cursor-pointer disabled:opacity-50";
@@ -238,13 +240,23 @@ function TrackOption({
 // A sample line in the chosen style on a neutral dark box, sized as on a typical window.
 function StylePreview({ style }: { style: SubtitleStyle }) {
 	const cue = cuePreviewStyle(style, PREVIEW_REFERENCE_HEIGHT);
+	const freeHeight = typeof style.positionPercent === "number";
 	return (
 		<div
 			className="flex flex-col items-center justify-end w-full rounded-lg border border-border px-3 text-center"
 			style={{
 				minHeight: 128,
 				paddingTop: 16,
-				paddingBottom: style.position === "raised" ? 40 : 14,
+				paddingBottom: freeHeight
+					? Math.round(
+							cuePreviewBottomShare(
+								style.position,
+								style.positionPercent,
+							) * 128,
+						)
+					: style.position === "raised"
+						? 40
+						: 14,
 				background:
 					"linear-gradient(180deg, #2a2f3a 0%, #1b1f27 55%, #12151b 100%)",
 				transition: "padding-bottom 200ms ease-out",
@@ -629,6 +641,11 @@ export default function SubtitleMenu({
 				}
 				ariaLabel="Subtitle background"
 				className={FIELD_CLASS}
+			/>
+			<SubtitleShapeControls
+				style={style}
+				onChange={onStyleChange}
+				dropdownClass={FIELD_CLASS}
 			/>
 			<div
 				role="radiogroup"

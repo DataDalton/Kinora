@@ -29,6 +29,9 @@ INIT_NAME = "init.mp4"
 COPY_SEEK_MARGIN = 0.001
 # A segment length shorter than any keyframe interval, so the HLS muxer cuts at every keyframe.
 CUT_EVERY_KEYFRAME = 0.001
+# Samples per FLAC frame. The encoder otherwise takes over the frame length of its source, and
+# TrueHD frames are a few dozen samples long, which browsers refuse to decode.
+FLAC_FRAME_FILTER = "asetnsamples=n=4096:p=0"
 
 
 @dataclass
@@ -73,8 +76,12 @@ def audioArgs(decision: Dict[str, Any]) -> List[str]:
     if action != "convert":
         return []
     channels = str(decision.get("audioChannels") or 2)
+    if decision.get("audioCodec") == "ac3":
+        # The filter chain of the viewer's audio settings ends in the output layout itself.
+        layout = ["-af", decision["audioFilter"]] if decision.get("audioFilter") else ["-ac", channels]
+        return [*layout, "-c:a", "ac3", "-b:a", str(decision.get("audioBitrate") or 640000)]
     if decision.get("audioCodec") == "flac":
-        return ["-c:a", "flac", "-ac", channels, "-strict", "experimental"]
+        return ["-af", FLAC_FRAME_FILTER, "-c:a", "flac", "-ac", channels, "-strict", "experimental"]
     return ["-c:a", "aac", "-ac", channels, "-b:a", str(decision.get("audioBitrate") or 192000)]
 
 
@@ -88,7 +95,7 @@ def _outputWidth(video: Dict[str, Any], targetHeight: Optional[int]) -> Optional
     return max(2, round(width * targetHeight / height / 2) * 2)
 
 
-def _burnGraph(video: Dict[str, Any], decision: Dict[str, Any], subtitleInput: str, videoArgs: FfmpegVideoArgs) -> str:
+def burnGraph(video: Dict[str, Any], decision: Dict[str, Any], subtitleInput: str, videoArgs: FfmpegVideoArgs) -> str:
     """
     The filter graph that draws an image subtitle on the converted picture. The picture runs
     its usual chain, on the GPU where it would without a subtitle, up to system memory at its
@@ -178,7 +185,7 @@ def buildHlsCommand(
 
     if videoAction is not None and video.get("index") is not None:
         if subtitleInput and videoArgs is not None and videoArgs.overlayFilters is not None:
-            args += ["-filter_complex", _burnGraph(video, decision, subtitleInput, videoArgs), "-map", "[vout]"]
+            args += ["-filter_complex", burnGraph(video, decision, subtitleInput, videoArgs), "-map", "[vout]"]
         else:
             args += ["-map", f"0:{video['index']}"]
             if videoArgs is not None:

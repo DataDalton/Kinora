@@ -1,3 +1,4 @@
+import asyncio
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 import asyncpg
@@ -5,6 +6,7 @@ from pydantic import BaseModel, Field
 
 from app.db import get_db
 from app.services.profiles import createDefaultProfile
+from app.services.playback import screenshots
 from app.core.security import get_password_hash
 from app.api.v1.endpoints.auth import (
     get_current_user,
@@ -398,6 +400,8 @@ async def deleteUser(
         )
 
     await conn.execute("DELETE FROM users WHERE id = $1", userId)
+    # The screenshot rows go with the user through the foreign key. Their image files are removed here.
+    await asyncio.to_thread(screenshots.removeAccountImages, userId)
 
     await bumpAuthVersion()
 

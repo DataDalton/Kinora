@@ -209,12 +209,50 @@ describe("seek and action feedback", () => {
 		const { video } = await renderPlayer();
 		video.currentTime = 100;
 		pressKey("ArrowRight");
-		expect(feedbackText()).toBe("+10 s1:50");
+		expect(feedbackText()).toBe("+10 s");
 		pressKey("ArrowRight");
 		expect(video.currentTime).toBe(120);
-		expect(feedbackText()).toBe("+20 s2:00");
+		expect(feedbackText()).toBe("+20 s");
 		pressKey("ArrowLeft");
-		expect(feedbackText()).toBe("-10 s1:50");
+		expect(feedbackText()).toBe("-10 s");
+	});
+
+	test("a rewind at the start counts only the distance it moved", async () => {
+		const { video } = await renderPlayer();
+		video.currentTime = 4;
+		pressKey("ArrowLeft");
+		expect(video.currentTime).toBe(0);
+		expect(feedbackText()).toBe("-4 s");
+		pressKey("ArrowLeft");
+		pressKey("ArrowLeft");
+		expect(feedbackText()).toBe("-4 s");
+	});
+
+	test("a rewind shows on the left and a skip forward on the right", async () => {
+		const { video } = await renderPlayer();
+		video.currentTime = 100;
+		pressKey("ArrowLeft");
+		expect(
+			screen.getByTestId("action-feedback").getAttribute("data-side"),
+		).toBe("left");
+		pressKey("ArrowRight");
+		expect(
+			screen.getByTestId("action-feedback").getAttribute("data-side"),
+		).toBe("right");
+	});
+
+	test("a seek notice has no box and a volume notice keeps one", async () => {
+		const { video } = await renderPlayer();
+		video.currentTime = 100;
+		const boxed = () =>
+			screen
+				.getByTestId("action-feedback")
+				.querySelector("[data-boxed]")
+				?.getAttribute("data-boxed");
+		pressKey("ArrowRight");
+		expect(boxed()).toBe("false");
+		pressKey("ArrowDown");
+		expect(boxed()).toBe("true");
 	});
 
 	test("the skip buttons show their seconds and the notice", async () => {
@@ -224,7 +262,7 @@ describe("seek and action feedback", () => {
 		expect(back.textContent).toBe("10");
 		fireEvent.click(back);
 		expect(video.currentTime).toBe(20);
-		expect(feedbackText()).toBe("-10 s0:20");
+		expect(feedbackText()).toBe("-10 s");
 	});
 
 	test("volume, mute and speed show a notice, play and pause do not", async () => {
@@ -283,15 +321,15 @@ describe("touch", () => {
 		tap(target, 280);
 		tap(target, 280);
 		expect(video.currentTime).toBe(70);
-		expect(feedbackText()).toBe("+10 s1:10");
+		expect(feedbackText()).toBe("+10 s");
 		tap(target, 280);
 		expect(video.currentTime).toBe(80);
-		expect(feedbackText()).toBe("+20 s1:20");
+		expect(feedbackText()).toBe("+20 s");
 
 		tap(target, 10);
 		tap(target, 10);
 		expect(video.currentTime).toBe(70);
-		expect(feedbackText()).toBe("-10 s1:10");
+		expect(feedbackText()).toBe("-10 s");
 		// Taps never toggle playback.
 		expect(video.paused).toBe(true);
 	});

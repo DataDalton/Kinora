@@ -1,5 +1,5 @@
 {
-	"playSessionId": "d523b514-e861-4972-bb96-9cc72f99ee1e",
+	"playSessionId": "d8d9cf0d-577c-4bc1-8cad-bbe3cda6d134",
 	"fileId": 9100800,
 	"versions": [
 		{
@@ -27,7 +27,7 @@
 	"method": "direct",
 	"reasons": ["This device plays the file as it is."],
 	"streamType": "file",
-	"streamUrl": "/stream/d523b514-e861-4972-bb96-9cc72f99ee1e/file?t=eyJleHAiOjE3OTY3MTM0ODEsImYiOjkxMDA4MDAsInMiOiJkNTIzYjUxNC1lODYxLTQ5NzItYmI5Ni05Y2M3MmY5OWVlMWUiLCJ1Ijo5MTAwMDA3fQ.erCcrLeFykivWR63zqJFGnQcXFBCsc_a6NW2yCop-J8",
+	"streamUrl": "/stream/d8d9cf0d-577c-4bc1-8cad-bbe3cda6d134/file?t=eyJleHAiOjE3OTczNzQ5MDcsImYiOjkxMDA4MDAsInMiOiJkOGQ5Y2YwZC01NzdjLTRiYzEtOGNhZC1iYmUzY2RhNmQxMzQiLCJ1Ijo5MTAwMDA3fQ.E2f4N-u5mtLEgQw0BINBqq2-bwYle5d7H7VhMw1A620",
 	"duration": 60.021,
 	"startPosition": 12.5,
 	"media": {
@@ -42,7 +42,8 @@
 		"codec": "h264",
 		"width": 320,
 		"height": 240,
-		"hdrType": "SDR"
+		"hdrType": "SDR",
+		"frameRate": 24.0
 	},
 	"audioTracks": [
 		{
@@ -66,8 +67,8 @@
 			"external": false,
 			"format": "text",
 			"trackKey": "s:2",
-			"url": "/stream/d523b514-e861-4972-bb96-9cc72f99ee1e/subs/2.vtt?t=eyJleHAiOjE3OTY3MTM0ODEsImYiOjkxMDA4MDAsInMiOiJkNTIzYjUxNC1lODYxLTQ5NzItYmI5Ni05Y2M3MmY5OWVlMWUiLCJ1Ijo5MTAwMDA3fQ.erCcrLeFykivWR63zqJFGnQcXFBCsc_a6NW2yCop-J8",
-			"vttUrl": "/stream/d523b514-e861-4972-bb96-9cc72f99ee1e/subs/2.vtt?t=eyJleHAiOjE3OTY3MTM0ODEsImYiOjkxMDA4MDAsInMiOiJkNTIzYjUxNC1lODYxLTQ5NzItYmI5Ni05Y2M3MmY5OWVlMWUiLCJ1Ijo5MTAwMDA3fQ.erCcrLeFykivWR63zqJFGnQcXFBCsc_a6NW2yCop-J8",
+			"url": "/stream/d8d9cf0d-577c-4bc1-8cad-bbe3cda6d134/subs/2.vtt?t=eyJleHAiOjE3OTczNzQ5MDcsImYiOjkxMDA4MDAsInMiOiJkOGQ5Y2YwZC01NzdjLTRiYzEtOGNhZC1iYmUzY2RhNmQxMzQiLCJ1Ijo5MTAwMDA3fQ.E2f4N-u5mtLEgQw0BINBqq2-bwYle5d7H7VhMw1A620",
+			"vttUrl": "/stream/d8d9cf0d-577c-4bc1-8cad-bbe3cda6d134/subs/2.vtt?t=eyJleHAiOjE3OTczNzQ5MDcsImYiOjkxMDA4MDAsInMiOiJkOGQ5Y2YwZC01NzdjLTRiYzEtOGNhZC1iYmUzY2RhNmQxMzQiLCJ1Ijo5MTAwMDA3fQ.E2f4N-u5mtLEgQw0BINBqq2-bwYle5d7H7VhMw1A620",
 			"assUrl": null,
 			"supUrl": null,
 			"offsetMs": 0
@@ -83,9 +84,9 @@
 			"external": false,
 			"format": "ass",
 			"trackKey": "s:3",
-			"url": "/stream/d523b514-e861-4972-bb96-9cc72f99ee1e/subs/3.vtt?t=eyJleHAiOjE3OTY3MTM0ODEsImYiOjkxMDA4MDAsInMiOiJkNTIzYjUxNC1lODYxLTQ5NzItYmI5Ni05Y2M3MmY5OWVlMWUiLCJ1Ijo5MTAwMDA3fQ.erCcrLeFykivWR63zqJFGnQcXFBCsc_a6NW2yCop-J8",
-			"vttUrl": "/stream/d523b514-e861-4972-bb96-9cc72f99ee1e/subs/3.vtt?t=eyJleHAiOjE3OTY3MTM0ODEsImYiOjkxMDA4MDAsInMiOiJkNTIzYjUxNC1lODYxLTQ5NzItYmI5Ni05Y2M3MmY5OWVlMWUiLCJ1Ijo5MTAwMDA3fQ.erCcrLeFykivWR63zqJFGnQcXFBCsc_a6NW2yCop-J8",
-			"assUrl": "/stream/d523b514-e861-4972-bb96-9cc72f99ee1e/subs/3.ass?t=eyJleHAiOjE3OTY3MTM0ODEsImYiOjkxMDA4MDAsInMiOiJkNTIzYjUxNC1lODYxLTQ5NzItYmI5Ni05Y2M3MmY5OWVlMWUiLCJ1Ijo5MTAwMDA3fQ.erCcrLeFykivWR63zqJFGnQcXFBCsc_a6NW2yCop-J8",
+			"url": "/stream/d8d9cf0d-577c-4bc1-8cad-bbe3cda6d134/subs/3.vtt?t=eyJleHAiOjE3OTczNzQ5MDcsImYiOjkxMDA4MDAsInMiOiJkOGQ5Y2YwZC01NzdjLTRiYzEtOGNhZC1iYmUzY2RhNmQxMzQiLCJ1Ijo5MTAwMDA3fQ.E2f4N-u5mtLEgQw0BINBqq2-bwYle5d7H7VhMw1A620",
+			"vttUrl": "/stream/d8d9cf0d-577c-4bc1-8cad-bbe3cda6d134/subs/3.vtt?t=eyJleHAiOjE3OTczNzQ5MDcsImYiOjkxMDA4MDAsInMiOiJkOGQ5Y2YwZC01NzdjLTRiYzEtOGNhZC1iYmUzY2RhNmQxMzQiLCJ1Ijo5MTAwMDA3fQ.E2f4N-u5mtLEgQw0BINBqq2-bwYle5d7H7VhMw1A620",
+			"assUrl": "/stream/d8d9cf0d-577c-4bc1-8cad-bbe3cda6d134/subs/3.ass?t=eyJleHAiOjE3OTczNzQ5MDcsImYiOjkxMDA4MDAsInMiOiJkOGQ5Y2YwZC01NzdjLTRiYzEtOGNhZC1iYmUzY2RhNmQxMzQiLCJ1Ijo5MTAwMDA3fQ.E2f4N-u5mtLEgQw0BINBqq2-bwYle5d7H7VhMw1A620",
 			"supUrl": null,
 			"offsetMs": 250
 		},
@@ -103,7 +104,7 @@
 			"url": null,
 			"vttUrl": null,
 			"assUrl": null,
-			"supUrl": "/stream/d523b514-e861-4972-bb96-9cc72f99ee1e/subs/4.sup?t=eyJleHAiOjE3OTY3MTM0ODEsImYiOjkxMDA4MDAsInMiOiJkNTIzYjUxNC1lODYxLTQ5NzItYmI5Ni05Y2M3MmY5OWVlMWUiLCJ1Ijo5MTAwMDA3fQ.erCcrLeFykivWR63zqJFGnQcXFBCsc_a6NW2yCop-J8",
+			"supUrl": "/stream/d8d9cf0d-577c-4bc1-8cad-bbe3cda6d134/subs/4.sup?t=eyJleHAiOjE3OTczNzQ5MDcsImYiOjkxMDA4MDAsInMiOiJkOGQ5Y2YwZC01NzdjLTRiYzEtOGNhZC1iYmUzY2RhNmQxMzQiLCJ1Ijo5MTAwMDA3fQ.E2f4N-u5mtLEgQw0BINBqq2-bwYle5d7H7VhMw1A620",
 			"offsetMs": 0
 		},
 		{
@@ -117,27 +118,63 @@
 			"external": true,
 			"format": "text",
 			"trackKey": "f:Wtst Show One S01E02.en.srt",
-			"url": "/stream/d523b514-e861-4972-bb96-9cc72f99ee1e/subs/10000.vtt?t=eyJleHAiOjE3OTY3MTM0ODEsImYiOjkxMDA4MDAsInMiOiJkNTIzYjUxNC1lODYxLTQ5NzItYmI5Ni05Y2M3MmY5OWVlMWUiLCJ1Ijo5MTAwMDA3fQ.erCcrLeFykivWR63zqJFGnQcXFBCsc_a6NW2yCop-J8",
-			"vttUrl": "/stream/d523b514-e861-4972-bb96-9cc72f99ee1e/subs/10000.vtt?t=eyJleHAiOjE3OTY3MTM0ODEsImYiOjkxMDA4MDAsInMiOiJkNTIzYjUxNC1lODYxLTQ5NzItYmI5Ni05Y2M3MmY5OWVlMWUiLCJ1Ijo5MTAwMDA3fQ.erCcrLeFykivWR63zqJFGnQcXFBCsc_a6NW2yCop-J8",
+			"url": "/stream/d8d9cf0d-577c-4bc1-8cad-bbe3cda6d134/subs/10000.vtt?t=eyJleHAiOjE3OTczNzQ5MDcsImYiOjkxMDA4MDAsInMiOiJkOGQ5Y2YwZC01NzdjLTRiYzEtOGNhZC1iYmUzY2RhNmQxMzQiLCJ1Ijo5MTAwMDA3fQ.E2f4N-u5mtLEgQw0BINBqq2-bwYle5d7H7VhMw1A620",
+			"vttUrl": "/stream/d8d9cf0d-577c-4bc1-8cad-bbe3cda6d134/subs/10000.vtt?t=eyJleHAiOjE3OTczNzQ5MDcsImYiOjkxMDA4MDAsInMiOiJkOGQ5Y2YwZC01NzdjLTRiYzEtOGNhZC1iYmUzY2RhNmQxMzQiLCJ1Ijo5MTAwMDA3fQ.E2f4N-u5mtLEgQw0BINBqq2-bwYle5d7H7VhMw1A620",
 			"assUrl": null,
 			"supUrl": null,
 			"offsetMs": 0
 		}
 	],
-	"fontsUrl": "/stream/d523b514-e861-4972-bb96-9cc72f99ee1e/fonts?t=eyJleHAiOjE3OTY3MTM0ODEsImYiOjkxMDA4MDAsInMiOiJkNTIzYjUxNC1lODYxLTQ5NzItYmI5Ni05Y2M3MmY5OWVlMWUiLCJ1Ijo5MTAwMDA3fQ.erCcrLeFykivWR63zqJFGnQcXFBCsc_a6NW2yCop-J8",
+	"fontsUrl": "/stream/d8d9cf0d-577c-4bc1-8cad-bbe3cda6d134/fonts?t=eyJleHAiOjE3OTczNzQ5MDcsImYiOjkxMDA4MDAsInMiOiJkOGQ5Y2YwZC01NzdjLTRiYzEtOGNhZC1iYmUzY2RhNmQxMzQiLCJ1Ijo5MTAwMDA3fQ.E2f4N-u5mtLEgQw0BINBqq2-bwYle5d7H7VhMw1A620",
 	"fonts": [
 		{
 			"name": "Body.ttf",
 			"mimetype": "font/ttf",
-			"url": "/stream/fonts/9100800/5?v=f2cae60c107d54a0&t=eyJleHAiOjE3OTY2ODgwMDAsImYiOjkxMDA4MDAsImsiOiJmb250IiwidSI6OTEwMDAwN30.R0Sbn_TYB_qR_2o8nUkq5OKAICv5YHlQiGMmcgKbNpk"
+			"url": "/stream/fonts/9100800/5?v=1b6e31d1c632b365&t=eyJleHAiOjE3OTcyOTI4MDAsImYiOjkxMDA4MDAsImsiOiJmb250IiwidSI6OTEwMDAwN30.k6PEAuXDkXt4QCqtjknCcLyLeMkpyI7pVBWCfNr_SIA"
 		}
 	],
 	"subtitleStyle": {
 		"size": "medium",
 		"color": "#ffffff",
 		"background": "shadow",
-		"position": "bottom"
+		"position": "bottom",
+		"font": "default",
+		"sizePercent": null,
+		"positionPercent": null,
+		"horizontalPercent": null,
+		"boxColor": "#000000",
+		"boxOpacity": 75
 	},
+	"playerSettings": {
+		"audio": {
+			"dialog": "off",
+			"night": "off",
+			"leveling": false,
+			"eq": {
+				"preset": "flat",
+				"bands": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+			},
+			"boost": 100,
+			"downmix": "auto",
+			"balance": 0,
+			"delayMs": 0,
+			"keepSurroundOverArc": false
+		},
+		"picture": {
+			"brightness": 0,
+			"contrast": 0,
+			"saturation": 0,
+			"aspect": "fit"
+		},
+		"music": {
+			"repeat": "off",
+			"shuffle": false,
+			"crossfadeSeconds": 0
+		}
+	},
+	"playerSettingsRemembered": false,
+	"loudness": null,
+	"eqPresets": [],
 	"chapters": [
 		{
 			"start": 0.0,
@@ -192,7 +229,8 @@
 		"profileAutoplayNext": true,
 		"effectiveAutoplayNext": true,
 		"audioLanguage": null,
-		"subtitle": null
+		"subtitle": null,
+		"playerSettings": null
 	},
 	"listen": false,
 	"ambientMode": false,
@@ -216,7 +254,7 @@
 		"tileWidth": 320,
 		"tileHeight": 240,
 		"sheets": [
-			"/stream/d523b514-e861-4972-bb96-9cc72f99ee1e/thumbs/0.webp?t=eyJleHAiOjE3OTY3MTM0ODEsImYiOjkxMDA4MDAsInMiOiJkNTIzYjUxNC1lODYxLTQ5NzItYmI5Ni05Y2M3MmY5OWVlMWUiLCJ1Ijo5MTAwMDA3fQ.erCcrLeFykivWR63zqJFGnQcXFBCsc_a6NW2yCop-J8"
+			"/stream/d8d9cf0d-577c-4bc1-8cad-bbe3cda6d134/thumbs/0.webp?t=eyJleHAiOjE3OTczNzQ5MDcsImYiOjkxMDA4MDAsInMiOiJkOGQ5Y2YwZC01NzdjLTRiYzEtOGNhZC1iYmUzY2RhNmQxMzQiLCJ1Ijo5MTAwMDA3fQ.E2f4N-u5mtLEgQw0BINBqq2-bwYle5d7H7VhMw1A620"
 		]
 	}
 }

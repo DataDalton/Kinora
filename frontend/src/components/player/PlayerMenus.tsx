@@ -13,6 +13,7 @@ import {
 	Activity,
 	Bookmark,
 	BookmarkPlus,
+	Camera,
 	Cast,
 	Check,
 	ChevronLeft,
@@ -22,17 +23,33 @@ import {
 	Info,
 	Keyboard,
 	Link2,
+	ListOrdered,
+	Loader2,
 	Maximize,
 	Minimize,
 	PictureInPicture2,
 	Repeat,
 	Scissors,
+	SlidersHorizontal,
+	SunMedium,
 	Timer,
 	X,
 	type LucideIcon,
 } from "lucide-react";
+import { hasNamedChapters } from "@/lib/playback/chapters";
 import { useModalDismiss } from "@/hooks/useModalDismiss";
+import type { PlaybackChapter } from "@/lib/api/playback";
 import { PLAYBACK_SPEEDS } from "@/lib/playback/labels";
+import { ITEM_CLASS } from "./menuParts";
+import {
+	AudioPage,
+	audioSummary,
+	ChaptersPage,
+	EqualizerPage,
+	PicturePage,
+	pictureSummary,
+} from "./PlayerSettingsPages";
+import type { PlayerSettingsControl } from "./usePlayerSettings";
 
 const MENU_ITEM_SELECTOR = '[role^="menuitem"]:not([disabled])';
 
@@ -80,9 +97,6 @@ function useFirstFocus(ref: RefObject<HTMLElement | null>, key: unknown): void {
 
 const MENU_CLASS =
 	"bg-card text-card-foreground border border-border rounded-xl shadow-2xl p-1.5 overflow-y-auto";
-
-const ITEM_CLASS =
-	"w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm text-left transition cursor-pointer hover:bg-muted focus:outline-none focus:ring-2 focus:ring-primary disabled:opacity-50";
 
 function SpeedItems({
 	rate,
@@ -160,7 +174,9 @@ function AnchoredMenu({
 				}}
 				className={`absolute ${MENU_CLASS}`}
 				style={{
-					right: anchorRight,
+					// A page wider than the one the anchor was placed for moves left to stay
+					// inside the player, with the same margin as at the right.
+					right: `max(16px, min(${anchorRight}px, calc(100% - ${width}px - 16px)))`,
 					bottom: "var(--player-menu-bottom, 96px)",
 					width,
 					maxWidth: "calc(100% - 32px)",
@@ -229,15 +245,18 @@ function SpeedEntry({ rate, onOpen }: { rate: number; onOpen: () => void }) {
 	);
 }
 
-// Left arrow leaves the speed list for the main items.
-function speedViewKeys(
-	view: "main" | "speed",
-	setView: (view: "main" | "speed") => void,
+// Left arrow leaves a page for the main items, the equalizer for the Audio page. Sliders and
+// text fields keep the key for themselves.
+function speedViewKeys<View extends string>(
+	view: View | "main",
+	setView: (view: View | "main") => void,
 ) {
 	return (event: KeyboardEvent<HTMLDivElement>) => {
-		if (view !== "speed" || event.key !== "ArrowLeft") return false;
+		if (view === "main" || event.key !== "ArrowLeft") return false;
+		const target = event.target as HTMLElement | null;
+		if (target?.tagName === "INPUT") return false;
 		event.preventDefault();
-		setView("main");
+		setView((view === "equalizer" ? "audio" : "main") as View | "main");
 		return true;
 	};
 }
@@ -253,6 +272,203 @@ export interface MoreMenuActions {
 	onStreamInfo: (() => void) | null;
 	statsOpen: boolean;
 	onToggleStats: (() => void) | null;
+	// The Audio, Picture and Chapters pages and the screenshot action of
+	// the video player. Left out where they do not apply.
+	player?: MorePlayerActions | null;
+}
+
+export interface MorePlayerActions {
+	settings: PlayerSettingsControl;
+	// "show" for episodes, "movie" for movies, for "Remember for this show".
+	titleWord: string;
+	loudnessKnown: boolean;
+	chapters: PlaybackChapter[];
+	position: number;
+	onSeek: (seconds: number) => void;
+	// Null where screenshots are not offered.
+	onScreenshot: (() => void) | null;
+	screenshotBusy: boolean;
+}
+
+export type MoreView =
+	| "main"
+	| "speed"
+	| "audio"
+	| "equalizer"
+	| "picture"
+	| "chapters";
+
+// Pages with sliders are wider, so a slider has room to move on a phone too.
+const WIDE_VIEWS: MoreView[] = ["audio", "equalizer", "picture"];
+
+// The item that opens a page, showing what is set on it.
+function PageEntry({
+	icon: Icon,
+	label,
+	detail,
+	onOpen,
+}: {
+	icon: LucideIcon;
+	label: string;
+	detail: string | null;
+	onOpen: () => void;
+}) {
+	return (
+		<button
+			type="button"
+			role="menuitem"
+			aria-haspopup="menu"
+			onClick={onOpen}
+			onKeyDown={(event) => {
+				if (event.key === "ArrowRight") {
+					event.preventDefault();
+					onOpen();
+				}
+			}}
+			className={ITEM_CLASS}
+		>
+			<Icon className="w-4 h-4 shrink-0 text-muted-foreground" />
+			<span className="flex-1 min-w-0">
+				<span className="block truncate">{label}</span>
+				{detail && (
+					<span className="block truncate text-xs text-primary">
+						{detail}
+					</span>
+				)}
+			</span>
+			<ChevronRight className="w-4 h-4 text-muted-foreground" />
+		</button>
+	);
+}
+
+// The pages and rows the video player adds to the More menu.
+function PlayerItems({
+	player,
+	setView,
+	onClose,
+}: {
+	player: MorePlayerActions;
+	setView: (view: MoreView) => void;
+	onClose: () => void;
+}) {
+	const { settings } = player;
+	return (
+		<>
+			<PageEntry
+				icon={SlidersHorizontal}
+				label="Audio"
+				detail={audioSummary(
+					settings.settings.audio,
+					settings.eqPresets,
+				)}
+				onOpen={() => setView("audio")}
+			/>
+			<PageEntry
+				icon={SunMedium}
+				label="Picture"
+				detail={pictureSummary(settings.settings.picture)}
+				onOpen={() => setView("picture")}
+			/>
+			{hasNamedChapters(player.chapters) && (
+				<PageEntry
+					icon={ListOrdered}
+					label="Chapters"
+					detail={null}
+					onOpen={() => setView("chapters")}
+				/>
+			)}
+			{player.onScreenshot && (
+				<button
+					type="button"
+					role="menuitem"
+					onClick={() => {
+						onClose();
+						player.onScreenshot?.();
+					}}
+					disabled={player.screenshotBusy}
+					className={ITEM_CLASS}
+				>
+					{player.screenshotBusy ? (
+						<Loader2 className="w-4 h-4 shrink-0 animate-spin text-muted-foreground" />
+					) : (
+						<Camera className="w-4 h-4 shrink-0 text-muted-foreground" />
+					)}
+					<span className="flex-1">Take a screenshot</span>
+					<span className="text-xs text-muted-foreground font-mono">
+						s
+					</span>
+				</button>
+			)}
+		</>
+	);
+}
+
+// The Audio, Equalizer, Picture or Chapters page of the More menu.
+function PlayerPage({
+	view,
+	player,
+	setView,
+	onClose,
+}: {
+	view: MoreView;
+	player: MorePlayerActions;
+	setView: (view: MoreView) => void;
+	onClose: () => void;
+}) {
+	const { settings } = player;
+	const back = () => setView("main");
+	const remember = settings.canRemember ? settings.setRemembered : null;
+	if (view === "audio")
+		return (
+			<AudioPage
+				audio={settings.settings.audio}
+				onChange={settings.changeAudio}
+				onReset={() => settings.reset("audio")}
+				onBack={back}
+				onEqualizer={() => setView("equalizer")}
+				eqPresets={settings.eqPresets}
+				loudnessKnown={player.loudnessKnown}
+				error={settings.error}
+				remembered={settings.remembered}
+				onRemember={remember}
+				titleWord={player.titleWord}
+			/>
+		);
+	if (view === "equalizer")
+		return (
+			<EqualizerPage
+				audio={settings.settings.audio}
+				onChange={settings.changeAudio}
+				onBack={() => setView("audio")}
+				eqPresets={settings.eqPresets}
+				onSavePresets={settings.saveEqPresets}
+				error={settings.error}
+			/>
+		);
+	if (view === "picture")
+		return (
+			<PicturePage
+				picture={settings.settings.picture}
+				onChange={settings.changePicture}
+				onReset={() => settings.reset("picture")}
+				onBack={back}
+				error={settings.error}
+				remembered={settings.remembered}
+				onRemember={remember}
+				titleWord={player.titleWord}
+			/>
+		);
+	return (
+		<ChaptersPage
+			chapters={player.chapters}
+			position={player.position}
+			onSeek={(seconds) => {
+				player.onSeek(seconds);
+				onClose();
+			}}
+			onBack={back}
+		/>
+	);
 }
 
 // The control bar's More menu with the less used actions.
@@ -267,23 +483,24 @@ export function MoreMenu({
 	onClose: () => void;
 	open?: boolean;
 	anchorRight: number;
-	initialView?: "main" | "speed";
+	initialView?: MoreView;
 }) {
-	const [view, setView] = useState<"main" | "speed">(initialView);
+	const [view, setView] = useState<MoreView>(initialView);
 	// Closes first, so an action that opens another panel stays open.
 	const run = (action: () => void) => () => {
 		onClose();
 		action();
 	};
+	const player = actions.player ?? null;
 	return (
 		<AnchoredMenu
 			label="More"
 			onClose={onClose}
 			open={open}
 			anchorRight={anchorRight}
-			width={264}
+			width={WIDE_VIEWS.includes(view) ? 320 : 264}
 			focusKey={view}
-			onKeyDown={speedViewKeys(view, setView)}
+			onKeyDown={speedViewKeys<MoreView>(view, setView)}
 		>
 			{view === "speed" ? (
 				<SpeedView
@@ -293,6 +510,13 @@ export function MoreMenu({
 						onClose();
 					}}
 					onBack={() => setView("main")}
+				/>
+			) : view !== "main" && player ? (
+				<PlayerPage
+					view={view}
+					player={player}
+					setView={setView}
+					onClose={onClose}
 				/>
 			) : (
 				<>
@@ -322,6 +546,13 @@ export function MoreMenu({
 						rate={actions.rate}
 						onOpen={() => setView("speed")}
 					/>
+					{player && (
+						<PlayerItems
+							player={player}
+							setView={setView}
+							onClose={onClose}
+						/>
+					)}
 					{(actions.onStreamInfo || actions.onToggleStats) && (
 						<div className="my-1 border-t border-border" />
 					)}
@@ -667,6 +898,9 @@ export const PLAYER_SHORTCUTS: Array<{ keys: string[]; action: string }> = [
 	{ keys: ["]"], action: "Subtitles 0.05 s later" },
 	{ keys: ["<"], action: "Slower" },
 	{ keys: [">"], action: "Faster" },
+	{ keys: [","], action: "Previous frame while paused" },
+	{ keys: ["."], action: "Next frame while paused" },
+	{ keys: ["s"], action: "Take a screenshot" },
 	{ keys: ["f"], action: "Full screen" },
 	{ keys: ["i"], action: "Stats on or off" },
 	{ keys: ["?"], action: "Keyboard shortcuts" },

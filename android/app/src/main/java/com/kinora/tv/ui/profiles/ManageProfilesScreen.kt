@@ -45,7 +45,13 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
+import com.kinora.tv.core.model.AudioSettings
+import com.kinora.tv.core.model.EqPresets
+import com.kinora.tv.core.model.EqSettings
+import com.kinora.tv.core.model.MusicSettings
+import com.kinora.tv.core.model.PictureSettings
 import com.kinora.tv.core.model.ViewerProfile
+import com.kinora.tv.player.SoundLabels
 import com.kinora.tv.player.SubtitleStyles
 import com.kinora.tv.ui.LoadState
 import com.kinora.tv.ui.browse.ToggleButton
@@ -324,6 +330,7 @@ private fun ProfileEditor(state: ManageProfilesState, viewModel: ManageProfilesV
             )
             SubtitleStyleFields(draft.subtitleStyle) { key, value -> change { it.copy(subtitleStyle = it.subtitleStyle + (key to value)) } }
         }
+        card("playerDefaults") { PlayerDefaultsFields(draft, change) }
         card("picture") {
             Text("Picture", style = MaterialTheme.typography.titleMedium, color = KinoraColors.Text)
             Choice("HDR", HDR_MODES.map { (value, label) -> DropdownOption(value, label) }, draft.hdrMode) { mode ->
@@ -458,6 +465,47 @@ private fun SubtitleStyleFields(style: Map<String, String>, onChange: (String, S
             }
         }
     }
+    if (SubtitleStyles.boxed(style)) {
+        val boxColor = SubtitleStyles.boxColor(style)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Box color", style = MaterialTheme.typography.titleSmall, color = KinoraColors.Text)
+            Spacer(Modifier.width(4.dp))
+            SubtitleStyles.BOX_COLORS.forEach { (value, label) ->
+                val chosen = boxColor == value
+                Swatch(chosen, "Box $label", onClick = { onChange(SubtitleStyles.BOX_COLOR_KEY, value) }, round = true, fill = profileColor(value)) {
+                    if (chosen) Icon(LucideIcons.Check, contentDescription = null, tint = checkTint(value), modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+        Choice(
+            "Box opacity",
+            (0..SubtitleStyles.BOX_OPACITY_MAX step SubtitleStyles.BOX_OPACITY_STEP).map { DropdownOption(it, "$it%") },
+            SubtitleStyles.boxOpacity(style).let { it - it % SubtitleStyles.BOX_OPACITY_STEP },
+        ) { opacity -> onChange(SubtitleStyles.BOX_OPACITY_KEY, opacity.toString()) }
+    }
+    Choice("Font", SubtitleStyles.FONTS.map { (value, label) -> DropdownOption(value, label) }, SubtitleStyles.font(style)) { font ->
+        onChange(SubtitleStyles.FONT_KEY, font)
+    }
+    Choice(
+        "Free size",
+        listOf(DropdownOption<Int?>(null, "By the size")) +
+            (SubtitleStyles.SIZE_PERCENT_MIN..SubtitleStyles.SIZE_PERCENT_MAX step SUBTITLE_SIZE_STEP).map { DropdownOption<Int?>(it, "$it%") },
+        SubtitleStyles.sizePercent(style)?.let { it - it % SUBTITLE_SIZE_STEP },
+    ) { size -> onChange(SubtitleStyles.SIZE_PERCENT_KEY, size?.toString().orEmpty()) }
+    Choice(
+        "Height",
+        listOf(DropdownOption<Int?>(null, "By position")) +
+            (0..SubtitleStyles.POSITION_PERCENT_MAX step SUBTITLE_HEIGHT_STEP).map { DropdownOption<Int?>(it, "$it% above the bottom") },
+        SubtitleStyles.positionPercent(style)?.let { it - it % SUBTITLE_HEIGHT_STEP },
+    ) { height -> onChange(SubtitleStyles.POSITION_PERCENT_KEY, height?.toString().orEmpty()) }
+    Choice(
+        "Left to right",
+        listOf(DropdownOption<Int?>(null, "Centered")) +
+            (0..SubtitleStyles.HORIZONTAL_PERCENT_MAX step SubtitleStyles.HORIZONTAL_PERCENT_STEP)
+                .filter { it != SubtitleStyles.CENTER_PERCENT }
+                .map { DropdownOption<Int?>(it, SubtitleStyles.horizontalLabel(it)) },
+        SubtitleStyles.horizontalPercent(style)?.let { it - it % SubtitleStyles.HORIZONTAL_PERCENT_STEP }?.takeIf { it != SubtitleStyles.CENTER_PERCENT },
+    ) { across -> onChange(SubtitleStyles.HORIZONTAL_PERCENT_KEY, across?.toString().orEmpty()) }
     Box(Modifier.fillMaxWidth().background(Color.Black, RoundedCornerShape(10.dp)).padding(16.dp), contentAlignment = Alignment.Center) {
         val color = profileColor(style["color"] ?: "#ffffff")
         val boxed = style["background"] == "box"
@@ -465,9 +513,92 @@ private fun SubtitleStyleFields(style: Map<String, String>, onChange: (String, S
             "Subtitles will look like this",
             style = MaterialTheme.typography.titleMedium,
             color = color,
-            modifier = if (boxed) Modifier.background(Color.Black.copy(alpha = 0.75f)).padding(horizontal = 6.dp) else Modifier,
+            modifier = if (boxed) Modifier.background(Color(SubtitleStyles.boxArgb(style))).padding(horizontal = 6.dp) else Modifier,
         )
     }
+}
+
+/**
+ * The profile's player settings, the ones the player starts with on every title that does not
+ * remember its own. The player changes them too as they are adjusted while watching.
+ */
+@Composable
+private fun PlayerDefaultsFields(draft: ProfileDraft, change: ((ProfileDraft) -> ProfileDraft) -> Unit) {
+    val settings = draft.playerSettings
+    val audio = settings.audio
+    val picture = settings.picture
+    val music = settings.music
+    fun audio(transform: (AudioSettings) -> AudioSettings) = change { it.copy(playerSettings = it.playerSettings.copy(audio = transform(it.playerSettings.audio))) }
+    fun picture(transform: (PictureSettings) -> PictureSettings) =
+        change { it.copy(playerSettings = it.playerSettings.copy(picture = transform(it.playerSettings.picture))) }
+    fun music(transform: (MusicSettings) -> MusicSettings) = change { it.copy(playerSettings = it.playerSettings.copy(music = transform(it.playerSettings.music))) }
+    fun labels(map: Map<String, String>) = map.map { (value, label) -> DropdownOption(value, label) }
+
+    Text("Player defaults", style = MaterialTheme.typography.titleMedium, color = KinoraColors.Text)
+    Text(
+        "How the player starts for this profile. A show or movie set to remember its own settings keeps them.",
+        style = MaterialTheme.typography.bodySmall,
+        color = KinoraColors.Muted,
+    )
+    Choice("Clear dialog", labels(SoundLabels.DIALOG), audio.dialog) { level -> audio { it.copy(dialog = level) } }
+    Choice("Night mode", labels(SoundLabels.NIGHT), audio.night) { level -> audio { it.copy(night = level) } }
+    SwitchRow(
+        "Volume leveling",
+        audio.leveling,
+        { on -> audio { it.copy(leveling = on) } },
+        hint = "Brings quiet and loud titles to the same loudness.",
+    )
+    val eqOptions = EqPresets.LABELS.map { (id, label) -> DropdownOption(id, label) } +
+        draft.eqPresets.map { DropdownOption(it.presetId, it.name) } +
+        (if (audio.eq.preset == EqPresets.CUSTOM) listOf(DropdownOption(EqPresets.CUSTOM, "Custom")) else emptyList())
+    Choice("Equalizer", eqOptions, audio.eq.preset) { preset ->
+        EqPresets.bandsOf(preset, draft.eqPresets)?.let { bands -> audio { it.copy(eq = EqSettings(preset, bands)) } }
+    }
+    Choice(
+        "Volume boost",
+        (AudioSettings.MIN_BOOST..AudioSettings.MAX_BOOST step SoundLabels.BOOST_STEP).map { DropdownOption(it, if (it == 100) "Off" else "$it%") },
+        audio.boost - audio.boost % SoundLabels.BOOST_STEP,
+    ) { boost -> audio { it.copy(boost = boost) } }
+    Choice("Downmix", labels(SoundLabels.DOWNMIX), audio.downmix) { mode -> audio { it.copy(downmix = mode) } }
+    Choice(
+        "Balance",
+        (-AudioSettings.MAX_BALANCE..AudioSettings.MAX_BALANCE step SoundLabels.BALANCE_STEP).map { DropdownOption(it, SoundLabels.balance(it)) },
+        audio.balance - audio.balance % SoundLabels.BALANCE_STEP,
+    ) { balance -> audio { it.copy(balance = balance) } }
+    Choice(
+        "Audio delay",
+        (-AudioSettings.MAX_DELAY_MS..AudioSettings.MAX_DELAY_MS step PROFILE_DELAY_STEP_MS).map { DropdownOption(it, SoundLabels.delay(it)) },
+        audio.delayMs - audio.delayMs % PROFILE_DELAY_STEP_MS,
+    ) { delay -> audio { it.copy(delayMs = delay) } }
+    SwitchRow(
+        "Keep surround over ARC",
+        audio.keepSurroundOverArc,
+        { on -> audio { it.copy(keepSurroundOverArc = on) } },
+        hint = "On a TV output that takes only stereo, the server applies the audio settings and sends 5.1 Dolby Digital.",
+    )
+    Choice(
+        "Brightness",
+        (-PictureSettings.MAX_BRIGHTNESS..PictureSettings.MAX_BRIGHTNESS step SoundLabels.BRIGHTNESS_STEP).map { DropdownOption(it, SoundLabels.signed(it)) },
+        picture.brightness - picture.brightness % SoundLabels.BRIGHTNESS_STEP,
+    ) { value -> picture { it.copy(brightness = value) } }
+    Choice(
+        "Contrast",
+        (-PictureSettings.MAX_CONTRAST..PictureSettings.MAX_CONTRAST step SoundLabels.CONTRAST_STEP).map { DropdownOption(it, SoundLabels.signed(it)) },
+        picture.contrast - picture.contrast % SoundLabels.CONTRAST_STEP,
+    ) { value -> picture { it.copy(contrast = value) } }
+    Choice(
+        "Saturation",
+        (-PictureSettings.MAX_SATURATION..PictureSettings.MAX_SATURATION step SoundLabels.SATURATION_STEP).map { DropdownOption(it, SoundLabels.signed(it)) },
+        picture.saturation - picture.saturation % SoundLabels.SATURATION_STEP,
+    ) { value -> picture { it.copy(saturation = value) } }
+    Choice("Shape", labels(SoundLabels.ASPECT), picture.aspect) { aspect -> picture { it.copy(aspect = aspect) } }
+    Choice("Repeat songs", labels(SoundLabels.REPEAT), music.repeat) { repeat -> music { it.copy(repeat = repeat) } }
+    SwitchRow("Shuffle songs", music.shuffle, { on -> music { it.copy(shuffle = on) } })
+    Choice(
+        "Crossfade between songs",
+        (0..MusicSettings.MAX_CROSSFADE_SECONDS).map { DropdownOption(it, SoundLabels.crossfade(it)) },
+        music.crossfadeSeconds,
+    ) { seconds -> music { it.copy(crossfadeSeconds = seconds) } }
 }
 
 @Composable
@@ -509,6 +640,16 @@ private fun PinFields(draft: ProfileDraft, change: ((ProfileDraft) -> ProfileDra
         )
     }
 }
+
+/** The steps of the subtitle free size and height lists, in percent. */
+private const val SUBTITLE_SIZE_STEP = 10
+private const val SUBTITLE_HEIGHT_STEP = 5
+
+/** The step of the audio delay list, a multiple of the player's own step. */
+private const val PROFILE_DELAY_STEP_MS = 50
+
+/** A check mark that shows on a light or a dark swatch. */
+private fun checkTint(color: String): Color = if (color == "#ffffff" || color == "#ffff00") Color.Black else Color.White
 
 private fun stillWatchingLabel(count: Int) = when (count) {
     0 -> "Never"

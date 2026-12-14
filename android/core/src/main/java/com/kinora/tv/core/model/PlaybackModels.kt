@@ -114,8 +114,15 @@ data class VersionChoice(
     val remembered: RememberedVersion? = null,
 )
 
+/** The video stream of a session. frameRate is in frames per second, for frame step. */
 @Serializable
-data class PlaybackVideoInfo(val codec: String? = null, val width: Int? = null, val height: Int? = null, val hdrType: String? = null)
+data class PlaybackVideoInfo(
+    val codec: String? = null,
+    val width: Int? = null,
+    val height: Int? = null,
+    val hdrType: String? = null,
+    val frameRate: Double? = null,
+)
 
 @Serializable
 data class PlaybackAudioTrack(
@@ -238,6 +245,8 @@ data class ShowPreferences(
     val effectiveAutoplayNext: Boolean = true,
     val audioLanguage: String? = null,
     val subtitle: ShowSubtitleChoice? = null,
+    // The title's override of the audio and picture settings, null when it has none.
+    val playerSettings: JsonObject? = null,
 )
 
 /** Fields left null keep their stored value on the server. */
@@ -286,6 +295,13 @@ data class PlaybackSession(
     val nextPartFileId: Long? = null,
     // How much of a downloading release is there, set only on a play while downloading session.
     val partial: PartialReadiness? = null,
+    // The profile's player settings merged with the title's override, and whether the title has one.
+    val playerSettings: PlayerSettings? = null,
+    val playerSettingsRemembered: Boolean = false,
+    // The measured loudness of the selected audio stream, null until it is measured.
+    val loudness: StreamLoudness? = null,
+    // The profile's custom equalizer presets.
+    val eqPresets: List<EqPreset> = emptyList(),
 ) {
     val isHls: Boolean get() = streamType == STREAM_HLS
 

@@ -164,6 +164,7 @@ dependencies {
     implementation(libs.media3.session)
     implementation(libs.media3.datasource.okhttp)
     implementation(libs.media3.extractor)
+    implementation(libs.media3.effect)
     // libass and its Kotlin binding, which draw ASS subtitles with the file's own fonts.
     implementation(libs.ass.kt)
 

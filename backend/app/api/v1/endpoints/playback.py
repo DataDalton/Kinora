@@ -42,13 +42,14 @@ from app.services import (
     watch_progress,
 )
 from app.services.languages import normalizeLanguage
+from app.services.media_analysis import loudness as mediaLoudness
 from app.services.media_analysis.session import sessionAnalysis
 from app.services.night_prep import plan as nightPrepPlan
 from app.services.night_prep import store as nightPrepStore
 from app.services.pool import client as poolClient
 from app.services.playback import decision as playbackDecision
 from app.services.playback import fonts as playbackFonts
-from app.services.playback import limits, quality, records, segments
+from app.services.playback import limits, player_settings, quality, records, segments, server_audio
 from app.services.playback import versions as playbackVersions
 from app.services.playback import activity as playbackActivity
 from app.services.playback import history as playbackHistory
@@ -109,6 +110,9 @@ class SessionRequest(BaseModel):
     audioOnly: bool = False
     # Remember the version fileId names for the title, so later sessions without a fileId play it.
     rememberVersion: bool = False
+    # Audio settings the server applies while converting the audio to Dolby Digital, for a TV that
+    # keeps surround sound over ARC. Null plays the audio as the device decides.
+    serverAudio: Optional[Dict[str, Any]] = None
     capabilities: DeviceCapabilitiesBody
 
 
@@ -537,6 +541,7 @@ def decideFor(
     subtitle: Optional[Dict[str, Any]],
     isTrack: bool,
     contentFactor: Optional[float] = None,
+    serverAudio: Optional[server_audio.AudioPlan] = None,
 ) -> playbackDecision.PlaybackDecision:
     """How a file plays on the device. Raises PlaybackRefused when it can't."""
     # The player draws PGS subtitles itself from the .sup stream, so only other image formats are burned in.
@@ -557,7 +562,18 @@ def decideFor(
         dolbyVisionReshape=bool(context.hardwareInfo and context.hardwareInfo.dolbyVisionFilter),
         dolbyVisionMaxHeight=quality.dolbyVisionMaxHeight(context.hardwareInfo),
         contentFactor=contentFactor,
+        serverAudio=serverAudio,
     )
+
+
+def serverAudioSettings(body: "SessionRequest", isTrack: bool, listen: bool) -> Optional[Dict[str, Any]]:
+    """The full audio settings of a request's serverAudio, or None without it. 422 when they are not valid."""
+    if body.serverAudio is None or isTrack or listen:
+        return None
+    try:
+        return player_settings.audioSettings(body.serverAudio)
+    except player_settings.PlayerSettingsError as error:
+        raise HTTPException(status_code=422, detail=str(error))
 
 
 def pickVersion(context: ChoiceContext, files: List[Dict[str, Any]], body: Any, listen: bool) -> Dict[str, Any]:
@@ -630,18 +646,29 @@ async def createSession(
     limit, remote, hardwareInfo = context.limit, context.remote, context.hardwareInfo
     streams, audio, subtitles, subtitle = tracksFor(context, row, body, isTrack)
     contentFactor = await nightPrepStore.factorFor(conn, row["id"], row.get("file_size"))
+    serverAudioWanted = serverAudioSettings(body, isTrack, listen)
+    loudness = await mediaLoudness.loudnessFor(conn, row["id"], audio.get("index") if audio else None)
+    audioPlan = None
+    if serverAudioWanted is not None and audio is not None:
+        audioPlan = server_audio.buildAudioPlan(
+            serverAudioWanted,
+            audio.get("channels"),
+            audio.get("channelLayout"),
+            loudness["integrated"] if loudness else None,
+        )
     try:
         if listen:
             subtitle = None
             chosen = playbackDecision.decideListen(audio, caps, canTranscode=context.canTranscode)
         else:
-            chosen = decideFor(context, row, audio, subtitle, isTrack, contentFactor)
+            chosen = decideFor(context, row, audio, subtitle, isTrack, contentFactor, audioPlan)
     except playbackDecision.PlaybackRefused as refusal:
         raise HTTPException(status_code=refusal.status, detail=refusal.reason)
 
-    # A night prep copy this device plays as it is replaces a conversion.
+    # A night prep copy this device plays as it is replaces a conversion. Its audio is not the one
+    # the viewer's server audio settings ask for.
     playPath = None
-    if not listen and chosen.method == playbackDecision.METHOD_TRANSCODE:
+    if not listen and audioPlan is None and chosen.method == playbackDecision.METHOD_TRANSCODE:
         copy = await nightPrepStore.readyCopy(conn, row["id"], row.get("file_size"))
         copyDecision = nightPrepPlan.decideCopy(
             chosen, copy, row, audio, caps, maxHeight=limit.maxHeight, maxBitrate=limit.maxBitrate
@@ -743,6 +770,10 @@ async def createSession(
         "fonts": fonts,
         "fontVersion": fontVersion,
         "burnSubtitle": burn,
+        # The subtitle selected when the session started, which a screenshot draws by default.
+        "activeSubtitle": (
+            {**subtitleRecordEntry(subtitle), "apiIndex": subtitle["apiIndex"]} if subtitle is not None else None
+        ),
         "listen": listen,
     }
     record["clientAddress"] = clientAddress(request)
@@ -779,6 +810,7 @@ async def createSession(
         if series and series[0] in show_preferences.SERIES_TYPES
         else None
     )
+    titleSettings = showStored.get("player_settings") if series else None
     spoilerFree = False
     if profile.get("spoiler_free") and body.mediaType in ("episode", "anime_episode"):
         progress = await watch_progress.progressFor(conn, profile["id"], [(body.mediaType, body.mediaId)])
@@ -803,6 +835,8 @@ async def createSession(
                 "width": video.get("width"),
                 "height": video.get("height"),
                 "hdrType": row.get("hdr_type"),
+                # Frames per second, which frame stepping moves by.
+                "frameRate": video.get("fps") or row.get("video_fps"),
             }
             if video
             else None
@@ -811,6 +845,12 @@ async def createSession(
         "fontsUrl": f"/stream/{playSessionId}/fonts?t={token}" if fonts else None,
         "fonts": playbackFonts.fontLinks(currentUser.id, row["id"], fontVersion, fonts) if fonts else [],
         "subtitleStyle": subtitle_style.profileStyle(profile),
+        # The profile's player settings with the title's remembered override on top.
+        "playerSettings": player_settings.effectiveSettings(profile.get("player_settings"), titleSettings),
+        "playerSettingsRemembered": player_settings.titleOverride(titleSettings) is not None,
+        # The measured loudness of the selected audio track, or null before it is measured.
+        "loudness": loudness,
+        "eqPresets": player_settings.storedPresets(profile.get("eq_presets")),
         "chapters": [
             {"start": chapter.get("start"), "end": chapter.get("end"), "title": chapter.get("title")}
             for chapter in row.get("chapters") or []
@@ -995,6 +1035,9 @@ class ShowPreferencesBody(BaseModel):
     audioLanguage: Optional[str] = Field(None, max_length=16)
     # Null forgets the stored subtitle choice.
     subtitle: Optional[ShowSubtitleChoice] = None
+    # A partial {audio, picture} override of the profile's player settings for the title. A leaf
+    # sent as null goes back to the profile's value, and null forgets the whole override.
+    playerSettings: Optional[Dict[str, Any]] = None
 
 
 ShowPreferenceKind = Literal["show", "anime", "episode", "anime_episode", "movie"]
@@ -1055,6 +1098,16 @@ async def saveShowPreferences(
         changes.update(
             show_preferences.subtitleChanges(body.subtitle.model_dump() if body.subtitle is not None else None)
         )
+    if "playerSettings" in body.model_fields_set:
+        if body.playerSettings is None:
+            changes["player_settings"] = None
+        else:
+            try:
+                checked = player_settings.checkChanges(body.playerSettings, player_settings.TITLE_SECTIONS)
+            except player_settings.PlayerSettingsError as error:
+                raise HTTPException(status_code=422, detail=str(error))
+            current = (await show_preferences.load(conn, profile["id"], showType, showId)).get("player_settings")
+            changes["player_settings"] = player_settings.mergeStored(current, checked, player_settings.TITLE_SECTIONS)
     stored = await show_preferences.save(conn, profile["id"], showType, showId, changes)
     return show_preferences.describe(stored, showType, showId, bool(profile.get("autoplay_next", True)))
 

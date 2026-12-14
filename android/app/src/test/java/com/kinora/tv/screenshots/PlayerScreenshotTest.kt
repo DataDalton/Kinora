@@ -17,11 +17,16 @@ import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.unit.dp
 import coil3.SingletonImageLoader
 import com.github.takahirom.roborazzi.captureRoboImage
+import com.kinora.tv.core.api.ApiException
 import com.kinora.tv.core.model.ArrivingEntry
 import com.kinora.tv.core.model.ArrivingEpisode
 import com.kinora.tv.core.model.ArrivingList
+import com.kinora.tv.core.model.AudioSettings
 import com.kinora.tv.core.model.Bookmark
 import com.kinora.tv.core.model.CinemaTrailer
+import com.kinora.tv.core.model.EqPreset
+import com.kinora.tv.core.model.EqPresets
+import com.kinora.tv.core.model.EqSettings
 import com.kinora.tv.core.model.LyricsLine
 import com.kinora.tv.core.model.PartialReadiness
 import com.kinora.tv.core.model.PartyChatMessage
@@ -36,6 +41,7 @@ import com.kinora.tv.core.model.PartyQueueView
 import com.kinora.tv.core.model.PartyReaction
 import com.kinora.tv.core.model.PartyRules
 import com.kinora.tv.core.model.PartyState
+import com.kinora.tv.core.model.PictureSettings
 import com.kinora.tv.core.model.PlaybackAudioTrack
 import com.kinora.tv.core.model.PlaybackChapter
 import com.kinora.tv.core.model.PlaybackMediaInfo
@@ -45,6 +51,8 @@ import com.kinora.tv.core.model.PlaybackSessionStats
 import com.kinora.tv.core.model.PlaybackSubtitleTrack
 import com.kinora.tv.core.model.PlaybackVersion
 import com.kinora.tv.core.model.PlaybackVideoInfo
+import com.kinora.tv.core.model.PlayerSettings
+import com.kinora.tv.core.model.ShowPreferences
 import com.kinora.tv.core.model.StatsOutput
 import com.kinora.tv.core.model.StatsSourceVideo
 import com.kinora.tv.core.model.StoredReaction
@@ -65,12 +73,16 @@ import com.kinora.tv.player.PartyClosingBanner
 import com.kinora.tv.player.PartyOverlay
 import com.kinora.tv.player.PartyPanelState
 import com.kinora.tv.player.PartyStartState
+import com.kinora.tv.player.AudioOutputView
+import com.kinora.tv.player.AudioRouting
+import com.kinora.tv.player.PendingAudio
 import com.kinora.tv.player.PlayerMenuActions
 import com.kinora.tv.player.PlayerPagePanel
 import com.kinora.tv.player.PlayerUiState
 import com.kinora.tv.player.PlayerViewModel
 import com.kinora.tv.player.ReplayOverlay
 import com.kinora.tv.player.StatsCorner
+import com.kinora.tv.player.SubtitleStyles
 import com.kinora.tv.player.StatsHistory
 import com.kinora.tv.player.StatsView
 import com.kinora.tv.player.SubtitleSearchState
@@ -82,9 +94,12 @@ import com.kinora.tv.ui.components.LocalLibraryAccess
 import com.kinora.tv.ui.components.LocalWatchChrome
 import com.kinora.tv.ui.components.RemoteImage
 import com.kinora.tv.ui.components.WatchChrome
+import com.kinora.tv.ui.describeError
 import com.kinora.tv.ui.theme.KinoraTheme
 import com.kinora.tv.ui.theme.Overscan
 import kotlinx.coroutines.flow.MutableSharedFlow
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -276,6 +291,110 @@ class PlayerScreenshotTest {
     fun playerVersions() {
         showPlayer(playerState(), MenuPage.VERSIONS)
         save("tv-player-versions")
+    }
+
+    /** The episode of [playerState] with its show, so the title switch shows. */
+    private fun showState(): PlayerUiState = playerState().let { state ->
+        state.copy(session = state.session!!.copy(showPreferences = ShowPreferences("show", 70)))
+    }
+
+    /** The audio settings page with clear dialog, night mode and an equalizer preset on. */
+    @Test
+    fun playerAudioSettings() {
+        val audio = AudioSettings(dialog = "medium", night = "light", leveling = true, eq = EqSettings("voice", EqPresets.BUILT_IN.getValue("voice")))
+        val state = showState().copy(playerSettings = PlayerSettings(audio = audio), settingsRemembered = true)
+        showPlayer(state, MenuPage.SOUND)
+        save("tv-player-audio-settings")
+    }
+
+    /** The cost notice before processing turns on for an Atmos track passed through to a TV on ARC. */
+    @Test
+    fun playerAudioCost() {
+        val output = AudioOutputView(passthrough = true, atmos = true, stereoOnly = true, offersKeepSurround = true)
+        val pending = PendingAudio(AudioSettings(night = "strong"), AudioRouting.costs(output), offersKeepSurround = true, canDecode = true)
+        showPlayer(playerState().copy(audioOutput = output, pendingAudio = pending), MenuPage.SOUND)
+        save("tv-player-audio-cost")
+    }
+
+    @Test
+    fun playerEqualizer() {
+        val bands = EqPresets.BUILT_IN.getValue("bassBoost")
+        val state = playerState().copy(playerSettings = PlayerSettings(audio = AudioSettings(eq = EqSettings("bassBoost", bands))))
+        showPlayer(state, MenuPage.EQUALIZER)
+        save("tv-player-equalizer")
+    }
+
+    /** The picture page with changed brightness, contrast, saturation and shape. */
+    @Test
+    fun playerPicture() {
+        val picture = PictureSettings(brightness = 10, contrast = -5, saturation = 20, aspect = PictureSettings.ASPECT_ZOOM)
+        val state = showState().copy(playerSettings = PlayerSettings(picture = picture))
+        showPlayer(state, MenuPage.PICTURE)
+        save("tv-player-picture")
+    }
+
+    @Test
+    fun audioAndPicturePagesHaveResetAndRemember() {
+        val sound = menuItems(MenuPage.SOUND, showState(), noActions) {}
+        assertTrue(sound.any { it.title == "Reset audio settings" })
+        assertTrue(sound.any { it.title == "Remember for this show" })
+        assertTrue(sound.filter { it.adjust != null }.size >= 5)
+        val picture = menuItems(MenuPage.PICTURE, showState(), noActions) {}
+        assertTrue(picture.any { it.title == "Reset picture settings" })
+        assertTrue(picture.any { it.title == "Remember for this show" })
+    }
+
+    /** A full preset list shows the save row as a note, and every saved preset has a remove row. */
+    @Test
+    fun equalizerPresetLimitAndRemoval() {
+        val bands = List(EqPresets.BAND_COUNT) { 1.5 }
+        val full = (1..EqPresets.MAX_CUSTOM).map { EqPreset(id = "p$it", name = "Mine $it", bands = bands) }
+        val custom = PlayerSettings(audio = AudioSettings(eq = EqSettings(EqPresets.CUSTOM, List(EqPresets.BAND_COUNT) { 3.0 })))
+        val fullItems = menuItems(MenuPage.EQUALIZER, showState().copy(playerSettings = custom, eqPresets = full), noActions) {}
+        val save = fullItems.single { it.title == "Save as a custom preset" }
+        assertTrue(save.heading)
+        assertEquals(PlayerViewModel.EQ_LIST_FULL, save.description)
+        assertEquals(EqPresets.MAX_CUSTOM, fullItems.count { it.title.startsWith("Remove Mine") })
+        val roomy = menuItems(MenuPage.EQUALIZER, showState().copy(playerSettings = custom, eqPresets = full.take(3)), noActions) {}
+        assertFalse(roomy.single { it.title == "Save as a custom preset" }.heading)
+        val failed = showState().copy(playerSettings = custom, eqStatus = "Too many presets")
+        assertTrue(menuItems(MenuPage.EQUALIZER, failed, noActions) {}.any { it.title == "Too many presets" })
+    }
+
+    @Test
+    fun subtitleStylePageMovesTextLeftToRight() {
+        val centered = menuItems(MenuPage.SUBTITLE_STYLE, playerState(), noActions) {}.single { it.title == "Left to right" }
+        assertEquals("Centered", centered.value ?: centered.description)
+        val moved = playerState().copy(subtitleStyle = SubtitleStyles.toJson(mapOf("horizontalPercent" to "25")))
+        val row = menuItems(MenuPage.SUBTITLE_STYLE, moved, noActions) {}.single { it.title == "Left to right" }
+        assertEquals("25% from the left", row.value ?: row.description)
+        assertTrue(row.adjust != null)
+    }
+
+    @Test
+    fun boxControlsShowOnlyWithTheBox() {
+        val plain = menuItems(MenuPage.SUBTITLE_STYLE, playerState(), noActions) {}
+        assertTrue(plain.none { it.title == "Box color" || it.title == "Box opacity" })
+        val boxed = playerState().copy(subtitleStyle = SubtitleStyles.toJson(mapOf("background" to "box", "boxColor" to "#0000ff", "boxOpacity" to "60")))
+        val items = menuItems(MenuPage.SUBTITLE_STYLE, boxed, noActions) {}
+        assertEquals("Blue", items.single { it.title == "Box color" }.value)
+        assertEquals("60%", items.single { it.title == "Box opacity" }.value)
+        assertTrue(items.single { it.title == "Box opacity" }.adjust != null)
+    }
+
+    @Test
+    fun flatEqualizerReadsOff() {
+        val sound = menuItems(MenuPage.SOUND, playerState(), noActions) {}.single { it.title == "Equalizer" }
+        assertEquals("Off", sound.description)
+        val tuned = playerState().copy(playerSettings = PlayerSettings(audio = AudioSettings(eq = EqSettings("voice", EqPresets.BUILT_IN.getValue("voice")))))
+        assertEquals("Voice", menuItems(MenuPage.SOUND, tuned, noActions) {}.single { it.title == "Equalizer" }.description)
+        assertTrue(menuItems(MenuPage.EQUALIZER, playerState(), noActions) {}.any { it.title == "Flat (off)" })
+    }
+
+    @Test
+    fun aRefusedPresetSaveShowsTheServerReason() {
+        assertEquals("Too many presets", describeError(ApiException(422, "Too many presets"), "The preset could not be saved."))
+        assertEquals("The preset could not be saved.", describeError(ApiException(422, null), "The preset could not be saved."))
     }
 
     /** Timed lyrics mark the line at the playing position and keep it in view. */

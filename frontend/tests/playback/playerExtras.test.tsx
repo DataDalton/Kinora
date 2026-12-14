@@ -217,6 +217,26 @@ describe("sleep timer", () => {
 		expect(onDone).toHaveBeenCalledTimes(1);
 		expect(result.current.timer).toBeNull();
 	});
+
+	test("the hook reads no clock until a timer is chosen, so a page with it can be built ahead of time", () => {
+		const clock = vi.spyOn(Date, "now");
+		try {
+			const { result } = renderHook(() =>
+				useSleepTimer({
+					position: 0,
+					endPosition: null,
+					onDone: () => {},
+				}),
+			);
+			expect(clock).not.toHaveBeenCalled();
+			expect(result.current.state.secondsLeft).toBeNull();
+			act(() => result.current.chooseMinutes(15));
+			expect(clock).toHaveBeenCalled();
+			expect(result.current.state.secondsLeft).toBe(15 * 60);
+		} finally {
+			clock.mockRestore();
+		}
+	});
 });
 
 describe("ambient light", () => {

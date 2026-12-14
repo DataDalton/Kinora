@@ -9,11 +9,16 @@ import type {
 	SubtitleStyle,
 } from "@/lib/api/subtitles";
 import {
+	boxBackground,
+	cueFontFamily,
+	cuePreviewBottomShare,
 	SUBTITLE_BACKGROUND_LABELS,
 	SUBTITLE_COLORS,
 	SUBTITLE_POSITION_LABELS,
 	SUBTITLE_SIZE_LABELS,
+	sizeRatioOf,
 } from "@/lib/playback/subtitles/style";
+import SubtitleShapeControls from "@/components/player/SubtitleShapeControls";
 
 function optionsOf<T extends string>(
 	labels: Record<T, string>,
@@ -29,6 +34,9 @@ const BACKGROUND_OPTIONS = optionsOf<SubtitleBackground>(
 	SUBTITLE_BACKGROUND_LABELS,
 );
 const POSITION_OPTIONS = optionsOf<SubtitlePosition>(SUBTITLE_POSITION_LABELS);
+
+// Height of the preview picture in pixels.
+const PREVIEW_HEIGHT = 120;
 
 // Preview text heights in pixels per size.
 const PREVIEW_FONT_PX: Record<SubtitleSize, number> = {
@@ -66,24 +74,33 @@ export default function SubtitleStyleSection({
 			<div
 				className="relative rounded-lg overflow-hidden flex justify-center"
 				style={{
-					height: 120,
+					height: PREVIEW_HEIGHT,
 					backgroundImage:
 						"linear-gradient(135deg, #1f2937, #111827 60%, #374151)",
 					alignItems: "flex-end",
-					paddingBottom: style.position === "raised" ? 40 : 12,
+					paddingBottom:
+						typeof style.positionPercent === "number"
+							? Math.round(
+									cuePreviewBottomShare(
+										style.position,
+										style.positionPercent,
+									) * PREVIEW_HEIGHT,
+								)
+							: style.position === "raised"
+								? 40
+								: 12,
 				}}
 				aria-hidden="true"
 			>
 				<span
 					style={{
 						color: style.color,
-						fontSize: PREVIEW_FONT_PX[style.size],
+						fontSize:
+							PREVIEW_FONT_PX[style.size] * sizeRatioOf(style),
+						fontFamily: cueFontFamily(style),
 						lineHeight: 1.25,
 						padding: "2px 6px",
-						backgroundColor:
-							style.background === "box"
-								? "rgba(0, 0, 0, 0.75)"
-								: "transparent",
+						backgroundColor: boxBackground(style),
 						textShadow:
 							style.background === "shadow"
 								? "0 0 4px #000, 0 0 2px #000, 1px 1px 2px #000"
@@ -116,6 +133,14 @@ export default function SubtitleStyleSection({
 						className={dropdownClass}
 					/>
 				</div>
+			</div>
+			<div className="space-y-2">
+				<p className="font-medium">Font and size</p>
+				<SubtitleShapeControls
+					style={style}
+					onChange={onChange}
+					dropdownClass={dropdownClass}
+				/>
 			</div>
 			<div className="space-y-2">
 				<p className="font-medium">Background</p>

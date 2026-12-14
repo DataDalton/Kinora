@@ -9,34 +9,49 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.util.Util
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import com.kinora.tv.core.api.ApiException
+import com.kinora.tv.core.api.KinoraJson
 import com.kinora.tv.core.api.NoServerException
 import com.kinora.tv.core.api.UnexpectedResponseException
+import com.kinora.tv.core.model.AudioSettings
 import com.kinora.tv.core.model.Bookmark
 import com.kinora.tv.core.model.BookmarkCreate
 import com.kinora.tv.core.model.CinemaTrailer
 import com.kinora.tv.core.model.ClipCreate
+import com.kinora.tv.core.model.EqPreset
+import com.kinora.tv.core.model.EqPresetEdits
+import com.kinora.tv.core.model.EqPresets
+import com.kinora.tv.core.model.EqSettings
+import com.kinora.tv.core.model.Leveling
 import com.kinora.tv.core.model.MediaTypes
+import com.kinora.tv.core.model.MusicSettings
 import com.kinora.tv.core.model.PartyMember
 import com.kinora.tv.core.model.PartyReaction
 import com.kinora.tv.core.model.PartySnapshot
 import com.kinora.tv.core.model.PlaybackNextItem
 import com.kinora.tv.core.model.PlaybackSession
 import com.kinora.tv.core.model.PlaybackSubtitleTrack
+import com.kinora.tv.core.model.PictureSettings
+import com.kinora.tv.core.model.PlayerSettings
+import com.kinora.tv.core.model.StreamLoudness
 import com.kinora.tv.core.model.ProgressReport
 import com.kinora.tv.core.model.RemoteNextItem
 import com.kinora.tv.core.model.RemoteSkip
@@ -51,6 +66,7 @@ import com.kinora.tv.core.model.TrackLyrics
 import com.kinora.tv.core.model.ViewerProfile
 import com.kinora.tv.core.music.GainPlan
 import com.kinora.tv.core.music.MusicPreferences
+import com.kinora.tv.core.playback.AudioOutputInfo
 import com.kinora.tv.core.party.PartyPlayer
 import com.kinora.tv.core.party.PartyRoom
 import com.kinora.tv.core.party.PartyRoomView
@@ -59,6 +75,9 @@ import com.kinora.tv.core.playback.EpisodeFlowPrefs
 import com.kinora.tv.core.playback.EpisodeFlowState
 import com.kinora.tv.core.playback.FileHealthReporter
 import com.kinora.tv.core.playback.FlowAction
+import com.kinora.tv.core.playback.FrameStep
+import com.kinora.tv.core.playback.MusicOrder
+import com.kinora.tv.core.playback.PlaybackSpeeds
 import com.kinora.tv.core.playback.OffsetTarget
 import com.kinora.tv.core.playback.ProgressReporter
 import com.kinora.tv.core.playback.ReportedMedia
@@ -68,6 +87,7 @@ import com.kinora.tv.core.playback.SleepState
 import com.kinora.tv.core.playback.SleepTimer
 import com.kinora.tv.core.playback.StreamChoice
 import com.kinora.tv.core.playback.SubtitleDelays
+import com.kinora.tv.core.playback.SubtitleOffsets
 import com.kinora.tv.core.playback.TrackLabels
 import com.kinora.tv.core.playback.formatTimecode
 import com.kinora.tv.core.playback.seekLabel
@@ -75,6 +95,10 @@ import com.kinora.tv.core.remote.PresenceSource
 import com.kinora.tv.core.remote.RemotePlayerControls
 import com.kinora.tv.core.remote.asPresenceTransport
 import com.kinora.tv.core.remote.dispatchRemoteCommand
+import com.kinora.tv.player.audio.DecodeSwitchSink
+import com.kinora.tv.player.audio.SoundAudioProcessor
+import com.kinora.tv.player.audio.SoundConfig
+import com.kinora.tv.ui.describeError
 import com.kinora.tv.ui.parties.PartiesViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -89,18 +113,20 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import java.io.IOException
+import kotlin.random.Random
 
 /** One variant of an adaptive stream as the quality menu lists it. trackIndex is its place in the video group. */
 data class VideoVariant(val trackIndex: Int, val height: Int?, val bitrate: Int?)
 
 /** The brief notice in the middle of the picture after a seek, volume, play or pause. */
 data class Feedback(val kind: Kind, val label: String, val detail: String? = null, val seekTarget: Double? = null) {
-    enum class Kind { REWIND, FORWARD, PLAY, PAUSE, VOLUME, MUTE, SPEED, CAPTIONS, BOOKMARK }
+    enum class Kind { REWIND, FORWARD, PLAY, PAUSE, VOLUME, MUTE, SPEED, CAPTIONS, BOOKMARK, SCREENSHOT }
 }
 
 data class PlayerUiState(
@@ -169,6 +195,20 @@ data class PlayerUiState(
     /** Whether this account may host a watch party of the item, and the start dialog's choices. */
     val canHost: Boolean = false,
     val partyStart: PartyStartState = PartyStartState(),
+    /** The audio, picture and music settings in use, and whether the title keeps its own. */
+    val playerSettings: PlayerSettings = PlayerSettings(),
+    val settingsRemembered: Boolean = false,
+    /** The profile's custom equalizer presets. */
+    val eqPresets: List<EqPreset> = emptyList(),
+    /** Where the sound goes, and an audio change waiting for the viewer to accept what it costs. */
+    val audioOutput: AudioOutputView = AudioOutputView(),
+    val pendingAudio: PendingAudio? = null,
+    /** What the last screenshot did, shown on the screenshot rows. */
+    val screenshotStatus: String? = null,
+    /** The answer to the last change of the custom equalizer presets, such as why a save failed. */
+    val eqStatus: String? = null,
+    /** The width over the height of the video as drawn, 0 before the first frame. */
+    val videoAspect: Float = 0f,
 ) {
     /** A song, which plays on into the next track of the queue without a gap. */
     val isMusic: Boolean get() = session?.media?.mediaType == MediaTypes.TRACK
@@ -230,6 +270,39 @@ class PlayerViewModel(
     private var loadedFileKey: String? = null
     private val delays = SubtitleDelays(services.playback::saveSubtitleOffset, viewModelScope) { syncSubtitleOffset() }
     private val gainProcessor = GainAudioProcessor()
+    private val soundProcessor = SoundAudioProcessor()
+
+    /** The sink that turns passthrough off while the audio settings need decoded sound, set as the player is built. */
+    private var decodeSink: DecodeSwitchSink? = null
+
+    /** The audio route read with the last session request, and the audio codecs this TV decodes. */
+    private var audioRoute: AudioOutputInfo? = null
+    private var audioDecoders: Set<String> = emptySet()
+
+    /** True while the playing track goes to the TV or receiver untouched. */
+    private var passthroughActive = false
+
+    /** The audio settings the server applies to the current session for Keep surround over ARC, null when it applies none. */
+    private var sessionServerAudio: AudioSettings? = null
+    private var serverAudioJob: Job? = null
+
+    /** The loudness of each session's audio stream by play session id, for leveling. */
+    private val loudness = mutableMapOf<String, StreamLoudness?>()
+
+    /** The item whose settings the state holds, so a new session of the same item keeps the viewer's changes. */
+    private var settingsKey: String? = null
+    private var musicLoaded = false
+    private var effectsOn = false
+    private val saver = PlayerSettingsSaver(services.reportScope, services.client.api)
+
+    /** The song queue and the songs heard in this pass of a shuffle. */
+    private var musicQueueIds: List<Long> = emptyList()
+    private var musicPlayed: Set<Long> = emptySet()
+
+    /** The end of the last song while the next fades in, and the share of the volume the next song has reached. */
+    private var tail: CrossfadeTail? = null
+    private var fadeInJob: Job? = null
+    private var crossfadeFactor = 1.0
 
     /** ReplayGain plans by play session id, and the session whose audio the decoder reads now. */
     private val gainPlans = mutableMapOf<String, GainPlan>()
@@ -308,6 +381,7 @@ class PlayerViewModel(
         player.addListener(PlayerEvents())
         player.addAnalyticsListener(GainSwitcher())
         player.addAnalyticsListener(BandwidthListener())
+        player.addAnalyticsListener(AudioRouteListener())
         viewModelScope.launch { positionLoop() }
         viewModelScope.launch { subtitleTools.search.collect { search -> state.update { it.copy(subtitleSearch = search) } } }
         viewModelScope.launch { subtitleTools.sync.collect { sync -> state.update { it.copy(subtitleSync = sync) } } }
@@ -336,15 +410,18 @@ class PlayerViewModel(
     private fun buildPlayer(): ExoPlayer {
         // Media3 sends AC3, E-AC3, Atmos, TrueHD and DTS untouched when the audio route takes
         // them, and decodes them otherwise. Float output stays off so passthrough is never skipped.
+        // The decode switch turns passthrough off only while the audio settings process the sound.
         val renderers = object : DefaultRenderersFactory(app) {
             override fun buildAudioSink(
                 context: android.content.Context,
                 enableFloatOutput: Boolean,
                 enableAudioTrackPlaybackParams: Boolean,
-            ): AudioSink = DefaultAudioSink.Builder(context)
-                .setEnableFloatOutput(false)
-                .setAudioProcessors(arrayOf(gainProcessor))
-                .build()
+            ): AudioSink = DecodeSwitchSink(
+                DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(false)
+                    .setAudioProcessors(arrayOf(gainProcessor, soundProcessor))
+                    .build(),
+            ).also { decodeSink = it }
         }.setEnableDecoderFallback(true)
         val attributes = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build()
         return ExoPlayer.Builder(app, renderers)
@@ -407,9 +484,23 @@ class PlayerViewModel(
         state.update { it.copy(loading = true, error = null) }
         val request = item
         viewModelScope.launch {
-            val capabilities = withContext(Dispatchers.Default) { DeviceProbe.capabilities(app) }
+            val capabilities = withContext(Dispatchers.Default) {
+                audioRoute = DeviceProbe.audioRoute(app)
+                audioDecoders = DeviceProbe.audioDecoders()
+                DeviceProbe.capabilities(app)
+            }
+            val serverAudio = if (request.mediaType == MediaTypes.TRACK) null else AudioRouting.serverAudioFor(settingsFor(request), audioRoute)
             val created = try {
-                val body = SessionRequest(request.mediaType, request.mediaId, request.fileId, startPosition, choice, capabilities, rememberVersion)
+                val body = SessionRequest(
+                    request.mediaType,
+                    request.mediaId,
+                    request.fileId,
+                    startPosition,
+                    choice,
+                    capabilities,
+                    rememberVersion,
+                    serverAudio,
+                )
                 if (request.whileDownloading && request.mediaType != MediaTypes.TRACK) {
                     openPartial(body) { seq == requestSeq }
                 } else {
@@ -429,8 +520,14 @@ class PlayerViewModel(
                 }
                 return@launch
             }
-            attach(created, choice)
+            attach(created, choice, serverAudio = serverAudio)
         }
+    }
+
+    /** The settings a session request for the item goes with, the ones in use for the same item, else the profile's. */
+    private fun settingsFor(request: PlayerRequest): PlayerSettings {
+        if (settingsKey == "${request.mediaType}:${request.mediaId}") return state.value.playerSettings
+        return profile()?.playerSettings ?: PlayerSettings()
     }
 
     /**
@@ -509,14 +606,18 @@ class PlayerViewModel(
      * Shows a session. continuing marks the next song, which already plays from the playlist,
      * so the player keeps its stream.
      */
-    private fun attach(session: PlaybackSession, choice: StreamChoice, continuing: Boolean = false) {
+    private fun attach(session: PlaybackSession, choice: StreamChoice, continuing: Boolean = false, serverAudio: AudioSettings? = null) {
         reporter?.stop()
         val server = services.client.server.value ?: return
         if (!continuing) dropUpcoming()
         val selected = session.subtitleTracks.firstOrNull { it.index == session.selectedSubtitleIndex }
         val textIndex = selected?.takeIf { it.drawnByPlayer }?.index
         val queued = playQueue.next(session.media.mediaType, session.media.mediaId)
-        val next = if (room != null) null else queued?.let { PlaybackNextItem(it.mediaType, it.mediaId, it.title) } ?: session.next
+        val next = when {
+            room != null -> null
+            session.media.mediaType == MediaTypes.TRACK -> musicNext(session, advance = true)
+            else -> queued?.let { PlaybackNextItem(it.mediaType, it.mediaId, it.title) } ?: session.next
+        }
         // A part of an episode in several files goes on with the next part, so no next item card shows for it.
         val nextCard = next.takeIf { session.nextPartFileId == null }
         val music = session.media.mediaType == MediaTypes.TRACK
@@ -556,7 +657,14 @@ class PlayerViewModel(
         loadSubtitle()
         loadSecondSubtitle()
         loadGain(session)
+        adoptSettings(session)
+        loudness[session.playSessionId] = session.loudness
         if (!continuing) {
+            sessionServerAudio = serverAudio
+            passthroughActive = false
+            applyPicture(allowReprepare = false)
+            applyAudio(allowReprepare = false)
+            applyMusicMode()
             player.setMediaSource(StreamSources.build(session, server, dataSources), (session.startPosition * 1000).toLong())
             player.prepare()
             player.playWhenReady = room?.view?.value?.let { it.ended != null || !it.state.paused } ?: true
@@ -601,6 +709,7 @@ class PlayerViewModel(
 
     /** Opens another item in this player, the next episode or one a remote asked for. */
     fun load(mediaType: String, mediaId: Long, position: Double?) {
+        endCrossfade()
         reporter?.stop()
         reporter = null
         health?.stop()
@@ -671,6 +780,7 @@ class PlayerViewModel(
             }
             upcoming = created
             loadGain(created)
+            loudness[created.playSessionId] = created.loudness
             player.addMediaSource(StreamSources.build(created, server, dataSources))
         }
     }
@@ -682,7 +792,16 @@ class PlayerViewModel(
             reportedPosition = finished?.duration?.takeIf { it > 0 } ?: reportedPosition
             reportedPaused = true
             previous.onEnded()
-            previous.stop()
+            // The finished song's stream stays open while its end fades out on the crossfade player.
+            val fading = tail?.let { (state.value.playerSettings.music.crossfadeSeconds + 1) * 1000L }
+            if (fading == null) {
+                previous.stop()
+            } else {
+                viewModelScope.launch {
+                    delay(fading)
+                    previous.stop()
+                }
+            }
         }
         reporter = null
         while (player.currentMediaItemIndex > 0) player.removeMediaItem(0)
@@ -1001,6 +1120,7 @@ class PlayerViewModel(
     }
 
     fun pause() {
+        endCrossfade()
         player.pause()
         showFeedback(Feedback(Feedback.Kind.PAUSE, "Pause"))
         room?.userAction(PartyRoom.REASON_PAUSE)
@@ -1060,7 +1180,7 @@ class PlayerViewModel(
     /** The chosen volume, lowered by the sleep timer while it fades. */
     private fun applyVolume() {
         val current = state.value
-        player.volume = if (current.muted) 0f else (current.volume * sleepFactor).toFloat()
+        player.volume = if (current.muted) 0f else (current.volume * sleepFactor * crossfadeFactor).toFloat()
     }
 
     // Sleep timer
@@ -1176,7 +1296,7 @@ class PlayerViewModel(
     /** Changes one part of the text subtitle style and saves it to the profile, as the web player does. */
     override fun setSubtitleStyle(key: String, value: String) {
         val updated = state.value.effectiveSubtitleStyle + (key to value)
-        val json = JsonObject(updated.mapValues { JsonPrimitive(it.value) })
+        val json = SubtitleStyles.toJson(updated)
         state.update { it.copy(subtitleStyle = json) }
         val profileId = profile()?.id ?: return
         services.reportScope.launch {
@@ -1186,6 +1306,447 @@ class PlayerViewModel(
                 // The style applies to this player even when the profile could not be saved.
             }
         }
+    }
+
+    // Audio, picture and music settings
+
+    /**
+     * Takes the settings of a new item from its session, the profile's settings merged with the
+     * title's override. A new session of the same item, such as after a quality change, keeps
+     * the settings in use, and so do the songs that follow each other. The music settings
+     * belong to the profile and stay as they are once read.
+     */
+    private fun adoptSettings(session: PlaybackSession) {
+        val media = session.media
+        val key = "${media.mediaType}:${media.mediaId}"
+        val songAfterSong = media.mediaType == MediaTypes.TRACK && settingsKey?.startsWith("${MediaTypes.TRACK}:") == true
+        val presets = session.eqPresets.ifEmpty { profile()?.eqPresets.orEmpty() }
+        if (settingsKey != key && !songAfterSong) {
+            val base = (session.playerSettings ?: profile()?.playerSettings ?: PlayerSettings()).normalized()
+            val music = if (musicLoaded) state.value.playerSettings.music else base.music
+            musicLoaded = true
+            state.update {
+                it.copy(
+                    playerSettings = base.copy(music = music),
+                    settingsRemembered = session.playerSettingsRemembered,
+                    pendingAudio = null,
+                    screenshotStatus = null,
+                    eqStatus = null,
+                    eqPresets = presets,
+                )
+            }
+        } else {
+            state.update { it.copy(eqPresets = presets) }
+        }
+        settingsKey = key
+    }
+
+    /** Applies new settings at once and saves them, to the title while it remembers its own, else to the profile. */
+    private fun applySettings(next: PlayerSettings, save: Boolean = true) {
+        val previous = state.value.playerSettings
+        state.update { it.copy(playerSettings = next, pendingAudio = null) }
+        if (next.audio != previous.audio) applyAudio(allowReprepare = true)
+        if (next.picture != previous.picture) applyPicture(allowReprepare = true)
+        if (next.music != previous.music) {
+            applyMusicMode()
+            refreshMusicNext()
+        }
+        if (!save) return
+        val profileId = profile()?.id
+        if (next.audio != previous.audio || next.picture != previous.picture) {
+            val target = titleTarget()
+            if (state.value.settingsRemembered && target != null) {
+                saver.saveTitle(target.first, target.second, next.titleOverrideJson())
+            } else if (profileId != null) {
+                val blocks = next.titleOverrideJson()
+                saver.saveProfile(profileId, blocks)
+            }
+        }
+        if (next.music != previous.music && profileId != null) {
+            val music = KinoraJson.encodeToJsonElement(MusicSettings.serializer(), next.music)
+            saver.saveProfile(profileId, JsonObject(mapOf("music" to music)))
+        }
+    }
+
+    /** The show, anime or movie the title's own settings are kept under, null for a song or an extra. */
+    private fun titleTarget(): Pair<String, Long>? {
+        val session = state.value.session ?: return null
+        session.showPreferences?.let { return it.showType to it.showId }
+        return if (session.media.mediaType == MediaTypes.MOVIE) MediaTypes.MOVIE to session.media.mediaId else null
+    }
+
+    /** The sound chain's settings for a session's audio. A session the server processes keeps only the delay here. */
+    private fun soundConfigFor(playSessionId: String?): SoundConfig {
+        val audio = state.value.playerSettings.audio
+        if (sessionServerAudio != null) return SoundConfig(AudioSettings(delayMs = audio.delayMs))
+        return SoundConfig(audio, Leveling.gainDb(audio.leveling, playSessionId?.let(loudness::get)))
+    }
+
+    private fun updateSound() = soundProcessor.setConfig(soundConfigFor(audioSessionId ?: state.value.session?.playSessionId))
+
+    /**
+     * Puts the audio settings on the player. Passthrough turns off while processing is on and on
+     * again once it is off, a downmix that changes the channel count configures the sink again,
+     * and a change while Keep surround over ARC is on opens a session with it. allowReprepare is
+     * false while a session is about to start, which prepares the player anyway.
+     */
+    private fun applyAudio(allowReprepare: Boolean) {
+        val settings = state.value.playerSettings
+        val music = state.value.session?.media?.mediaType == MediaTypes.TRACK
+        val wanted = if (music) null else AudioRouting.serverAudioFor(settings, audioRoute)
+        if (allowReprepare && state.value.session != null && wanted != sessionServerAudio) scheduleServerAudioSession()
+        updateSound()
+        val sink = decodeSink
+        val decode = AudioRouting.shouldDecode(settings.audio, sessionServerAudio != null)
+        var reprepare = false
+        if (sink != null && sink.decodeOnly != decode) {
+            sink.decodeOnly = decode
+            reprepare = if (decode) passthroughActive else player.audioFormat?.sampleMimeType in BITSTREAM_MIMES
+        }
+        val configured = soundProcessor.configuredOutputChannels
+        if (!passthroughActive && configured > 0 && soundProcessor.outputChannelsFor(soundConfigFor(null)) != configured) reprepare = true
+        if (reprepare && allowReprepare) reprepare()
+        refreshAudioOutput()
+    }
+
+    /** Opens a session at the current position once audio changes rest, with the settings Keep surround over ARC sends. */
+    private fun scheduleServerAudioSession() {
+        serverAudioJob?.cancel()
+        serverAudioJob = viewModelScope.launch {
+            delay(SERVER_AUDIO_DELAY_MILLIS)
+            openSession(state.value.choice, player.currentPosition / 1000.0)
+        }
+    }
+
+    /** Prepares the player again at the same place, so the renderers read the sink's formats and the effects anew. */
+    private fun reprepare() {
+        if (player.mediaItemCount == 0 || player.playbackState == Player.STATE_IDLE) return
+        val index = player.currentMediaItemIndex
+        val position = player.currentPosition
+        val playing = player.playWhenReady
+        player.stop()
+        player.seekTo(index, position)
+        player.prepare()
+        player.playWhenReady = playing
+    }
+
+    private fun refreshAudioOutput() {
+        val session = state.value.session ?: return
+        val track = session.audioTracks.firstOrNull { it.index == session.selectedAudioIndex } ?: session.audioTracks.singleOrNull()
+        val view = AudioRouting.view(
+            track,
+            player.audioFormat?.sampleMimeType,
+            passthroughActive,
+            audioRoute,
+            audioDecoders,
+            sessionServerAudio != null,
+        )
+        if (view != state.value.audioOutput) state.update { it.copy(audioOutput = view) }
+    }
+
+    /**
+     * Puts the color settings on the video as effects. The first effect needs the player
+     * prepared again, after that they change in place. Songs and listen mode have no picture.
+     */
+    private fun applyPicture(allowReprepare: Boolean) {
+        val current = state.value
+        val effects = if (current.isVideo && current.session?.listen != true) PictureLook.effects(current.playerSettings.picture) else emptyList()
+        val on = effects.isNotEmpty()
+        if (!on && !effectsOn) return
+        player.setVideoEffects(effects)
+        val turnedOn = on && !effectsOn
+        effectsOn = on
+        if (turnedOn && allowReprepare) reprepare()
+    }
+
+    /** Puts repeat on the player for a song. Repeat every song with nothing queued repeats the one song. */
+    private fun applyMusicMode() {
+        if (!state.value.isMusic || room != null) return
+        val music = state.value.playerSettings.music
+        val one = music.repeat == MusicSettings.REPEAT_ONE ||
+            (music.repeat == MusicSettings.REPEAT_ALL && state.value.nextItem == null)
+        player.repeatMode = if (one) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        state.update { it.copy(loop = one) }
+    }
+
+    /**
+     * The song after the session's in the queue by the music settings, or the server's next song
+     * when the queue does not hold it. advance marks the session's song as heard for the shuffle.
+     */
+    private fun musicNext(session: PlaybackSession, advance: Boolean): PlaybackNextItem? {
+        val entries = playQueue.entries.value.filter { it.mediaType == MediaTypes.TRACK }
+        val ids = entries.map { it.mediaId }
+        val current = session.media.mediaId
+        if (current !in ids) return session.next
+        if (ids != musicQueueIds) {
+            musicQueueIds = ids
+            musicPlayed = setOf(current)
+        } else if (advance) {
+            musicPlayed = MusicOrder.afterPlaying(ids, musicPlayed, current)
+        }
+        val music = state.value.playerSettings.music
+        val nextId = MusicOrder.next(ids, current, music, musicPlayed, Random::nextInt) ?: return null
+        val entry = entries.first { it.mediaId == nextId }
+        return PlaybackNextItem(MediaTypes.TRACK, entry.mediaId, entry.title)
+    }
+
+    /** Picks the next song again after the repeat or shuffle changed, and drops a queued song that no longer follows. */
+    private fun refreshMusicNext() {
+        val session = state.value.session ?: return
+        if (!state.value.isMusic || room != null) return
+        val next = musicNext(session, advance = false)
+        if (next == state.value.nextItem) return
+        state.update { it.copy(nextItem = next) }
+        if (upcoming != null && upcoming?.media?.mediaId != next?.mediaId) {
+            val after = player.currentMediaItemIndex + 1
+            if (player.mediaItemCount > after) player.removeMediaItems(after, player.mediaItemCount)
+            dropUpcoming()
+        }
+        applyMusicMode()
+    }
+
+    /**
+     * Starts the crossfade into the queued song once the playing one is within the crossfade of
+     * its end. The main player moves on to the next song and fades it in, and [CrossfadeTail]
+     * plays the rest of this one fading out.
+     */
+    private fun maybeCrossfade(session: PlaybackSession, position: Double, duration: Double) {
+        val seconds = state.value.playerSettings.music.crossfadeSeconds
+        if (!state.value.isMusic || seconds <= 0 || tail != null || room != null || !player.isPlaying) return
+        if (player.repeatMode != Player.REPEAT_MODE_OFF || upcoming == null) return
+        if (player.mediaItemCount <= player.currentMediaItemIndex + 1) return
+        val left = duration - position
+        if (left > seconds || left < MIN_CROSSFADE_SECONDS) return
+        val server = services.client.server.value ?: return
+        tail = CrossfadeTail(
+            app,
+            viewModelScope,
+            session,
+            server,
+            dataSources,
+            player.currentPosition,
+            gainPlans[session.playSessionId] ?: GainPlan.NONE,
+            soundConfigFor(session.playSessionId),
+            player.volume,
+            left,
+        ) { tail = null }
+        crossfadeFactor = 0.0
+        applyVolume()
+        player.seekToNextMediaItem()
+        fadeInJob?.cancel()
+        fadeInJob = viewModelScope.launch {
+            val steps = (left * 1000 / FADE_STEP_MILLIS).toInt().coerceAtLeast(1)
+            for (step in 1..steps) {
+                delay(FADE_STEP_MILLIS)
+                crossfadeFactor = Crossfade.fadeIn(step.toDouble() / steps).toDouble()
+                applyVolume()
+            }
+            crossfadeFactor = 1.0
+            applyVolume()
+        }
+    }
+
+    /** Ends a crossfade at once, with the next song at full volume. */
+    private fun endCrossfade() {
+        tail?.release()
+        tail = null
+        fadeInJob?.cancel()
+        fadeInJob = null
+        if (crossfadeFactor != 1.0) {
+            crossfadeFactor = 1.0
+            applyVolume()
+        }
+    }
+
+    override fun changeAudio(transform: (AudioSettings) -> AudioSettings) {
+        val settings = state.value.playerSettings
+        val audio = transform(settings.audio).normalized()
+        if (audio == settings.audio) return
+        val output = state.value.audioOutput
+        val throughServer = AudioRouting.serverAudioFor(settings.copy(audio = audio), audioRoute) != null
+        if (settings.audio.isOff && !audio.isOff && output.passthrough && !throughServer) {
+            val costs = AudioRouting.costs(output)
+            if (costs.isNotEmpty()) {
+                state.update { it.copy(pendingAudio = PendingAudio(audio, costs, output.offersKeepSurround, output.canDecode)) }
+                return
+            }
+        }
+        applySettings(settings.copy(audio = audio))
+    }
+
+    override fun confirmAudio() {
+        val pending = state.value.pendingAudio ?: return
+        applySettings(state.value.playerSettings.copy(audio = pending.audio))
+    }
+
+    override fun keepSurroundInstead() {
+        val pending = state.value.pendingAudio ?: return
+        applySettings(state.value.playerSettings.copy(audio = pending.audio.copy(keepSurroundOverArc = true)))
+    }
+
+    override fun cancelAudio() = state.update { it.copy(pendingAudio = null) }
+
+    override fun resetAudio() = applySettings(state.value.playerSettings.copy(audio = AudioSettings()))
+
+    override fun selectEqPreset(preset: String) {
+        val bands = EqPresets.bandsOf(preset, state.value.eqPresets) ?: return
+        changeAudio { it.copy(eq = EqSettings(preset, bands)) }
+    }
+
+    override fun setEqBand(index: Int, gainDb: Double) {
+        if (index !in 0 until EqPresets.BAND_COUNT) return
+        changeAudio { audio ->
+            val bands = audio.eq.normalized().bands.toMutableList().also { it[index] = steppedGain(gainDb) }
+            audio.copy(eq = EqSettings(EqPresets.presetFor(bands, state.value.eqPresets), bands))
+        }
+    }
+
+    /** Saves the bands as a new custom preset named Custom and a number, and picks it. A full list saves nothing. */
+    override fun saveEqPreset() {
+        val existing = state.value.eqPresets
+        val name = EqPresetEdits.nextName(existing)
+        val list = EqPresetEdits.withAdded(existing, name, state.value.playerSettings.audio.eq.bands)
+        if (list == null) {
+            state.update { it.copy(eqStatus = EQ_LIST_FULL) }
+            return
+        }
+        sendEqPresets(list, "The preset could not be saved.") { saved ->
+            saved.lastOrNull { it.name == name }?.let { selectEqPreset(it.presetId) }
+            "Saved as $name"
+        }
+    }
+
+    /** Removes a custom preset from the profile. Bands in use stay as they are, as a custom setting. */
+    override fun deleteEqPreset(presetId: String) {
+        val removed = state.value.eqPresets.firstOrNull { it.presetId == presetId } ?: return
+        sendEqPresets(EqPresetEdits.without(state.value.eqPresets, presetId), "The preset could not be removed.") { saved ->
+            val audio = state.value.playerSettings.audio
+            if (audio.eq.preset == presetId) {
+                changeAudio { it.copy(eq = EqSettings(EqPresets.presetFor(it.eq.bands, saved), it.eq.bands)) }
+            }
+            "Removed ${removed.name}"
+        }
+    }
+
+    /** Sends the profile's whole preset list and shows the answer, the server's reason when it refuses. */
+    private fun sendEqPresets(list: JsonArray, failure: String, onSaved: (List<EqPreset>) -> String) {
+        val profileId = profile()?.id
+        if (profileId == null) {
+            state.update { it.copy(eqStatus = failure) }
+            return
+        }
+        state.update { it.copy(eqStatus = "Saving") }
+        viewModelScope.launch {
+            val saved = try {
+                services.client.api.updateProfile(profileId, JsonObject(mapOf("eqPresets" to list))).eqPresets
+            } catch (error: IOException) {
+                state.update { it.copy(eqStatus = describeError(error, failure)) }
+                return@launch
+            }
+            state.update { it.copy(eqPresets = saved) }
+            val status = onSaved(saved)
+            state.update { it.copy(eqStatus = status) }
+        }
+    }
+
+    override fun changePicture(transform: (PictureSettings) -> PictureSettings) {
+        val settings = state.value.playerSettings
+        val picture = transform(settings.picture).normalized()
+        if (picture != settings.picture) applySettings(settings.copy(picture = picture))
+    }
+
+    override fun resetPicture() = applySettings(state.value.playerSettings.copy(picture = PictureSettings()))
+
+    override fun changeMusic(transform: (MusicSettings) -> MusicSettings) {
+        val settings = state.value.playerSettings
+        val music = transform(settings.music).normalized()
+        if (music != settings.music) applySettings(settings.copy(music = music))
+    }
+
+    /**
+     * Keeps the audio and picture settings with the title, or forgets them. Forgetting goes back
+     * to the profile's settings, read fresh from the server.
+     */
+    override fun setSettingsRemembered(remembered: Boolean) {
+        val target = titleTarget() ?: return
+        state.update { it.copy(settingsRemembered = remembered) }
+        if (remembered) {
+            saver.saveTitle(target.first, target.second, state.value.playerSettings.titleOverrideJson())
+            return
+        }
+        saver.forgetTitle(target.first, target.second)
+        viewModelScope.launch {
+            val profileSettings = try {
+                services.client.api.activeProfile().playerSettings
+            } catch (_: IOException) {
+                return@launch
+            }
+            val current = state.value.playerSettings
+            applySettings(profileSettings.normalized().copy(music = current.music), save = false)
+        }
+    }
+
+    // Frame step and screenshots
+
+    /** Seeks exactly frames frames on from the frame showing, at the session's frame rate, and pauses. */
+    override fun stepFrame(frames: Int) {
+        val session = state.value.session ?: return
+        if (!state.value.isVideo || frames == 0) return
+        endCrossfade()
+        if (player.playWhenReady) {
+            player.pause()
+            room?.userAction(PartyRoom.REASON_PAUSE)
+        }
+        val fps = FrameStep.fps(session.video?.frameRate)
+        val target = FrameStep.targetMs(player.currentPosition, fps, frames)
+        player.setSeekParameters(SeekParameters.EXACT)
+        seekPlayer(target / 1000.0)
+        room?.userAction(PartyRoom.REASON_SEEK)
+        val frame = FrameStep.frameAt(target, fps)
+        showFeedback(
+            Feedback(
+                if (frames < 0) Feedback.Kind.REWIND else Feedback.Kind.FORWARD,
+                if (frames < 0) "Previous frame" else "Next frame",
+                "${formatTimecode(target / 1000.0)} · frame $frame",
+            ),
+        )
+    }
+
+    /** Saves the frame playing now from the original file to the account's screenshots. */
+    override fun takeScreenshot(subtitles: Boolean) {
+        val session = state.value.session ?: return
+        val position = player.currentPosition / 1000.0
+        state.update { it.copy(screenshotStatus = "Saving the frame") }
+        viewModelScope.launch {
+            val status = try {
+                val showing = state.value.textSubtitleIndex ?: state.value.burnedSubtitle?.index
+                services.playback.screenshot(session.playSessionId, position, subtitles && showing != null, showing)
+                "Saved to Screenshots"
+            } catch (error: IOException) {
+                (error as? ApiException)?.detail ?: "The screenshot could not be saved."
+            }
+            state.update { it.copy(screenshotStatus = status) }
+            showFeedback(Feedback(Feedback.Kind.SCREENSHOT, status, formatTimecode(position)))
+        }
+    }
+
+    // Remote buttons
+
+    /** Moves the drawn subtitle's delay by deltaMs from a remote button and shows where it is. */
+    fun nudgeSubtitleDelayFromRemote(deltaMs: Int) {
+        val index = state.value.textSubtitleIndex
+        if (index == null) {
+            showFeedback(Feedback(Feedback.Kind.CAPTIONS, "No subtitle to move"))
+            return
+        }
+        val offset = if (deltaMs == 0) delays.set(index, 0) else delays.nudge(index, deltaMs)
+        showFeedback(Feedback(Feedback.Kind.CAPTIONS, "Subtitle delay", SubtitleOffsets.format(offset)))
+    }
+
+    /** One speed step faster or slower from a remote button. */
+    fun stepSpeed(direction: Int) {
+        if (room != null) return
+        setSpeed(if (direction == 0) 1f else PlaybackSpeeds.step(state.value.speed, direction))
     }
 
     // Bookmarks and clips
@@ -1650,6 +2211,7 @@ class PlayerViewModel(
                 )
             }
             if (actions.isNotEmpty()) run(actions)
+            maybeCrossfade(session, position, duration)
             replayReactions(position)
             tickSleep(session, position, duration)
             if (state.value.isMusic && duration > 0 && duration - position <= PREFETCH_LEAD_SECONDS) prefetchNext(session)
@@ -1702,6 +2264,7 @@ class PlayerViewModel(
     }
 
     override fun onCleared() {
+        endCrossfade()
         statsJob?.cancel()
         partialJob?.cancel()
         room?.stop()
@@ -1846,6 +2409,11 @@ class PlayerViewModel(
 
         override fun onTracksChanged(tracks: Tracks) = applyTrackSelection(tracks)
 
+        override fun onVideoSizeChanged(videoSize: VideoSize) {
+            val aspect = if (videoSize.height > 0) videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height else 0f
+            if (aspect != state.value.videoAspect) state.update { it.copy(videoAspect = aspect) }
+        }
+
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             val next = upcoming ?: return
             if (mediaItem?.mediaId != next.playSessionId) return
@@ -1872,6 +2440,16 @@ class PlayerViewModel(
             val id = timeline.getWindow(eventTime.windowIndex, Timeline.Window()).mediaItem.mediaId
             audioSessionId = id
             gainProcessor.setPlan(gainPlans[id] ?: GainPlan.NONE)
+            updateSound()
+            refreshAudioOutput()
+        }
+    }
+
+    /** Notes whether the audio track the sink opened carries decoded sound or passes through. */
+    private inner class AudioRouteListener : AnalyticsListener {
+        override fun onAudioTrackInitialized(eventTime: AnalyticsListener.EventTime, audioTrackConfig: AudioSink.AudioTrackConfig) {
+            passthroughActive = !Util.isEncodingLinearPcm(audioTrackConfig.encoding)
+            refreshAudioOutput()
         }
     }
 
@@ -1903,13 +2481,36 @@ class PlayerViewModel(
         private const val COUNTDOWN_TICK_MILLIS = 1000L
         private const val CLIP_POLL_MILLIS = 2000L
 
-        /** The speeds of the speed page, the same as the web player. */
-        val SPEEDS = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
+        /** The speeds of the speed page, a quarter apart from 0.25 to 3, the same as the web player. */
+        val SPEEDS = PlaybackSpeeds.ALL
 
         /** Clip lengths in seconds the clip page offers, up to the account's limit. */
         val CLIP_LENGTHS = listOf(5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 300, 600)
 
-        fun speedLabel(speed: Float): String = if (speed == 1f) "Normal" else "${speed.toString().removeSuffix(".0")}x"
+        fun speedLabel(speed: Float): String = PlaybackSpeeds.label(speed)
+
+        /** How far a press of the remote's subtitle delay buttons moves the subtitle. */
+        const val DELAY_KEY_STEP_MS = 100
+
+        /** How long audio changes rest before a Keep surround over ARC session opens with them. */
+        private const val SERVER_AUDIO_DELAY_MILLIS = 1200L
+
+        /** The shortest end of a song worth a crossfade. */
+        private const val MIN_CROSSFADE_SECONDS = 1.0
+        /** Audio formats a sink can pass through as a bitstream, the ones decoding replaces. */
+        private val BITSTREAM_MIMES = setOf(
+            MimeTypes.AUDIO_AC3,
+            MimeTypes.AUDIO_E_AC3,
+            MimeTypes.AUDIO_E_AC3_JOC,
+            MimeTypes.AUDIO_AC4,
+            MimeTypes.AUDIO_DTS,
+            MimeTypes.AUDIO_DTS_HD,
+            MimeTypes.AUDIO_TRUEHD,
+        )
+        /** Shown when a save would pass the server's preset limit. */
+        val EQ_LIST_FULL = "The list is full at ${EqPresets.MAX_CUSTOM} presets. Remove one first."
+
+        private const val FADE_STEP_MILLIS = 50L
 
         /**
          * Where a clip starts and how long it runs. It ends or starts at the moment and stays

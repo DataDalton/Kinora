@@ -14,6 +14,7 @@ import {
 	MUSIC_LIBRARY_KEY,
 	type LyricsLine,
 } from "@/lib/api/musicLibrary";
+import { MusicOptionsRow } from "@/components/player/MusicOptionsMenu";
 import { ListeningPanel } from "./ItemListening";
 import ReplayGainSetting from "./ReplayGainSetting";
 
@@ -126,8 +127,8 @@ export default function NowPlayingView({
 	watch = false,
 }: {
 	onClose: () => void;
-	// Room left below for the bar, in pixels.
-	bottomOffset: number;
+	// Room left below for the bar, as pixels or as a CSS length.
+	bottomOffset: number | string;
 	className?: string;
 	watch?: boolean;
 }) {
@@ -140,13 +141,15 @@ export default function NowPlayingView({
 	}, []);
 	if (!current) return null;
 	const focus = watch ? "watch-focus " : "";
+	const bottom =
+		typeof bottomOffset === "number" ? `${bottomOffset}px` : bottomOffset;
 
 	return (
 		<div
 			role="dialog"
 			aria-label="Now playing"
 			className={`fixed top-0 left-0 right-0 z-40 bg-card text-card-foreground border-b-2 border-border shadow-2xl flex flex-col ${className}`}
-			style={{ bottom: bottomOffset }}
+			style={{ bottom }}
 		>
 			<div className="flex items-center gap-2 px-4 py-3 border-b border-border">
 				<p className="flex-1 text-sm font-medium text-muted-foreground">
@@ -164,7 +167,7 @@ export default function NowPlayingView({
 				</button>
 			</div>
 			<div
-				className="flex-1 flex flex-col md:flex-row gap-6 p-6"
+				className="now-playing-body flex-1 flex flex-col md:flex-row gap-6 p-6"
 				style={{ minHeight: 0 }}
 			>
 				<div
@@ -230,6 +233,10 @@ export default function NowPlayingView({
 							</p>
 						)}
 					</div>
+					<MusicOptionsRow
+						focusClass={focus}
+						bottomOffset={`calc(${bottom} + 8px)`}
+					/>
 					<ListeningPanel
 						key={current.id}
 						kind="track"
@@ -244,7 +251,7 @@ export default function NowPlayingView({
 					</div>
 				</div>
 				<div
-					className="flex-1 min-w-0 flex flex-col"
+					className="now-playing-lyrics flex-1 min-w-0 flex flex-col"
 					style={{ minHeight: 0 }}
 				>
 					<LyricsView

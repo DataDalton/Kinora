@@ -57,6 +57,7 @@ import {
 import PlayPauseIcon from "./PlayPauseIcon";
 import { readStatsSetting, storeStatsSetting } from "./statsSetting";
 import { useSubtitles } from "./useSubtitles";
+import { useSubtitleDrag } from "./useSubtitleDrag";
 import { useModalDismiss } from "@/hooks/useModalDismiss";
 import { useMusicPlayer } from "./MusicPlayerContext";
 import {
@@ -70,7 +71,10 @@ import {
 	type PlaybackSubtitleTrack,
 	type ShowPreferencesUpdate,
 } from "@/lib/api/playback";
-import { CUE_TARGET_ATTRIBUTE } from "@/lib/playback/subtitles/style";
+import {
+	CUE_TARGET_ATTRIBUTE,
+	SUBTITLE_CENTER_PERCENT,
+} from "@/lib/playback/subtitles/style";
 import {
 	clampOffset,
 	formatOffset,
@@ -123,6 +127,14 @@ import SecondSubtitle from "./SecondSubtitle";
 import { useAmbientLight } from "./useAmbientLight";
 import { useSleepTimer } from "./useSleepTimer";
 import { useVideoMediaSession } from "./useVideoMediaSession";
+import { usePlayerSettings } from "./usePlayerSettings";
+import type { MoreView } from "./PlayerMenus";
+import { levelingGainDb } from "@/lib/api/playerSettings";
+import { VideoAudioGraph } from "@/lib/playback/videoAudioGraph";
+import { aspectStyle, pictureFilter } from "@/lib/playback/picture";
+import { frameRateOf, stepFrame } from "@/lib/playback/frameStep";
+import { downloadScreenshot, takeScreenshot } from "@/lib/api/screenshots";
+import { apiErrorMessage } from "@/lib/apiError";
 
 // Panels and overlays that open on request. Their code loads apart from the player, and
 // preloadPanels fetches it once the player is idle so the first open does not wait.
@@ -211,6 +223,8 @@ const VOLUME_STEP = 0.05;
 const CONTROLS_HIDE_MS = 3000;
 // Time the subtitle delay notice stays after a [ or ] key press.
 const OFFSET_NOTICE_MS = 1500;
+// Time a screenshot notice stays, long enough to read a failure.
+const SCREENSHOT_NOTICE_MS = 4000;
 // A second tap on the same side within this time seeks, on touch screens.
 const DOUBLE_TAP_MS = 300;
 // A touch held on the picture this long plays at HOLD_SPEED_RATE until it lifts.
@@ -229,6 +243,9 @@ const STALL_GRACE_MS = 600;
 // Shortest time between two automatic renewals of an expired session, so a session that
 // keeps failing shows its error instead of renewing in a loop.
 const SESSION_RENEW_GAP_MS = 60_000;
+// Shortest time between two automatic restarts after the browser gave up decoding, so a
+// stream it cannot decode at all shows its error instead of restarting in a loop.
+const DECODE_RESTART_GAP_MS = 60_000;
 
 type TapZone = "left" | "middle" | "right";
 
@@ -454,6 +471,8 @@ export default function VideoPlayer({
 	whileDownloading = false,
 }: VideoPlayerProps) {
 	const videoRef = useRef<HTMLVideoElement>(null);
+	// Plays the audio options through Web Audio. The element stays out of it at the defaults.
+	const [audioGraph] = useState(() => new VideoAudioGraph());
 	// Play and pause for remote commands and handoffs, reading the element when they run.
 	const playVideo = useCallback(
 		() => applyMediaPlayback(videoRef.current, "play"),
@@ -574,6 +593,22 @@ export default function VideoPlayer({
 		onTrackReady: showAddedTrack,
 	});
 	const subtitleTracks = subtitles.tracks;
+	// Text subtitles can be dragged around on the picture. The style saves once the
+	// drag settles, the way its height slider does.
+	const subtitleStyle = subtitles.style;
+	const saveSubtitleStyle = subtitles.saveStyle;
+	const subtitleDrag = useSubtitleDrag({
+		videoRef,
+		enabled: subtitles.renderMode === "vtt" && textSubtitleIndex !== null,
+		style: subtitleStyle,
+		clearancePx: controlsShown ? bottomBarHeight : 0,
+		onPlace: (positionPercent, horizontalPercent) =>
+			void saveSubtitleStyle({
+				...subtitleStyle,
+				positionPercent,
+				horizontalPercent,
+			}),
+	});
 	const [isFullscreen, setIsFullscreen] = useState(false);
 	const hydrated = useIsHydrated();
 	const pipAvailable =
@@ -701,6 +736,9 @@ export default function VideoPlayer({
 	// shows the stream's own message.
 	const sessionRef = useRef<PlaybackSession | null>(null);
 	const renewedAtRef = useRef(0);
+	const decodeRestartAtRef = useRef(0);
+	// Opens a new session at the given position with the request of the latest render.
+	const restartStreamRef = useRef<(position?: number) => void>(() => {});
 	const recoverStreamRef = useRef<
 		(failed: PlaybackSession, message: string) => void
 	>(() => {});
@@ -714,6 +752,11 @@ export default function VideoPlayer({
 	}, [openSession, request]);
 	useEffect(() => {
 		sessionRef.current = session;
+		restartStreamRef.current = (position) => {
+			setLoading(true);
+			setErrorMessage(null);
+			void openSession(request, position);
+		};
 		recoverStreamRef.current = (failed, message) => {
 			const video = videoRef.current;
 			const position =
@@ -845,12 +888,28 @@ export default function VideoPlayer({
 		});
 		reporterRef.current = reporter;
 		statsSourceRef.current = null;
+		audioGraph.prepareSource(video, session.streamUrl);
 		attachStream(video, session, {
 			startPosition: session.startPosition,
-			onFatalError: (message, status) => {
+			onFatalError: (message, status, decode) => {
 				if (cancelled) return;
 				if (status === 410) {
 					recoverStreamRef.current(session, message);
+					return;
+				}
+				// Quick seeks can leave the decoder in a state it does not recover from. A new
+				// session at the same position starts it clean, once per gap.
+				const now = Date.now();
+				if (
+					decode &&
+					now - decodeRestartAtRef.current >= DECODE_RESTART_GAP_MS
+				) {
+					decodeRestartAtRef.current = now;
+					restartStreamRef.current(
+						Number.isFinite(video.currentTime)
+							? video.currentTime
+							: undefined,
+					);
 					return;
 				}
 				setErrorMessage(message);
@@ -893,7 +952,7 @@ export default function VideoPlayer({
 			if (reporterRef.current === reporter) reporterRef.current = null;
 			detach?.();
 		};
-	}, [session]);
+	}, [session, audioGraph]);
 
 	// Media element events drive the visible state.
 	useEffect(() => {
@@ -1052,12 +1111,66 @@ export default function VideoPlayer({
 		},
 	});
 	const sleepFactor = sleep.state.volumeFactor;
+
+	// The audio and picture settings, saved to the profile or the title as they change.
+	const playerSettings = usePlayerSettings(session);
+	const audioSettings = playerSettings.settings.audio;
+	const pictureSettings = playerSettings.settings.picture;
+	const levelingDb = audioSettings.leveling
+		? levelingGainDb(session?.loudness)
+		: 0;
+	const playingAudioTrack =
+		session?.audioTracks.find(
+			(track) => track.index === session.selectedAudioIndex,
+		) ??
+		session?.audioTracks[0] ??
+		null;
+	const trackChannels = playingAudioTrack?.channels ?? 2;
+	const audioCopied =
+		session?.method === "direct" || session?.method === "remux";
+	// The volume, the sleep fade and the audio options. The graph is asked to start right
+	// after a change, which follows the click that made it.
 	useEffect(() => {
 		const video = videoRef.current;
 		if (!video) return;
-		video.volume = volume * sleepFactor;
-		video.muted = muted;
-	}, [volume, muted, sleepFactor]);
+		// Converted audio has at most the channels this device reported.
+		const channels = audioCopied
+			? trackChannels
+			: Math.min(
+					trackChannels,
+					capabilitiesRef.current?.maxAudioChannels ?? 2,
+				);
+		audioGraph.apply(video, {
+			audio: audioSettings,
+			channels,
+			levelingDb,
+			volume: volume * sleepFactor,
+			muted,
+		});
+		audioGraph.activate();
+	}, [
+		audioGraph,
+		audioSettings,
+		audioCopied,
+		trackChannels,
+		levelingDb,
+		volume,
+		muted,
+		sleepFactor,
+	]);
+	useEffect(() => {
+		const video = videoRef.current;
+		const activate = () => audioGraph.activate();
+		const names = ["pointerdown", "keydown"];
+		for (const name of names)
+			document.addEventListener(name, activate, { capture: true });
+		video?.addEventListener("play", activate);
+		return () => {
+			for (const name of names)
+				document.removeEventListener(name, activate, { capture: true });
+			video?.removeEventListener("play", activate);
+		};
+	}, [audioGraph]);
 
 	useEffect(() => {
 		const video = videoRef.current;
@@ -1136,13 +1249,15 @@ export default function VideoPlayer({
 		[duration],
 	);
 
-	// Seeks by the given seconds and shows the amount and where it lands.
+	// Seeks by the given seconds and shows the distance it moved and where it lands. A skip
+	// at the start or the end moves less than asked, or not at all, and shows only that.
 	const skip = useCallback(
 		(seconds: number) => {
 			const video = videoRef.current;
 			if (!video) return;
-			seekTo(video.currentTime + seconds);
-			showSeek(seconds, video.currentTime);
+			const from = video.currentTime;
+			seekTo(from + seconds);
+			showSeek(video.currentTime - from);
 		},
 		[seekTo, showSeek],
 	);
@@ -1153,7 +1268,7 @@ export default function VideoPlayer({
 			const video = videoRef.current;
 			const from = video?.currentTime ?? 0;
 			seekTo(seconds);
-			if (video) showSeek(video.currentTime - from, video.currentTime);
+			if (video) showSeek(video.currentTime - from);
 		},
 		[seekTo, showSeek],
 	);
@@ -1332,6 +1447,21 @@ export default function VideoPlayer({
 		[],
 	);
 
+	// The player's size, for the picture shapes that set the video's own box.
+	const [playerSize, setPlayerSize] = useState({ width: 0, height: 0 });
+	useEffect(() => {
+		const root = rootRef.current;
+		if (!root || typeof ResizeObserver === "undefined") return;
+		const observer = new ResizeObserver(() =>
+			setPlayerSize({
+				width: root.clientWidth,
+				height: root.clientHeight,
+			}),
+		);
+		observer.observe(root);
+		return () => observer.disconnect();
+	}, []);
+
 	// Loop plays the item again from the start when it ends.
 	const [loop, setLoop] = useState(false);
 	useEffect(() => {
@@ -1487,6 +1617,30 @@ export default function VideoPlayer({
 		[textSubtitleIndex, subtitles.offsetMs, setSubtitleOffset],
 	);
 
+	// A short notice along the top, such as the outcome of a screenshot.
+	const showNotice = useCallback((text: string, durationMs: number) => {
+		setOffsetNotice(text);
+		if (offsetNoticeTimerRef.current !== null)
+			window.clearTimeout(offsetNoticeTimerRef.current);
+		offsetNoticeTimerRef.current = window.setTimeout(
+			() => setOffsetNotice(null),
+			durationMs,
+		);
+	}, []);
+
+	// Frame step moves a paused video one frame at the stream's frame rate.
+	const frameRate = frameRateOf(session?.video?.frameRate);
+	const stepOneFrame = useCallback(
+		(direction: 1 | -1) => {
+			const video = videoRef.current;
+			if (!video) return;
+			stepFrame(video, direction, frameRate, (time) =>
+				setCurrentTime(time),
+			);
+		},
+		[frameRate],
+	);
+
 	// Escape closes full screen first and leaves the player after that. Popups opened on
 	// top of the player take Escape before it reaches here.
 	useModalDismiss({
@@ -1620,6 +1774,17 @@ export default function VideoPlayer({
 				case ">":
 					stepSpeed(1);
 					break;
+				case ",":
+					stepOneFrame(-1);
+					break;
+				case ".":
+					stepOneFrame(1);
+					break;
+				case "s":
+				case "S":
+					if (session) void captureScreenshot();
+					else handled = false;
+					break;
 				case "i":
 				case "I":
 					toggleStats();
@@ -1720,6 +1885,34 @@ export default function VideoPlayer({
 				!isClientRendered(track),
 		)?.index ?? textSubtitleIndex;
 	const subtitlesOn = shownSubtitleIndex !== null;
+
+	// Takes a screenshot from the original file at the current position, with the showing
+	// subtitle drawn in, keeps it in the user's Screenshots and downloads it.
+	const [screenshotBusy, setScreenshotBusy] = useState(false);
+	const screenshotOffered = !listening && mediaType !== "track";
+	const captureScreenshot = async () => {
+		const video = videoRef.current;
+		if (!session || !video || screenshotBusy || !screenshotOffered) return;
+		setScreenshotBusy(true);
+		showNotice("Taking a screenshot", SCREENSHOT_NOTICE_MS);
+		try {
+			const shot = await takeScreenshot(
+				session.playSessionId,
+				video.currentTime,
+				subtitlesOn,
+				shownSubtitleIndex,
+			);
+			await downloadScreenshot(shot);
+			showNotice("Screenshot downloaded", OFFSET_NOTICE_MS);
+		} catch (failure) {
+			showNotice(
+				apiErrorMessage(failure, "The screenshot could not be taken."),
+				SCREENSHOT_NOTICE_MS,
+			);
+		} finally {
+			setScreenshotBusy(false);
+		}
+	};
 	const shownSubtitle =
 		shownSubtitleIndex === null
 			? null
@@ -1731,7 +1924,7 @@ export default function VideoPlayer({
 	const moreButtonRef = useRef<HTMLButtonElement>(null);
 	const elsewhereButtonRef = useRef<HTMLButtonElement>(null);
 	const [menuAnchorRight, setMenuAnchorRight] = useState(16);
-	const [moreView, setMoreView] = useState<"main" | "speed">("main");
+	const [moreView, setMoreView] = useState<MoreView>("main");
 	const [playOnOpen, setPlayOnOpen] = useState(false);
 	const openBarMenu = (
 		target: "more" | "elsewhere",
@@ -1756,7 +1949,7 @@ export default function VideoPlayer({
 		}
 		setPanel(target);
 	};
-	const openMoreMenu = (view: "main" | "speed") => {
+	const openMoreMenu = (view: MoreView) => {
 		setMoreView(view);
 		openBarMenu("more", moreButtonRef.current, 264);
 	};
@@ -1881,6 +2074,14 @@ export default function VideoPlayer({
 	// Menus open just above the seek bar, which sits higher once the controls wrap.
 	const menuBottom = Math.max(96, bottomBarHeight - 52);
 
+	// Brightness, contrast, saturation and the picture's shape.
+	const videoFilter = pictureFilter(pictureSettings);
+	const videoShape = aspectStyle(
+		pictureSettings.aspect,
+		playerSize.width,
+		playerSize.height,
+	);
+
 	return (
 		<div
 			ref={rootRef}
@@ -1916,6 +2117,12 @@ export default function VideoPlayer({
 			<video
 				ref={videoRef}
 				className="absolute inset-0 w-full h-full object-contain"
+				style={{
+					objectFit: videoShape.objectFit,
+					filter: videoFilter,
+					transform: videoShape.transform,
+					...(videoShape.box ?? {}),
+				}}
 				poster={media?.backdropUrl ?? undefined}
 				autoPlay
 				playsInline
@@ -1987,11 +2194,22 @@ export default function VideoPlayer({
 				ref={surfaceRef}
 				className="absolute inset-0"
 				data-testid="player-surface"
-				style={{ touchAction: "none" }}
+				style={{
+					touchAction: "none",
+					cursor:
+						subtitleDrag.over || subtitleDrag.dragPlace !== null
+							? "move"
+							: undefined,
+				}}
 				onPointerDown={(event) => {
+					subtitleDrag.begin(event);
 					if (event.pointerType === "touch") startHold(event);
 				}}
 				onPointerMove={(event) => {
+					if (subtitleDrag.move(event)) {
+						cancelHoldTimer();
+						return;
+					}
 					if (holdTimerRef.current === null) return;
 					const moved = Math.hypot(
 						event.clientX - holdRef.current.x,
@@ -1999,21 +2217,51 @@ export default function VideoPlayer({
 					);
 					if (moved > HOLD_MOVE_PX) cancelHoldTimer();
 				}}
-				onPointerCancel={endHold}
+				onPointerCancel={(event) => {
+					subtitleDrag.end(event);
+					endHold();
+				}}
 				onPointerUp={(event) => {
+					if (subtitleDrag.end(event)) {
+						endHold();
+						return;
+					}
 					if (event.pointerType !== "touch") return;
 					if (!endHold()) tapSurface(event);
 				}}
 				onClick={() => {
-					if (recentTouch()) return;
+					if (subtitleDrag.swallowsClick() || recentTouch()) return;
 					togglePlay();
 				}}
 				onDoubleClick={() => {
-					if (recentTouch()) return;
+					if (subtitleDrag.swallowsClick() || recentTouch()) return;
 					toggleFullscreen();
 				}}
 			/>
 
+			{subtitleDrag.dragPlace !== null && (
+				<div
+					className="absolute left-0 right-0 pointer-events-none border-t-2 border-dashed border-white/50"
+					style={{
+						bottom: `${subtitleDrag.dragPlace.positionPercent}%`,
+					}}
+					role="status"
+					data-testid="subtitle-drag-guide"
+				>
+					<span
+						className="absolute mt-1 px-3 py-1.5 rounded-full bg-black/70 text-white text-sm font-medium whitespace-nowrap"
+						style={{
+							left: `${subtitleDrag.dragPlace.horizontalPercent ?? SUBTITLE_CENTER_PERCENT}%`,
+							transform: "translateX(-50%)",
+						}}
+					>
+						{subtitleDrag.dragPlace.horizontalPercent === null
+							? "Centered"
+							: `${subtitleDrag.dragPlace.horizontalPercent}% across`}
+						, {subtitleDrag.dragPlace.positionPercent}% up
+					</span>
+				</div>
+			)}
 			{holdSpeed && (
 				<div
 					className="absolute left-0 right-0 flex justify-center pointer-events-none"
@@ -2679,6 +2927,23 @@ export default function VideoPlayer({
 								: null,
 							statsOpen: statsOpen && session !== null,
 							onToggleStats: session ? toggleStats : null,
+							player: session
+								? {
+										settings: playerSettings,
+										titleWord:
+											mediaType === "movie"
+												? "movie"
+												: "show",
+										loudnessKnown: session.loudness != null,
+										chapters: session.chapters ?? [],
+										position: currentTime,
+										onSeek: seekTo,
+										onScreenshot: screenshotOffered
+											? () => void captureScreenshot()
+											: null,
+										screenshotBusy,
+									}
+								: null,
 						}}
 					/>
 				</FadeLayer>

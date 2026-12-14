@@ -200,6 +200,12 @@ async def test_session_fields_per_format(library, viewer):
         "color": "#ffffff",
         "background": "shadow",
         "position": "bottom",
+        "font": "default",
+        "sizePercent": None,
+        "positionPercent": None,
+        "horizontalPercent": None,
+        "boxColor": "#000000",
+        "boxOpacity": 75,
     }
 
 
@@ -379,10 +385,67 @@ async def test_style_through_profile_patch(library, viewer):
             "color": "#ffcc00",
             "background": "box",
             "position": "bottom",
+            "font": "default",
+            "sizePercent": None,
+            "positionPercent": None,
+            "horizontalPercent": None,
+            "boxColor": "#000000",
+            "boxOpacity": 75,
         }
         partial = await api.patch(f"/profiles/{viewer['profileId']}", json={"subtitleStyle": {"position": "raised"}})
         assert partial.json()["subtitleStyle"]["size"] == "huge"
         assert partial.json()["subtitleStyle"]["position"] == "raised"
+        free = await api.patch(
+            f"/profiles/{viewer['profileId']}",
+            json={
+                "subtitleStyle": {
+                    "font": "serif",
+                    "sizePercent": 150,
+                    "positionPercent": 12,
+                    "horizontalPercent": 30,
+                    "boxColor": "#FFFF00",
+                    "boxOpacity": 40,
+                }
+            },
+        )
+        assert free.status_code == 200, free.text
+        assert free.json()["subtitleStyle"] == {
+            "size": "huge",
+            "color": "#ffcc00",
+            "background": "box",
+            "position": "raised",
+            "font": "serif",
+            "sizePercent": 150,
+            "positionPercent": 12,
+            "horizontalPercent": 30,
+            "boxColor": "#ffff00",
+            "boxOpacity": 40,
+        }
+        for wrong in (
+            {"font": "comic"},
+            {"sizePercent": 49},
+            {"sizePercent": 301},
+            {"sizePercent": 1.5},
+            {"positionPercent": -1},
+            {"positionPercent": 101},
+            {"positionPercent": "12"},
+            {"horizontalPercent": -1},
+            {"horizontalPercent": 101},
+            {"horizontalPercent": 30.5},
+            {"boxColor": "yellow"},
+            {"boxOpacity": 101},
+            {"boxOpacity": -1},
+        ):
+            refused = await api.patch(f"/profiles/{viewer['profileId']}", json={"subtitleStyle": wrong})
+            assert refused.status_code == 422, wrong
+        followsPreset = await api.patch(
+            f"/profiles/{viewer['profileId']}", json={"subtitleStyle": {"sizePercent": None, "font": None}}
+        )
+        assert followsPreset.json()["subtitleStyle"]["sizePercent"] is None
+        assert followsPreset.json()["subtitleStyle"]["font"] == "default"
+        assert followsPreset.json()["subtitleStyle"]["positionPercent"] == 12
+        assert followsPreset.json()["subtitleStyle"]["horizontalPercent"] == 30
+        partial = followsPreset
         active = await api.get("/profiles/active")
         assert active.json()["subtitleStyle"]["position"] == "raised"
         session = await startSession(api, "movie", library["film"])
@@ -395,6 +458,9 @@ async def test_style_through_profile_patch(library, viewer):
         ).status_code == 422
         reset = await api.patch(f"/profiles/{viewer['profileId']}", json={"subtitleStyle": None})
         assert reset.json()["subtitleStyle"]["size"] == "medium"
+        assert reset.json()["subtitleStyle"]["positionPercent"] is None
+        assert reset.json()["subtitleStyle"]["horizontalPercent"] is None
+        assert reset.json()["subtitleStyle"]["boxOpacity"] == 75
 
 
 class FakeSubtitle(Subtitle):

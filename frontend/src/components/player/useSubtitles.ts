@@ -29,7 +29,11 @@ import {
 	PROFILES_QUERY_KEY,
 } from "@/lib/api/watch";
 import { apiErrorMessage } from "@/lib/apiError";
-import { adjustCues, cueLineCounter } from "@/lib/playback/subtitles/cueTiming";
+import {
+	adjustCues,
+	cueLineCounter,
+	cueWidthMeter,
+} from "@/lib/playback/subtitles/cueTiming";
 import {
 	clampOffset,
 	OFFSET_SAVE_DELAY_MS,
@@ -40,9 +44,10 @@ import {
 	type SubtitleRenderer,
 } from "@/lib/playback/subtitles/renderers";
 import {
-	CUE_FONT_FAMILY,
 	CUE_LINE_HEIGHT,
+	cueFontFamily,
 	cueFontPixels,
+	cueLineForPercent,
 	cueStyleRules,
 	RAISED_CUE_LINE,
 } from "@/lib/playback/subtitles/style";
@@ -56,6 +61,8 @@ import {
 
 // Time between sync status checks.
 const SYNC_POLL_MS = 1000;
+// Time a size or height slider rests before its value is saved to the profile.
+const STYLE_SAVE_DELAY_MS = 400;
 
 interface SubtitleOptions {
 	videoRef: RefObject<HTMLVideoElement | null>;
@@ -263,9 +270,8 @@ export function useSubtitles({
 	}, []);
 
 	const profileIdRef = useRef<number | null>(null);
-	const saveStyle = useCallback(
+	const persistStyle = useCallback(
 		async (next: SubtitleStyle) => {
-			setStyleOverride(next);
 			setStyleSaving(true);
 			setStyleError(null);
 			try {
@@ -294,6 +300,51 @@ export function useSubtitles({
 		},
 		[queryClient],
 	);
+	// Slider moves of the size and height are saved once the slider settles. Other changes
+	// save at once.
+	const styleRef = useRef(style);
+	useEffect(() => {
+		styleRef.current = style;
+	});
+	const styleSaveTimerRef = useRef<number | null>(null);
+	useEffect(
+		() => () => {
+			if (styleSaveTimerRef.current !== null)
+				window.clearTimeout(styleSaveTimerRef.current);
+		},
+		[],
+	);
+	const saveStyle = useCallback(
+		async (next: SubtitleStyle) => {
+			const previous = styleRef.current;
+			styleRef.current = next;
+			setStyleOverride(next);
+			if (styleSaveTimerRef.current !== null) {
+				window.clearTimeout(styleSaveTimerRef.current);
+				styleSaveTimerRef.current = null;
+			}
+			const sliderOnly =
+				previous.size === next.size &&
+				previous.color === next.color &&
+				previous.background === next.background &&
+				previous.position === next.position &&
+				previous.font === next.font &&
+				previous.boxColor === next.boxColor &&
+				(previous.sizePercent !== next.sizePercent ||
+					previous.positionPercent !== next.positionPercent ||
+					previous.horizontalPercent !== next.horizontalPercent ||
+					previous.boxOpacity !== next.boxOpacity);
+			if (sliderOnly) {
+				styleSaveTimerRef.current = window.setTimeout(() => {
+					styleSaveTimerRef.current = null;
+					void persistStyle(next);
+				}, STYLE_SAVE_DELAY_MS);
+				return;
+			}
+			await persistStyle(next);
+		},
+		[persistStyle],
+	);
 
 	// ::cue rules for the text subtitle style. They apply to the marked video element.
 	const cueRules = cueStyleRules(style);
@@ -309,6 +360,10 @@ export function useSubtitles({
 	// lifts the cues at the bottom above the controls while they show.
 	const raised = style.position === "raised";
 	const textSize = style.size;
+	const sizePercent = style.sizePercent ?? null;
+	const positionPercent = style.positionPercent ?? null;
+	const horizontalPercent = style.horizontalPercent ?? null;
+	const fontFamily = cueFontFamily(style);
 	const vttIndex = renderMode === "vtt" ? (activeTrack?.index ?? null) : null;
 	// A new link replaces the track element, so the cues of the new one are placed again.
 	const vttLink =
@@ -317,19 +372,44 @@ export function useSubtitles({
 		const video = videoRef.current;
 		if (!video || vttIndex === null) return;
 		const adjustmentNow = () => {
-			const fontPx = cueFontPixels(textSize, window.innerHeight);
+			const fontPx = cueFontPixels(
+				textSize,
+				window.innerHeight,
+				sizePercent,
+			);
+			const linePx = fontPx * CUE_LINE_HEIGHT;
 			return {
 				offsetSeconds: offsetMs / 1000,
-				line: raised ? RAISED_CUE_LINE : null,
+				line:
+					positionPercent !== null
+						? cueLineForPercent(
+								positionPercent,
+								video.clientHeight || window.innerHeight,
+								linePx,
+							)
+						: raised
+							? RAISED_CUE_LINE
+							: null,
 				clearance:
 					bottomClearancePx > 0
 						? {
 								bottomPx: bottomClearancePx,
-								linePx: fontPx * CUE_LINE_HEIGHT,
+								linePx,
 								lineCount: cueLineCounter(
 									fontPx,
 									video.clientWidth || window.innerWidth,
-									CUE_FONT_FAMILY,
+									fontFamily,
+								),
+							}
+						: null,
+				horizontal:
+					horizontalPercent !== null
+						? {
+								percent: horizontalPercent,
+								widthShare: cueWidthMeter(
+									fontPx,
+									video.clientWidth || window.innerWidth,
+									fontFamily,
 								),
 							}
 						: null,
@@ -374,6 +454,10 @@ export function useSubtitles({
 		offsetMs,
 		raised,
 		textSize,
+		sizePercent,
+		positionPercent,
+		horizontalPercent,
+		fontFamily,
 		bottomClearancePx,
 		vttLink,
 		sessionId,

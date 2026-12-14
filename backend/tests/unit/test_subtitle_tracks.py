@@ -82,10 +82,58 @@ def test_profile_style_defaults_and_merges():
         "color": "#ffcc00",
         "background": "shadow",
         "position": "bottom",
+        "font": "default",
+        "sizePercent": None,
+        "positionPercent": None,
+        "horizontalPercent": None,
+        "boxColor": "#000000",
+        "boxOpacity": 75,
     }
     assert style.profileStyle({"subtitle_style": '{"position": "raised"}'})["position"] == "raised"
     merged = style.mergedStyle({"size": "large", "color": "#000000"}, {"color": None, "background": "box"})
-    assert merged == {"size": "large", "color": "#ffffff", "background": "box", "position": "bottom"}
+    assert merged == {
+        "size": "large",
+        "color": "#ffffff",
+        "background": "box",
+        "position": "bottom",
+        "font": "default",
+        "sizePercent": None,
+        "positionPercent": None,
+        "horizontalPercent": None,
+        "boxColor": "#000000",
+        "boxOpacity": 75,
+    }
+
+
+def test_profile_style_free_size_position_and_font():
+    stored = {
+        "font": "mono",
+        "sizePercent": 300,
+        "positionPercent": 0,
+        "horizontalPercent": 100,
+        "boxColor": "#112233",
+        "boxOpacity": 0,
+    }
+    assert style.profileStyle({"subtitle_style": stored}) == {**style.DEFAULT_STYLE, **stored}
+    # Values out of range, of the wrong type or unknown fall back to the defaults.
+    broken = {
+        "font": "comic",
+        "sizePercent": 49,
+        "positionPercent": True,
+        "horizontalPercent": 101,
+        "boxColor": "blue",
+        "boxOpacity": 101,
+    }
+    assert style.profileStyle({"subtitle_style": broken}) == style.DEFAULT_STYLE
+    assert style.profileStyle({"subtitle_style": {"sizePercent": 301, "positionPercent": 101}}) == style.DEFAULT_STYLE
+    assert style.profileStyle({"subtitle_style": {"sizePercent": 120.0}})["sizePercent"] is None
+    merged = style.mergedStyle(stored, {"sizePercent": None, "positionPercent": 40, "size": "large"})
+    assert (merged["font"], merged["sizePercent"], merged["positionPercent"], merged["size"]) == (
+        "mono",
+        None,
+        40,
+        "large",
+    )
 
 
 def test_session_track_fields_per_format():

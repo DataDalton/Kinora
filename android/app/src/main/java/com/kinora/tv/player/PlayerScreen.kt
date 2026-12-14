@@ -62,7 +62,6 @@ import com.kinora.tv.ui.theme.Overscan
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.contentOrNull
 
 /** Seconds a left or right press seeks, the same as the web player's arrow keys. */
 private const val SKIP_SECONDS = 10.0
@@ -116,6 +115,7 @@ fun PlayerScreen(request: PlayerRequest, playQueue: PlayQueue, onExit: () -> Uni
     }
     var surfaceView by remember { mutableStateOf<SurfaceView?>(null) }
     var overlay by remember { mutableStateOf<SubtitleOverlay?>(null) }
+    var aspectApplier by remember { mutableStateOf<AspectApplier?>(null) }
     // Subtitles draw on every display frame while the player is on screen.
     LifecycleStartEffect(overlay) {
         overlay?.start()
@@ -276,6 +276,25 @@ fun PlayerScreen(request: PlayerRequest, playQueue: PlayQueue, onExit: () -> Uni
 
             KeyEvent.KEYCODE_CAPTIONS -> viewModel.toggleCaptions()
 
+            // Spare remote buttons for subtitle delay, speed and frame step, listed on the menu's Remote buttons page.
+            KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_PAGE_UP, KeyEvent.KEYCODE_6 ->
+                viewModel.nudgeSubtitleDelayFromRemote(PlayerViewModel.DELAY_KEY_STEP_MS)
+
+            KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_PAGE_DOWN, KeyEvent.KEYCODE_4 ->
+                viewModel.nudgeSubtitleDelayFromRemote(-PlayerViewModel.DELAY_KEY_STEP_MS)
+
+            KeyEvent.KEYCODE_5 -> viewModel.nudgeSubtitleDelayFromRemote(0)
+
+            KeyEvent.KEYCODE_1 -> viewModel.stepSpeed(-1)
+
+            KeyEvent.KEYCODE_2 -> viewModel.stepSpeed(0)
+
+            KeyEvent.KEYCODE_3 -> viewModel.stepSpeed(1)
+
+            KeyEvent.KEYCODE_MEDIA_STEP_BACKWARD -> viewModel.stepFrame(-1)
+
+            KeyEvent.KEYCODE_MEDIA_STEP_FORWARD -> viewModel.stepFrame(1)
+
             else -> return@handle false
         }
         true
@@ -311,14 +330,21 @@ fun PlayerScreen(request: PlayerRequest, playQueue: PlayQueue, onExit: () -> Uni
                     player = viewModel.player
                     surfaceView = videoSurfaceView as? SurfaceView
                     overlay = SubtitleOverlay(viewModel.player, this)
+                    aspectApplier = AspectApplier(this)
                 }
             },
             update = { _ ->
                 overlay?.let {
-                    val style = state.subtitleStyle ?: state.session?.subtitleStyle
+                    val style = state.effectiveSubtitleStyle
                     applySubtitleStyle(it.subtitleView, style)
                     applySubtitleStyle(it.topView, style)
+                    it.setHorizontal(
+                        SubtitleStyles.horizontalPercent(style),
+                        SubtitleStyles.typeface(SubtitleStyles.font(style)),
+                        SubtitleStyles.sizeFraction(style),
+                    )
                 }
+                aspectApplier?.set(state.playerSettings.picture.aspect, state.videoAspect)
             },
             onRelease = { view -> view.player = null },
             modifier = Modifier.fillMaxSize(),
@@ -480,25 +506,19 @@ fun PlayerPagePanel(page: MenuPage, state: PlayerUiState, viewModel: PlayerMenuA
 }
 
 /**
- * The profile's text subtitle style on the subtitle view. Sizes are shares of the picture
- * height, the same as the web player.
+ * The profile's text subtitle style on the subtitle view. Sizes and heights are shares of the
+ * picture height, the same as the web player.
  */
 @OptIn(UnstableApi::class)
-private fun applySubtitleStyle(view: SubtitleView, style: JsonObject?) {
-    fun value(key: String): String? = (style?.get(key) as? JsonPrimitive)?.contentOrNull
-    val size = when (value("size")) {
-        "small" -> 0.03f
-        "large" -> 0.052f
-        "huge" -> 0.068f
-        else -> 0.04f
-    }
-    val color = value("color")?.let { runCatching { it.toColorInt() }.getOrNull() } ?: android.graphics.Color.WHITE
-    val background = value("background")
-    val boxColor = if (background == "box") android.graphics.Color.argb(191, 0, 0, 0) else android.graphics.Color.TRANSPARENT
+private fun applySubtitleStyle(view: SubtitleView, style: Map<String, String>) {
+    val color = style["color"]?.let { runCatching { it.toColorInt() }.getOrNull() } ?: android.graphics.Color.WHITE
+    val background = style["background"]
+    val boxColor = SubtitleStyles.boxArgb(style)
     val edge = if (background == "none") CaptionStyleCompat.EDGE_TYPE_NONE else CaptionStyleCompat.EDGE_TYPE_OUTLINE
-    view.setStyle(CaptionStyleCompat(color, boxColor, android.graphics.Color.TRANSPARENT, edge, android.graphics.Color.BLACK, null))
-    view.setFractionalTextSize(size)
-    view.setBottomPaddingFraction(if (value("position") == "raised") 0.16f else SubtitleView.DEFAULT_BOTTOM_PADDING_FRACTION)
+    val typeface = SubtitleStyles.typeface(SubtitleStyles.font(style))
+    view.setStyle(CaptionStyleCompat(color, boxColor, android.graphics.Color.TRANSPARENT, edge, android.graphics.Color.BLACK, typeface))
+    view.setFractionalTextSize(SubtitleStyles.sizeFraction(style))
+    view.setBottomPaddingFraction(SubtitleStyles.bottomFraction(style))
 }
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {

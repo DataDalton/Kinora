@@ -151,7 +151,11 @@ export function qualityLabel(height: number): string {
 	return height === 2160 ? "4K (2160p)" : `${height}p`;
 }
 
-export const PLAYBACK_SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
+// Playback rates from a quarter to three times, in quarter steps.
+export const PLAYBACK_SPEEDS = Array.from(
+	{ length: 12 },
+	(_, step) => (step + 1) * 0.25,
+);
 
 export function speedLabel(speed: number): string {
 	return speed === 1 ? "Normal" : `${speed}x`;

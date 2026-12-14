@@ -157,7 +157,10 @@ describe("gapless playback", () => {
 		act(() => {
 			first.dispatchEvent(new Event("ended"));
 		});
-		expect(stopSession).toHaveBeenCalledWith("s1", 199.8);
+		// The stop waits for the end report on its way, so it lands after it.
+		await waitFor(() =>
+			expect(stopSession).toHaveBeenCalledWith("s1", 199.8),
+		);
 
 		// Events of the element that is no longer playing leave the player alone.
 		act(() => {

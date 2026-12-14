@@ -164,6 +164,29 @@ object PlayerIcons {
     val CloudDownload: ImageVector by lazy {
         lucide("cloud-download", "M12 21v-8", "M5 16.748A7 7 0 1115.71 9h1.79a4.5 4.5 0 011.5 8.742", "m9 18 3 3 3-3")
     }
+
+    val Camera: ImageVector by lazy {
+        lucide(
+            "camera",
+            "M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z",
+            "M 9 13 a 3 3 0 1 0 6 0 a 3 3 0 1 0 -6 0 Z",
+        )
+    }
+
+    val Contrast: ImageVector by lazy {
+        lucide("contrast", "M 2 12 a 10 10 0 1 0 20 0 a 10 10 0 1 0 -20 0 Z", "M12 18a6 6 0 0 0 0-12v12z")
+    }
+
+    val Palette: ImageVector by lazy {
+        lucide(
+            "palette",
+            "M12 22a1 1 0 0 1 0-20 10 9 0 0 1 10 9 5 5 0 0 1-5 5h-2.25a1.75 1.75 0 0 0-1.4 2.8l.3.4a1.75 1.75 0 0 1-1.4 2.8z",
+            "M 13 6.5 a 0.5 0.5 0 1 0 1 0 a 0.5 0.5 0 1 0 -1 0 Z",
+            "M 17 10.5 a 0.5 0.5 0 1 0 1 0 a 0.5 0.5 0 1 0 -1 0 Z",
+            "M 6 12.5 a 0.5 0.5 0 1 0 1 0 a 0.5 0.5 0 1 0 -1 0 Z",
+            "M 8 7.5 a 0.5 0.5 0 1 0 1 0 a 0.5 0.5 0 1 0 -1 0 Z",
+        )
+    }
 }
 
 private fun lucide(name: String, vararg paths: String): ImageVector {

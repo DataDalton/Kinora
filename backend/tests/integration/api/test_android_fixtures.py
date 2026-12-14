@@ -155,6 +155,8 @@ PROFILE_KEYS = {
     "audioLanguage",
     "subtitleLanguage",
     "subtitleStyle",
+    "playerSettings",
+    "eqPresets",
     "isDefault",
     "active",
     "createdAt",
