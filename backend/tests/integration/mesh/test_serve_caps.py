@@ -12,7 +12,7 @@ import asyncpg
 import pytest
 
 import app.api.v1.endpoints.mesh as meshApi
-from app.services.mesh import globalpeers, globalserve, membership, reports, seedhelp
+from app.services.mesh import globalpeers, globalserve, hostload, membership, reports, seedhelp
 from tests.helpers.mesh import makeIdentity
 from tests.integration.mesh.globalSupport import FakeTransferClient, h40
 
@@ -108,7 +108,10 @@ async def serving(txConn, selfIdentity):
     return {"hash": infoHash, "peers": {infoHash: peerList}, "torrent": torrent, "serve": serve}
 
 
-async def test_automatic_limits_follow_the_measurement(txConn, serving):
+async def test_automatic_limits_follow_the_measurement(txConn, serving, monkeypatch):
+    # The kernel counters move in ticks, and two passes can fall within one tick, so each pass gets a fixed sample.
+    cpuSamples = iter([[100.0, 1000.0], [150.0, 1100.0]])
+    monkeypatch.setattr(hostload, "cpuSample", lambda: next(cpuSamples))
     state = await meshApi.global_mesh_state(None, txConn)
     assert state["serve_limits"]["mode"] == "auto" and state["serve_limits"]["measure"] is None
     loaded = await globalserve.loadState(txConn, 60)
@@ -134,7 +137,7 @@ async def test_automatic_limits_follow_the_measurement(txConn, serving):
     busy = FakeTransferClient(upBps=0, downBps=2 * 1024 * 1024, peerLists=serving["peers"])
     second = (await serving["serve"](busy))["measure"]
     assert second["downloading"] and "downloading" in second["reasons"]
-    assert second["cpu_busy"] is not None, "the CPU load was not measured between passes"
+    assert second["cpu_busy"] == pytest.approx(0.5), "the CPU load was not measured between passes"
     assert second["capacity_bps"] == int(globalserve.nextCapacity(measure["capacity_bps"], 0, 0))
     calm = globalserve.automaticCaps(
         second["capacity_bps"], 0, 300 * 1024, False, second["cpu_busy"], second["disk_busy"]
