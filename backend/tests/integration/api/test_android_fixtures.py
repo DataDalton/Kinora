@@ -383,7 +383,7 @@ async def world(pool, media):
         name="Other",
         avatar="rocket",
         color="#22c55e",
-        pin_hash=profiles.hashPin(OTHER_PIN),
+        pin_hash=await profiles.hashPin(OTHER_PIN),
         bedtime_start=time(21, 0),
         bedtime_end=time(6, 30),
         auto_skip_intro=True,

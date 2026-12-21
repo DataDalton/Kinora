@@ -22,7 +22,7 @@ from pydantic import AfterValidator, BaseModel, Field
 
 from app.api.v1.endpoints.auth import get_current_user
 from app.core.login_limits import clearFailures, clientAddress, recordFailure, requireNotLocked
-from app.core.security import verify_password
+from app.core.security import checkPassword
 from app.db import get_db
 from app.schemas.user import UserWithPermissions
 from app.services import profiles
@@ -432,7 +432,7 @@ async def createProfile(
         name,
         body.avatar or profiles.DEFAULT_AVATAR,
         body.color or profiles.DEFAULT_COLOR,
-        profiles.hashPin(body.pin) if body.pin else None,
+        await profiles.hashPin(body.pin) if body.pin else None,
         body.isKids,
         maxAge,
         body.dailyMinutes,
@@ -467,12 +467,12 @@ async def _requirePinProof(
     """Raise unless the body carries the profile's current PIN or the account password. Wrong answers are counted."""
     counters = profiles.pinCounters(currentUser.id, clientAddress(request))
     await requireNotLocked(counters)
-    if body.currentPin and profiles.verifyPin(body.currentPin, row["pin_hash"]):
+    if body.currentPin and await profiles.verifyPin(body.currentPin, row["pin_hash"]):
         await clearFailures(counters)
         return
     if body.password:
         hashed = await conn.fetchval("SELECT hashed_password FROM users WHERE id = $1", currentUser.id)
-        if hashed and verify_password(body.password, hashed):
+        if hashed and await checkPassword(body.password, hashed):
             await clearFailures(counters)
             return
     await recordFailure(counters)
@@ -499,7 +499,7 @@ async def updateProfile(
     if "pin" in sent:
         if row["pin_hash"]:
             await _requirePinProof(conn, request, currentUser, row, body)
-        assignments["pin_hash"] = profiles.hashPin(body.pin) if body.pin else None
+        assignments["pin_hash"] = await profiles.hashPin(body.pin) if body.pin else None
     for field, column in COLUMNS.items():
         if field not in sent:
             continue
@@ -579,7 +579,7 @@ async def selectProfile(
     if row["pin_hash"]:
         counters = profiles.pinCounters(currentUser.id, clientAddress(request))
         await requireNotLocked(counters)
-        if not profiles.verifyPin((body.pin if body else None), row["pin_hash"]):
+        if not await profiles.verifyPin((body.pin if body else None), row["pin_hash"]):
             await recordFailure(counters)
             await requireNotLocked(counters)
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=WRONG_PIN_DETAIL)

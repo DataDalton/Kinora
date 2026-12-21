@@ -103,7 +103,7 @@ export default function GenrePage() {
 	const getBackdropUrl = (path: string | null, isAnime: boolean = false) => {
 		if (!path) return null;
 		if (isAnime) return path;
-		return `https://image.tmdb.org/t/p/original${path}`;
+		return `https://image.tmdb.org/t/p/w780${path}`;
 	};
 
 	const headerBackdrops = allResults

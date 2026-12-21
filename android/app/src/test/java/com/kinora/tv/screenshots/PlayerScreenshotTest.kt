@@ -76,6 +76,7 @@ import com.kinora.tv.player.PartyStartState
 import com.kinora.tv.player.AudioOutputView
 import com.kinora.tv.player.AudioRouting
 import com.kinora.tv.player.PendingAudio
+import com.kinora.tv.player.PlaybackTime
 import com.kinora.tv.player.PlayerMenuActions
 import com.kinora.tv.player.PlayerPagePanel
 import com.kinora.tv.player.PlayerUiState
@@ -176,15 +177,14 @@ class PlayerScreenshotTest {
             session = session,
             playing = false,
             paused = true,
-            position = 812.0,
-            duration = 2100.0,
-            buffered = 1100.0,
             textSubtitleIndex = 4,
             nextItem = session.next,
             bookmarks = emptyList(),
             clipMaxSeconds = 60,
         )
     }
+
+    private val playerTime = PlaybackTime(position = 812.0, duration = 2100.0, buffered = 1100.0)
 
     private val noActions = object : PlayerMenuActions {
         override fun selectAudio(index: Int) = Unit
@@ -237,13 +237,13 @@ class PlayerScreenshotTest {
     }
 
     /** The picture, the controls, an overlay and the menu page when one is given. */
-    private fun showPlayer(state: PlayerUiState, page: MenuPage?, overlay: @Composable () -> Unit = {}) {
+    private fun showPlayer(state: PlayerUiState, page: MenuPage?, time: PlaybackTime = playerTime, overlay: @Composable () -> Unit = {}) {
         show {
             Box(Modifier.fillMaxSize()) {
                 RemoteImage(state.session?.media?.backdropUrl, contentDescription = null, modifier = Modifier.fillMaxSize())
-                ControlsBar(state, preview = null, server = null, modifier = Modifier.align(Alignment.BottomCenter))
+                ControlsBar(state, { time }, server = null, modifier = Modifier.align(Alignment.BottomCenter))
                 overlay()
-                page?.let { PlayerPagePanel(it, state, noActions, Modifier.align(Alignment.CenterEnd)) {} }
+                page?.let { PlayerPagePanel(it, state, { time }, noActions, Modifier.align(Alignment.CenterEnd)) {} }
             }
         }
     }
@@ -421,11 +421,10 @@ class PlayerScreenshotTest {
         )
         val state = base.copy(
             session = session,
-            position = 33.0,
             lyrics = TrackLyrics(source = "sidecar", synced = true, lines = lines),
             lyricsTrackId = 9101,
         )
-        showPlayer(state, MenuPage.LYRICS)
+        showPlayer(state, MenuPage.LYRICS, playerTime.copy(position = 33.0))
         save("tv-player-lyrics")
     }
 

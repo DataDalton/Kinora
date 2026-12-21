@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -116,7 +117,7 @@ fun PlayerScreen(request: PlayerRequest, playQueue: PlayQueue, onExit: () -> Uni
     var surfaceView by remember { mutableStateOf<SurfaceView?>(null) }
     var overlay by remember { mutableStateOf<SubtitleOverlay?>(null) }
     var aspectApplier by remember { mutableStateOf<AspectApplier?>(null) }
-    // Subtitles draw on every display frame while the player is on screen.
+    // Subtitles draw while the player is on screen.
     LifecycleStartEffect(overlay) {
         overlay?.start()
         onStopOrDispose { overlay?.stop() }
@@ -137,6 +138,14 @@ fun PlayerScreen(request: PlayerRequest, playQueue: PlayQueue, onExit: () -> Uni
                 viewModel.player.clearVideoFrameMetadataListener(it)
                 it.release()
             }
+        }
+    }
+
+    // A skip shows on the seek bar, also one sent from another device.
+    LaunchedEffect(state.seekPreview) {
+        if (state.seekPreview != null) {
+            controlsVisible = true
+            lastInputAt = System.currentTimeMillis()
         }
     }
 
@@ -249,9 +258,15 @@ fun PlayerScreen(request: PlayerRequest, playQueue: PlayQueue, onExit: () -> Uni
                 controlsVisible = true
             }
 
-            KeyEvent.KEYCODE_MEDIA_PLAY -> viewModel.play()
+            KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                viewModel.play()
+                controlsVisible = true
+            }
 
-            KeyEvent.KEYCODE_MEDIA_PAUSE -> viewModel.pause()
+            KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                viewModel.pause()
+                controlsVisible = true
+            }
 
             KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_MEDIA_REWIND -> {
                 if (cardOpen && code == KeyEvent.KEYCODE_DPAD_LEFT) return@handle false
@@ -318,6 +333,10 @@ fun PlayerScreen(request: PlayerRequest, playQueue: PlayQueue, onExit: () -> Uni
             .focusRequester(rootFocus)
             .focusable(),
     ) {
+        // The update block runs again only when one of these changes, not on every tick of the position.
+        val subtitleStyle = remember(state.subtitleStyle, state.session?.subtitleStyle) { state.effectiveSubtitleStyle }
+        val aspectChoice = state.playerSettings.picture.aspect
+        val videoAspect = state.videoAspect
         AndroidView(
             factory = { viewContext ->
                 PlayerView(viewContext).apply {
@@ -335,16 +354,15 @@ fun PlayerScreen(request: PlayerRequest, playQueue: PlayQueue, onExit: () -> Uni
             },
             update = { _ ->
                 overlay?.let {
-                    val style = state.effectiveSubtitleStyle
-                    applySubtitleStyle(it.subtitleView, style)
-                    applySubtitleStyle(it.topView, style)
+                    applySubtitleStyle(it.subtitleView, subtitleStyle)
+                    applySubtitleStyle(it.topView, subtitleStyle)
                     it.setHorizontal(
-                        SubtitleStyles.horizontalPercent(style),
-                        SubtitleStyles.typeface(SubtitleStyles.font(style)),
-                        SubtitleStyles.sizeFraction(style),
+                        SubtitleStyles.horizontalPercent(subtitleStyle),
+                        SubtitleStyles.typeface(SubtitleStyles.font(subtitleStyle)),
+                        SubtitleStyles.sizeFraction(subtitleStyle),
                     )
                 }
-                aspectApplier?.set(state.playerSettings.picture.aspect, state.videoAspect)
+                aspectApplier?.set(aspectChoice, videoAspect)
             },
             onRelease = { view -> view.player = null },
             modifier = Modifier.fillMaxSize(),
@@ -356,23 +374,23 @@ fun PlayerScreen(request: PlayerRequest, playQueue: PlayQueue, onExit: () -> Uni
 
         val showControls = (controlsVisible || !state.playing || menuPage != null) && state.session != null && state.error == null
         if (showControls) {
+            // Read through a lambda, so a tick reaches only the parts of the bar that show a time.
+            val time = viewModel.playbackTime.collectAsStateWithLifecycle()
             ControlsBar(
                 state = state,
-                preview = state.feedback?.takeIf { it.seekTarget != null },
+                time = { time.value },
                 server = server,
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
         }
 
-        // A seek with sprite sheets shows its total beside the thumbnail on the seek bar, other notices in the middle.
-        val previewOnBar = showControls && state.session?.thumbnails != null && server != null
-        state.feedback?.takeUnless { it.seekTarget != null && previewOnBar }?.let { FeedbackOverlay(it, Modifier.align(Alignment.Center)) }
+        state.feedback?.let { FeedbackOverlay(it, Modifier.align(Alignment.Center)) }
 
         if (state.sleepNotice && !state.playing && state.error == null) {
             SleepNotice(Modifier.align(Alignment.TopCenter).padding(top = Overscan.vertical))
         }
 
-        if (state.error == null && (state.loading || state.buffering) && state.feedback == null) {
+        if (state.error == null && (state.loading || state.buffering) && state.feedback == null && state.seekPreview == null) {
             LoadingIndicator(Modifier.align(Alignment.Center), size = 64.dp)
         }
 
@@ -420,11 +438,15 @@ fun PlayerScreen(request: PlayerRequest, playQueue: PlayQueue, onExit: () -> Uni
         if (state.party == null && state.reactionReplay) ReplayOverlay(viewModel.partyReactions)
 
         state.session?.takeIf { state.statsOpen }?.let { session ->
-            StatsCorner(statsSections(state, session), session.method)
+            val sections = remember(session, state.stats, state.speed, state.textSubtitleIndex, state.burnedSubtitle) {
+                statsSections(state, session)
+            }
+            StatsCorner(sections, session.method)
         }
 
         menuPage?.let { page ->
-            PlayerPagePanel(page, state, viewModel, Modifier.align(Alignment.CenterEnd)) { next -> menuPage = next }
+            val time = viewModel.playbackTime.collectAsStateWithLifecycle()
+            PlayerPagePanel(page, state, { time.value }, viewModel, Modifier.align(Alignment.CenterEnd)) { next -> menuPage = next }
         }
 
         state.cinema?.let { trailers ->
@@ -471,10 +493,18 @@ fun statsSections(state: PlayerUiState, session: PlaybackSession): List<StatsSec
 
 /**
  * One page of the player menu. Chat, the PIN and the guest link QR code are panels of their
- * own, every other page is a list of rows.
+ * own, every other page is a list of rows, made again when the state changes or when time moves
+ * on to something the page shows.
  */
 @Composable
-fun PlayerPagePanel(page: MenuPage, state: PlayerUiState, viewModel: PlayerMenuActions, modifier: Modifier, open: (MenuPage?) -> Unit) {
+fun PlayerPagePanel(
+    page: MenuPage,
+    state: PlayerUiState,
+    time: () -> PlaybackTime,
+    viewModel: PlayerMenuActions,
+    modifier: Modifier,
+    open: (MenuPage?) -> Unit,
+) {
     val party = state.party
     when {
         page == MenuPage.PARTY_CHAT && party != null -> PartyChatPanel(party, viewModel::sendChat, viewModel::sendReaction, modifier)
@@ -489,7 +519,7 @@ fun PlayerPagePanel(page: MenuPage, state: PlayerUiState, viewModel: PlayerMenuA
         page == MenuPage.PARTY_QR -> PartyQrPanel(state.partyPanel.inviteLink, modifier)
         page == MenuPage.LYRICS -> LyricsPanel(
             state.lyrics.takeIf { state.lyricsTrackId == state.session?.media?.mediaId },
-            state.position,
+            { time().position },
             modifier,
         )
         page == MenuPage.PARTY_START_PIN -> PartyPinPanel(
@@ -501,7 +531,10 @@ fun PlayerPagePanel(page: MenuPage, state: PlayerUiState, viewModel: PlayerMenuA
             modifier = modifier,
             newParty = true,
         )
-        else -> PlayerMenuPanel(page, menuItems(page, state, viewModel, open), state.session?.playSessionId, modifier)
+        else -> {
+            val shownTime by remember(page, state, time) { derivedStateOf(menuTimePolicy(page, state)) { time() } }
+            PlayerMenuPanel(page, menuItems(page, state, viewModel, shownTime, open), state.session?.playSessionId, modifier)
+        }
     }
 }
 

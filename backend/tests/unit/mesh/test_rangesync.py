@@ -4,7 +4,7 @@ import random
 
 import pytest
 
-from app.services.mesh import globalnet, globalrecords, keyspace, rangesync
+from app.services.mesh import globalnet, globalrecords, keyspace, privateSync, rangesync
 from tests.unit.mesh.globalSim import makeNet
 
 LOW, HIGH = "0" * 128, ""
@@ -99,3 +99,45 @@ async def test_lost_connection_is_not_split():
     net.syncWith = lost
     outcome = await net.syncInterval(None, 0, 40 * UNIT)
     assert outcome["sessions"] == 1 and outcome["splits"] == 0
+
+
+# Fingerprints kept with the items
+
+
+def test_fingerprints_after_inserts_match_hashing_the_items(base):
+    rng = random.Random(11)
+    mine = rangesync.ItemSet(base[:500])
+    for value in base[500:700]:
+        mine.insert(value)
+        if rng.random() < 0.3:
+            mine.describe(LOW, HIGH)
+    assert mine.items == sorted(base[:700])
+    for _ in range(50):
+        lo, hi = sorted((item(rng), item(rng)))
+        assert mine.describe(lo, hi).fp == rangesync.fingerprint(mine.slice(lo, hi))
+    assert mine.describe(LOW, HIGH).fp == rangesync.fingerprint(base[:700])
+
+
+@pytest.mark.parametrize("make", [rangesync.ItemSet, lambda items: privateSync.MeshIndex(byAuthor(items))])
+def test_each_item_is_hashed_once_however_many_rounds_run(base, monkeypatch, make):
+    hashed = []
+    digest = rangesync._itemDigest
+    monkeypatch.setattr(rangesync, "_itemDigest", lambda value: hashed.append(value) or digest(value))
+    a, b = make(base[:2000]), make(base[10:2010])
+    message, turn, rounds = rangesync.opening(a, LOW, HIGH), 1, 0
+    while message:
+        rounds += 1
+        message, _send, _want = rangesync.respond((a, b)[turn], message)
+        turn = 1 - turn
+    assert rounds > 2
+    b.insert(item(random.Random(5)))
+    b.describe(LOW, HIGH)
+    assert len(hashed) == 4001, "one hash per item of each side and one for the item added"
+
+
+def byAuthor(items):
+    grouped = {}
+    for value in items:
+        author, recordId = privateSync.splitItem(value)
+        grouped.setdefault(author, []).append(recordId)
+    return grouped

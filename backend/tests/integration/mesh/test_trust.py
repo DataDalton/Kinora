@@ -817,9 +817,9 @@ async def test_mesh_notifications_raise_once(trust, monkeypatch):
     pushed = []
 
     async def fakeGetPool():
-        return FakePool(conn)
+        raise AssertionError("a second connection was taken")
 
-    async def fakeQueue(notification):
+    async def fakeQueue(notification, conn=None):
         pushed.append(notification["type"])
 
     monkeypatch.setattr(notifications, "get_pool", fakeGetPool)

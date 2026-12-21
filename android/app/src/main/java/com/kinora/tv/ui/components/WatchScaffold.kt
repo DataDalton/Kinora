@@ -21,15 +21,18 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -89,7 +92,9 @@ fun WatchScaffold(
     var barCalled by remember { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
-    val barVisible = barFocused || barCalled || !scroll.scrolled()
+    // Derived, so a scroll recomposes the frame when the bar comes or goes and not on every scrolled pixel.
+    val currentScroll by rememberUpdatedState(scroll)
+    val barVisible by remember { derivedStateOf { barFocused || barCalled || !currentScroll.scrolled() } }
 
     LaunchedEffect(barCalled) {
         if (barCalled) barEntry.requestFocusWhenPlaced { barFocused }
@@ -193,9 +198,15 @@ fun rememberFocusMemory(): FocusMemory {
     return memory
 }
 
-/** Marks an item of the page. The remembered item carries the memory's requester. */
+/**
+ * Marks an item of the page. The remembered item carries the memory's requester. Each item derives
+ * whether it is that one, so a focus move recomposes the item left and the item reached only.
+ */
 fun Modifier.remembered(memory: FocusMemory, key: String): Modifier = this
-    .then(if (memory.key == key) Modifier.focusRequester(memory.requester) else Modifier)
+    .composed {
+        val carriesRequester by remember(memory, key) { derivedStateOf { memory.key == key } }
+        if (carriesRequester) Modifier.focusRequester(memory.requester) else Modifier
+    }
     .onFocusChanged {
         if (it.isFocused) {
             memory.key = key

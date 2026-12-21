@@ -71,6 +71,8 @@ beforeEach(() => {
 	window.history.replaceState(null, "", "/transcoding");
 	get.mockImplementation(async (url: string) => {
 		if (url === "/transcoding/options") return { data: OPTIONS };
+		if (url === "/transcoding/jobs/page")
+			return { data: { items: [], total: 0 } };
 		if (url === "/transcoding/profiles") return { data: [PROFILE] };
 		return { data: [] };
 	});
@@ -183,6 +185,8 @@ describe("Transcoding hardware tab", () => {
 	beforeEach(() => {
 		get.mockImplementation(async (url: string) => {
 			if (url === "/transcoding/options") return { data: OPTIONS };
+			if (url === "/transcoding/jobs/page")
+				return { data: { items: [], total: 0 } };
 			if (url === "/transcoding/hardware/pipeline")
 				return { data: { stream: HARDWARE, transcode: null } };
 			if (url === "/transcoding/hardware")

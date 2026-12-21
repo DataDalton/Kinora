@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field, create_model
 from app.services.indexers.names import BUILTIN_INDEXERS
 from app.api.v1.endpoints.auth import check_media_permission, get_current_user, require_permission
 from app.core.permissions import mediaPermission
-from app.db import get_db
+from app.db import get_db, get_statement_db
 from app.services.mesh import (
     backup,
     globalrecords,
@@ -80,7 +80,7 @@ async def _meshPort(conn: asyncpg.Connection) -> Optional[int]:
 @router.get("")
 async def mesh_overview(
     current_user=Depends(require_permission(PERMISSION)),
-    conn: asyncpg.Connection = Depends(get_db),
+    conn: asyncpg.Pool = Depends(get_statement_db),
 ):
     """Mesh state for the settings page, with whether it runs or is paused, identity, node health, port and meshes."""
     from app.services.gluetun import get_gluetun_client, portStatus
@@ -191,7 +191,7 @@ class MeshSettingsUpdate(BaseModel):
 async def update_mesh_settings(
     body: MeshSettingsUpdate,
     current_user=Depends(require_permission(PERMISSION)),
-    conn: asyncpg.Connection = Depends(get_db),
+    conn: asyncpg.Pool = Depends(get_statement_db),
 ):
     """Name this instance and set the mesh's forwarded port."""
     from app.api.v1.endpoints.downloads import applyVpnPortsNow

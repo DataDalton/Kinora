@@ -16,6 +16,8 @@ import logging
 from datetime import date
 from typing import Any, Dict, Iterable, Optional
 
+import asyncpg
+
 from app.services.metadata.anilist import anilist_service
 from app.services.show_sync import RECENT_SYNC_SECONDS, _asDate, existingRowsRule, newRowMonitored
 
@@ -59,11 +61,23 @@ async def applyEpisodeMonitoring(conn, animeId: int, today: Optional[date] = Non
     )
 
 
-async def syncAnime(conn, animeId: int) -> Dict[str, Any]:
+async def scheduleOutcome(anilistId: int) -> Any:
+    """The AniList episode schedule for a sync that runs later, with a failure kept as the exception it raised."""
+    try:
+        return await anilist_service.getEpisodeSchedule(anilistId)
+    except Exception as e:
+        return e
+
+
+async def syncAnime(conn, animeId: int, schedule: Any = None) -> Dict[str, Any]:
     """
     Bring an anime's episode rows in line with AniList. Returns counts of the episodes added,
     updated and removed. Raises when the anime is missing or has no AniList id, or AniList
     cannot be reached, and writes nothing in that case.
+
+    conn may be the pool, which takes a connection only for the writes, so none is held while
+    AniList answers. schedule is a scheduleOutcome taken earlier, for a caller inside a
+    transaction that must not wait on AniList.
     """
     anime = await conn.fetchrow(
         "SELECT id, anilist_id, monitored, episode_monitoring, created_at FROM anime WHERE id = $1", animeId
@@ -73,7 +87,13 @@ async def syncAnime(conn, animeId: int) -> Dict[str, Any]:
     if not anime["anilist_id"]:
         raise ValueError(f"Anime {animeId} has no AniList id")
 
-    schedule = await anilist_service.getEpisodeSchedule(anime["anilist_id"])
+    if schedule is None:
+        schedule = await anilist_service.getEpisodeSchedule(anime["anilist_id"])
+    if isinstance(schedule, Exception):
+        raise schedule
+    if isinstance(conn, asyncpg.Pool):
+        async with conn.acquire() as writer, writer.transaction():
+            return await _applySync(writer, dict(anime), schedule)
     async with conn.transaction():
         return await _applySync(conn, dict(anime), schedule)
 
@@ -139,10 +159,10 @@ async def _applySync(conn, anime: Dict[str, Any], schedule: Dict[str, Any]) -> D
     return counts
 
 
-async def syncAnimeQuietly(conn, animeId: int) -> Optional[Dict[str, Any]]:
+async def syncAnimeQuietly(conn, animeId: int, schedule: Any = None) -> Optional[Dict[str, Any]]:
     """syncAnime for paths that must go on when AniList fails. Returns None on failure."""
     try:
-        return await syncAnime(conn, animeId)
+        return await syncAnime(conn, animeId, schedule)
     except Exception as e:
         logger.warning("Episodes of anime %s could not be synced from AniList. %s", animeId, e)
         return None

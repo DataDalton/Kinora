@@ -20,7 +20,7 @@ CATCHUP_ROW = ("catchup", "Catch Up Today", "catchup")
 LATER_ROW = ("later", "Up Later", "later")
 
 
-async def leadingRows(conn, viewer: Viewer) -> List[Row]:
+def leadingRows() -> List[Row]:
     return [(*CATCHUP_ROW, catchup.rowCards), (*LATER_ROW, watchlist.rowCards)]
 
 

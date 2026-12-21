@@ -155,6 +155,9 @@ COMPRESSED_FLAG = 0x80000000
 # Frames with a body at least this large are sent compressed when that makes them smaller.
 COMPRESS_MIN_BYTES = 2048
 
+# Frames at least this large, and every compressed one, are decoded in a worker thread.
+THREAD_FRAME_BYTES = 32 * 1024
+
 # Bytes of record items packed into one records message, below MAX_FRAME_BYTES so the
 # message wrapper always fits.
 RECORDS_FRAME_BUDGET = MAX_FRAME_BYTES - 4096
@@ -647,6 +650,23 @@ def encodeFrame(message: Dict[str, Any], compress: bool = False) -> bytes:
     return struct.pack(">I", len(body)) + body
 
 
+async def packFrame(message: Dict[str, Any]) -> bytes:
+    """encodeFrame with compression, run in a worker thread for a message that carries records."""
+    if message.get("items") or message.get("recs"):
+        return await asyncio.to_thread(encodeFrame, message, True)
+    return encodeFrame(message, compress=True)
+
+
+def _decodeBody(body: bytes, compressed: bool, maxBytes: int) -> Dict[str, Any]:
+    if compressed:
+        body = inflate(body, maxBytes)
+    try:
+        message = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError) as e:
+        raise ProtocolError("frame is not UTF-8 JSON") from e
+    return validateMessage(message)
+
+
 def inflate(data: bytes, limit: int = MAX_FRAME_BYTES) -> bytes:
     """Inflate a compressed frame body, refusing one that grows past limit or is not complete zlib data."""
     inflater = zlib.decompressobj()
@@ -674,13 +694,10 @@ async def readFrame(
     if length == 0 or length > maxBytes:
         raise ProtocolError("frame size is out of range")
     body = await reader.readexactly(length)
-    if compressed:
-        body = inflate(body, maxBytes)
-    try:
-        message = json.loads(body.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError, RecursionError) as e:
-        raise ProtocolError("frame is not UTF-8 JSON") from e
-    return validateMessage(message)
+    # A small compressed frame may still hold a full size message.
+    if compressed or length >= THREAD_FRAME_BYTES:
+        return await asyncio.to_thread(_decodeBody, body, compressed, maxBytes)
+    return _decodeBody(body, compressed, maxBytes)
 
 
 def channelBinding(certificateDer: bytes) -> str:

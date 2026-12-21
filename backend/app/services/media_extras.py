@@ -30,6 +30,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from app.services import extras_detection, library_paths
 from app.services.folder_selector import resolve_media_folder
+from app.db.connection import oneConnection
 
 logger = logging.getLogger(__name__)
 
@@ -137,18 +138,20 @@ async def ownerFolder(conn, ownerType: str, ownerId: int) -> Tuple[Optional[str]
 # Indexing
 
 
-async def indexOwner(conn, ownerType: str, ownerId: int) -> Dict[str, int]:
+async def indexOwner(db, ownerType: str, ownerId: int) -> Dict[str, int]:
     """
     Bring one item's extras rows in line with its folder and record the scan. Returns how many
-    rows were added, updated and removed. An item without a folder keeps no extras.
+    rows were added, updated and removed. An item without a folder keeps no extras. db is a
+    connection or the pool. With the pool no connection is held while the folder is read, and the
+    writes take one connection for their transaction.
     """
     if ownerType not in OWNERS:
         raise ValueError(f"Extras belong to movies, shows and anime, not {ownerType}")
-    folder, mainFiles = await ownerFolder(conn, ownerType, ownerId)
+    folder, mainFiles = await ownerFolder(db, ownerType, ownerId)
     found = await asyncio.to_thread(_readFolder, folder, mainFiles, ownerType != "movie") if folder else []
-    episodes = await _seriesEpisodes(conn, ownerType, ownerId)
+    episodes = await _seriesEpisodes(db, ownerType, ownerId)
     links = _episodeLinks(found, episodes)
-    stored = await conn.fetch(
+    stored = await db.fetch(
         "SELECT id, file_path, kind, title, season_number, sort_order, file_size, duration_seconds, group_name, "
         "episode_id, special_episode_id, part_number FROM media_extras WHERE owner_type = $1 AND owner_id = $2",
         ownerType,
@@ -157,7 +160,7 @@ async def indexOwner(conn, ownerType: str, ownerId: int) -> Dict[str, int]:
     byPath = {row["file_path"]: row for row in stored}
     foundPaths = {entry[0] for entry in found}
     counts = {"added": 0, "updated": 0, "removed": 0}
-    async with conn.transaction():
+    async with oneConnection(db) as conn, conn.transaction():
         gone = [row for row in stored if row["file_path"] not in foundPaths]
         if gone:
             await conn.execute("DELETE FROM media_extras WHERE id = ANY($1::int[])", [row["id"] for row in gone])

@@ -112,20 +112,21 @@ async def backfillMetadataExtras(
     failed = 0
     try:
         pool = await get_pool()
-        async with pool.acquire() as conn:
-            for table, row in await backfillCandidates(conn, batchSize):
-                if time.time() - startTime > budgetSeconds:
-                    break
-                visited += 1
-                try:
-                    if await refreshItemExtras(conn, table, row):
-                        stored += 1
-                except Exception as e:
-                    failed += 1
-                    await setAside(table, row["id"])
-                    print(f"Metadata details of {table} {row['id']} failed. {e}")
-                if pauseSeconds:
-                    await asyncio.sleep(pauseSeconds)
+        # Single statements on the pool, so no connection is held while TMDB is read.
+        conn = pool
+        for table, row in await backfillCandidates(conn, batchSize):
+            if time.time() - startTime > budgetSeconds:
+                break
+            visited += 1
+            try:
+                if await refreshItemExtras(conn, table, row):
+                    stored += 1
+            except Exception as e:
+                failed += 1
+                await setAside(table, row["id"])
+                print(f"Metadata details of {table} {row['id']} failed. {e}")
+            if pauseSeconds:
+                await asyncio.sleep(pauseSeconds)
         if visited:
             print(f"Metadata details backfill visited {visited} item(s), stored {stored}, failed {failed}")
         return {"status": "ok", "visited": visited, "stored": stored, "failed": failed}

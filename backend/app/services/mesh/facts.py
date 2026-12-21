@@ -44,6 +44,7 @@ switch is on. Another member's results reach only rows made from that mesh's fac
 instance's own results reach any row holding the hash.
 """
 
+import asyncio
 import calendar
 import datetime
 import json
@@ -358,18 +359,20 @@ async def _logCapReached(conn: asyncpg.Connection, meshId: int, author: str, dro
     )
 
 
-async def applyBundle(conn: asyncpg.Connection, meshId: int, record: Record) -> int:
+async def applyBundle(
+    conn: asyncpg.Connection, meshId: int, record: Record, heldAtMost: Optional[Dict[Tuple[int, str], int]] = None
+) -> int:
     """
     Store the facts of a release.bundle that membership.storeRecord accepted, inside its
     transaction, and update the release rows they make. Returns the entries stored.
+
+    heldAtMost keeps, by mesh and member, a count the stored facts never pass. A member's facts
+    are counted only when that count leaves no room for the whole bundle.
     """
     selfKey = await _selfKey(conn)
     entries = record.body["entries"]
     hashes = [e["hash"] for e in entries]
     if record.author != selfKey:
-        held = await conn.fetchval(
-            "SELECT COUNT(*) FROM mesh_release_facts WHERE mesh_id = $1 AND author_key = $2", meshId, record.author
-        )
         present = {
             r["info_hash"]
             for r in await conn.fetch(
@@ -380,19 +383,28 @@ async def applyBundle(conn: asyncpg.Connection, meshId: int, record: Record) -> 
                 hashes,
             )
         }
-        room = max(MAX_FACTS_PER_MEMBER - held, 0)
-        kept = []
-        for entry in entries:
-            if entry["hash"] in present:
-                kept.append(entry)
-            elif room > 0:
-                kept.append(entry)
-                room -= 1
-        if len(kept) < len(entries):
-            # Logged once, by the bundle that reached the limit.
-            if held < MAX_FACTS_PER_MEMBER:
-                await _logCapReached(conn, meshId, record.author, len(entries) - len(kept))
-            entries = kept
+        added = len(set(hashes) - present)
+        held = heldAtMost.get((meshId, record.author)) if heldAtMost is not None else None
+        if added and (held is None or held + added > MAX_FACTS_PER_MEMBER):
+            held = await conn.fetchval(
+                "SELECT COUNT(*) FROM mesh_release_facts WHERE mesh_id = $1 AND author_key = $2", meshId, record.author
+            )
+        if added:
+            room = max(MAX_FACTS_PER_MEMBER - held, 0)
+            kept = []
+            for entry in entries:
+                if entry["hash"] in present:
+                    kept.append(entry)
+                elif room > 0:
+                    kept.append(entry)
+                    room -= 1
+            if heldAtMost is not None:
+                heldAtMost[(meshId, record.author)] = held + added
+            if len(kept) < len(entries):
+                # Logged once, by the bundle that reached the limit.
+                if held < MAX_FACTS_PER_MEMBER:
+                    await _logCapReached(conn, meshId, record.author, len(entries) - len(kept))
+                entries = kept
     if not entries:
         return 0
     created = _utc(record.created)
@@ -626,6 +638,35 @@ def mergeFacts(facts: List[Any], now: datetime.datetime) -> Dict[str, Any]:
     }
 
 
+def _releaseRows(byHash: Dict[str, List[Any]], now: datetime.datetime) -> List[Tuple[Any, ...]]:
+    """The release row of each torrent in _ROW_COLUMNS order, from the facts members shared about it."""
+    from app.services.release_index import normalizeTitle
+
+    rows = []
+    for infoHash, hashFacts in byHash.items():
+        merged = mergeFacts(hashFacts, now)
+        values = {
+            "dedupe_key": infoHash,
+            "info_hash": infoHash,
+            "title": merged["title"],
+            "normalized_title": normalizeTitle(merged["title"])[:1000],
+            "indexer": MESH_INDEXER,
+            "magnet_link": magnetFor(infoHash, merged["title"]),
+            "size": merged["size"],
+            "seeders": merged["seeders"],
+            "leechers": merged["leechers"],
+            "origin_sites": [],
+            "last_seen_at": merged["last_seen"],
+            "mesh_origin_key": merged["author"],
+            "mesh_origin_site": merged["site"],
+            "mesh_origin_mesh": merged["mesh"],
+            "mesh_origin_members": merged["members"],
+            **_titleFields(merged["title"]),
+        }
+        rows.append(tuple(values.get(c) for c in _ROW_COLUMNS))
+    return rows
+
+
 async def refreshRows(conn: asyncpg.Connection, hashes: Iterable[str], selfKey: Optional[str] = None) -> None:
     """
     Make the release rows for torrents known from members' facts match those facts. A
@@ -661,34 +702,10 @@ async def refreshRows(conn: asyncpg.Connection, hashes: Iterable[str], selfKey: 
             await conn.execute(
                 "DELETE FROM releases WHERE dedupe_key = ANY($1::text[]) AND mesh_origin_key IS NOT NULL", gone
             )
-        from app.services.release_index import normalizeTitle
-
         now = await conn.fetchval("SELECT (NOW() AT TIME ZONE 'UTC')")
-        rows = []
-        for infoHash, hashFacts in byHash.items():
-            if infoHash in local:
-                continue
-            merged = mergeFacts(hashFacts, now)
-            parsed = _titleFields(merged["title"])
-            values = {
-                "dedupe_key": infoHash,
-                "info_hash": infoHash,
-                "title": merged["title"],
-                "normalized_title": normalizeTitle(merged["title"])[:1000],
-                "indexer": MESH_INDEXER,
-                "magnet_link": magnetFor(infoHash, merged["title"]),
-                "size": merged["size"],
-                "seeders": merged["seeders"],
-                "leechers": merged["leechers"],
-                "origin_sites": [],
-                "last_seen_at": merged["last_seen"],
-                "mesh_origin_key": merged["author"],
-                "mesh_origin_site": merged["site"],
-                "mesh_origin_mesh": merged["mesh"],
-                "mesh_origin_members": merged["members"],
-                **parsed,
-            }
-            rows.append(tuple(values.get(c) for c in _ROW_COLUMNS))
+        merging = {h: hashFacts for h, hashFacts in byHash.items() if h not in local}
+        # Reading fields out of a chunk of titles is long work, so it runs in a worker thread.
+        rows = await asyncio.to_thread(_releaseRows, merging, now) if merging else []
         if rows:
             await conn.executemany(_ROW_UPSERT_SQL, rows)
 

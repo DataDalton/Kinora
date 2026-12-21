@@ -7,7 +7,7 @@ import os
 import shutil
 
 from app.services.jellyfin import queueLibraryUpdate, UPDATE_DELETED
-from app.db import get_db
+from app.db import get_db, get_statement_db
 from app.db.listing import MAX_PAGE, containsPattern
 from app.db.repositories import ArtistRepository, AlbumRepository, TrackRepository
 
@@ -372,15 +372,15 @@ async def get_album_tracks(
 async def add_album(
     album_data: AlbumCreate,
     current_user: User = Depends(require_permission("music.manage")),
-    conn: asyncpg.Connection = Depends(get_db),
+    db: asyncpg.Pool = Depends(get_statement_db),
 ):
     """
     Add an album to library. artist_id names a library artist. artist_deezer_id names a
     Deezer artist, which is added to the library first when it is not in it yet.
     """
-    albumRepo = AlbumRepository(conn)
-    artistRepo = ArtistRepository(conn)
-    rootFolderId = await library_paths.requireRootFolderFor(conn, album_data.root_folder_id, "album")
+    albumRepo = AlbumRepository(db)
+    artistRepo = ArtistRepository(db)
+    rootFolderId = await library_paths.requireRootFolderFor(db, album_data.root_folder_id, "album")
 
     # Check if album already exists by Deezer ID
     if album_data.deezer_id:
@@ -401,7 +401,7 @@ async def add_album(
             )
     elif album_data.artist_deezer_id:
         try:
-            artist = await music_library.ensureArtist(conn, album_data.artist_deezer_id, rootFolderId)
+            artist = await music_library.ensureArtist(db, album_data.artist_deezer_id, rootFolderId)
         except Exception as e:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -621,15 +621,15 @@ async def get_track(
 async def add_track(
     track_data: TrackCreate,
     current_user: User = Depends(require_permission("music.manage")),
-    conn: asyncpg.Connection = Depends(get_db),
+    db: asyncpg.Pool = Depends(get_statement_db),
 ):
     """
     Add a track to library. album_id names a library album. album_deezer_id names a Deezer
     album, which is added to the library with its artist first when it is not in it yet,
     because a track downloads as its album.
     """
-    repo = TrackRepository(conn)
-    rootFolderId = await library_paths.requireRootFolderFor(conn, track_data.root_folder_id, "track")
+    repo = TrackRepository(db)
+    rootFolderId = await library_paths.requireRootFolderFor(db, track_data.root_folder_id, "track")
 
     # Check if track already exists by Deezer ID
     if track_data.deezer_id:
@@ -642,7 +642,7 @@ async def add_track(
 
     album = None
     if track_data.album_id is not None:
-        album = await AlbumRepository(conn).getById(track_data.album_id)
+        album = await AlbumRepository(db).getById(track_data.album_id)
         if not album:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
@@ -651,7 +651,7 @@ async def add_track(
     elif track_data.album_deezer_id:
         try:
             album = await music_library.ensureAlbum(
-                conn,
+                db,
                 track_data.album_deezer_id,
                 mediaProfileId=track_data.media_profile_id,
                 rootFolderId=rootFolderId,
@@ -680,7 +680,7 @@ async def add_track(
     }
 
     track = await repo.create(data)
-    return await fetchTrack(conn, track["id"])
+    return await fetchTrack(db, track["id"])
 
 
 @router.put("/tracks/{track_id}", response_model=Track)
@@ -739,11 +739,11 @@ async def add_artist_discography(
     media_profile_id: int = None,
     monitored: bool = True,
     current_user: User = Depends(require_permission("music.manage")),
-    conn: asyncpg.Connection = Depends(get_db),
+    db: asyncpg.Pool = Depends(get_statement_db),
 ):
     """Add all albums from an artist's discography to the library."""
-    artistRepo = ArtistRepository(conn)
-    albumRepo = AlbumRepository(conn)
+    artistRepo = ArtistRepository(db)
+    albumRepo = AlbumRepository(db)
 
     artist = await artistRepo.getById(artist_id)
     if not artist:
@@ -822,11 +822,11 @@ async def add_artist_discography(
 async def add_album_tracks(
     album_id: int,
     current_user: User = Depends(require_permission("music.manage")),
-    conn: asyncpg.Connection = Depends(get_db),
+    db: asyncpg.Pool = Depends(get_statement_db),
 ):
     """Add all tracks from an album to the library (fetches from Deezer)."""
-    albumRepo = AlbumRepository(conn)
-    trackRepo = TrackRepository(conn)
+    albumRepo = AlbumRepository(db)
+    trackRepo = TrackRepository(db)
 
     album = await albumRepo.getById(album_id)
     if not album:
@@ -904,14 +904,14 @@ async def add_album_tracks(
 async def search_and_download_album(
     album_id: int,
     current_user: User = Depends(require_permission("music.download")),
-    conn: asyncpg.Connection = Depends(get_db),
+    db: asyncpg.Pool = Depends(get_statement_db),
 ):
     """Search for an album torrent and add to download client."""
     from app.services.automation.search_engine import search_engine
     from app.services.media_profile import media_profile_service
 
-    albumRepo = AlbumRepository(conn)
-    artistRepo = ArtistRepository(conn)
+    albumRepo = AlbumRepository(db)
+    artistRepo = ArtistRepository(db)
 
     album = await albumRepo.getById(album_id)
     if not album:
@@ -971,14 +971,14 @@ async def search_and_download_album(
 async def search_and_download_track(
     track_id: int,
     current_user: User = Depends(require_permission("music.download")),
-    conn: asyncpg.Connection = Depends(get_db),
+    db: asyncpg.Pool = Depends(get_statement_db),
 ):
     """Search for a track's album and add to download client."""
     from app.services.automation.search_engine import search_engine
     from app.services.media_profile import media_profile_service
 
-    trackRepo = TrackRepository(conn)
-    albumRepo = AlbumRepository(conn)
+    trackRepo = TrackRepository(db)
+    albumRepo = AlbumRepository(db)
 
     track = await trackRepo.getById(track_id)
     if not track:
@@ -1338,10 +1338,10 @@ async def delete_track_with_files(
 async def refresh_artist_metadata(
     artist_id: int,
     current_user: User = Depends(require_permission("music.manage")),
-    conn: asyncpg.Connection = Depends(get_db),
+    db: asyncpg.Pool = Depends(get_statement_db),
 ):
     """Refresh artist metadata from Deezer."""
-    repo = ArtistRepository(conn)
+    repo = ArtistRepository(db)
 
     artist = await repo.getById(artist_id)
     if not artist:
@@ -1393,10 +1393,10 @@ async def refresh_artist_metadata(
 async def refresh_album_metadata(
     album_id: int,
     current_user: User = Depends(require_permission("music.manage")),
-    conn: asyncpg.Connection = Depends(get_db),
+    db: asyncpg.Pool = Depends(get_statement_db),
 ):
     """Refresh album metadata from Deezer."""
-    repo = AlbumRepository(conn)
+    repo = AlbumRepository(db)
 
     album = await repo.getById(album_id)
     if not album:
@@ -1454,10 +1454,10 @@ async def refresh_album_metadata(
 async def refresh_track_metadata(
     track_id: int,
     current_user: User = Depends(require_permission("music.manage")),
-    conn: asyncpg.Connection = Depends(get_db),
+    db: asyncpg.Pool = Depends(get_statement_db),
 ):
     """Refresh track metadata from Deezer."""
-    repo = TrackRepository(conn)
+    repo = TrackRepository(db)
 
     track = await repo.getById(track_id)
     if not track:
@@ -1547,11 +1547,11 @@ async def get_artist_discography(
     artist_id: int,
     record_type: Optional[str] = Query(None, description="Filter by record type: album, single, ep, compilation"),
     current_user: User = Depends(require_permission("music.view")),
-    conn: asyncpg.Connection = Depends(get_db),
+    db: asyncpg.Pool = Depends(get_statement_db),
 ):
     """Get all albums from Deezer for an artist, marking which ones are in library."""
-    artistRepo = ArtistRepository(conn)
-    albumRepo = AlbumRepository(conn)
+    artistRepo = ArtistRepository(db)
+    albumRepo = AlbumRepository(db)
 
     artist = await artistRepo.getById(artist_id)
     if not artist:
@@ -1576,7 +1576,7 @@ async def get_artist_discography(
         )
 
     # Get library album Deezer IDs for comparison
-    libraryRows = await conn.fetch(
+    libraryRows = await db.fetch(
         "SELECT deezer_id, id, status, monitored, has_file FROM albums WHERE artist_id = $1 AND deezer_id IS NOT NULL",
         artist_id,
     )

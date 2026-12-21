@@ -20,6 +20,7 @@ import {
 	gluetunControl,
 	gluetunSyncPort,
 } from "@/lib/api/downloads";
+import { withCleanup } from "@/lib/withCleanup";
 
 interface Props {
 	canControl: boolean;
@@ -66,19 +67,25 @@ export default function ConnectionSafetyBanner({ canControl }: Props) {
 	) => {
 		if (busy) return;
 		setBusy(true);
-		try {
-			await fn();
-			toast.success(successTitle);
-			refetchSafety();
-			refetchGluetun();
-		} catch (err: unknown) {
-			toast.error(failureTitle, {
-				description: err instanceof Error ? err.message : undefined,
-				persistent: true,
-			});
-		} finally {
-			setBusy(false);
-		}
+		await withCleanup(
+			async () => {
+				try {
+					await fn();
+					toast.success(successTitle);
+					refetchSafety();
+					refetchGluetun();
+				} catch (err: unknown) {
+					toast.error(failureTitle, {
+						description:
+							err instanceof Error ? err.message : undefined,
+						persistent: true,
+					});
+				}
+			},
+			() => {
+				setBusy(false);
+			},
+		);
 	};
 
 	return (

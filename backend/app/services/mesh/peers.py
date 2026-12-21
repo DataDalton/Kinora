@@ -880,7 +880,7 @@ async def runOnce(conn: asyncpg.Connection, client: Any, identity: Any = None) -
     if identity is None:
         from app.services.mesh.identity import loadIdentity
 
-        identity = await loadIdentity(create=False)
+        identity = await loadIdentity(create=False, conn=conn)
     if identity is None or identity.publicKey != selfKey:
         return {"status": "no identity"}
 
@@ -1106,20 +1106,24 @@ async def noteProbe(
     )
 
 
-async def probeState(conn: asyncpg.Connection, meshId: int, key: str) -> Optional[Dict[str, Any]]:
-    """The member's mesh address, whether it published a peer address, and its last probe, for the node."""
-    row = await conn.fetchrow(
+async def probeStates(
+    conn: asyncpg.Connection, members: List[Tuple[int, str]]
+) -> Dict[Tuple[int, str], Dict[str, Any]]:
+    """Each member's mesh address, whether it published a peer address, and its last probe, by mesh and key."""
+    rows = await conn.fetch(
         """
-        SELECT mm.host, mm.port, s.probe_at, s.probe_host, s.probe_port, s.probe_error,
+        SELECT mm.mesh_id, mm.public_key, mm.host, mm.port, s.probe_at, s.probe_host, s.probe_port, s.probe_error,
                EXISTS (SELECT 1 FROM mesh_peer_addresses a WHERE a.mesh_id = mm.mesh_id AND a.author_key = mm.public_key
                        AND a.expires_at > (NOW() AT TIME ZONE 'UTC')) AS capable
-        FROM mesh_members mm LEFT JOIN mesh_member_speed s ON s.public_key = mm.public_key
-        WHERE mm.mesh_id = $1 AND mm.public_key = $2 AND mm.revoked_at IS NULL
+        FROM unnest($1::int[], $2::text[]) AS wanted(mesh_id, public_key)
+        JOIN mesh_members mm ON mm.mesh_id = wanted.mesh_id AND mm.public_key = wanted.public_key
+        LEFT JOIN mesh_member_speed s ON s.public_key = mm.public_key
+        WHERE mm.revoked_at IS NULL
         """,
-        meshId,
-        key,
+        [m for m, _key in members],
+        [key for _m, key in members],
     )
-    return dict(row) if row else None
+    return {(r["mesh_id"], r["public_key"]): dict(r) for r in rows}
 
 
 async def memberSpeeds(conn: asyncpg.Connection, keys: List[str]) -> Dict[str, Dict[str, Any]]:
@@ -1164,8 +1168,15 @@ async def preview(
         if selfKey and meshIds
         else []
     )
+    bodies = [json.loads(row["payload"]).get("body") or {} for row in rows]
+    releases = await privacy.outgoingReleases(conn, [body.get("info_hash") for body in bodies])
+    # The hashes of every have bundle are checked together, once per mesh.
+    named: Dict[int, List[str]] = {}
     for row in rows:
-        body = json.loads(row["payload"]).get("body") or {}
+        if row["kind"] == "have":
+            named.setdefault(row["mesh_id"], []).extend(facts.bundleHashes(row["payload"]))
+    shareable = {m: await privacy.shareableHashes(conn, hashes, policy, m) for m, hashes in named.items()}
+    for row, body in zip(rows, bodies):
         kind, meshId = row["kind"], row["mesh_id"]
         if kind in records.PEER_KINDS:
             if kind == "peer.address":
@@ -1174,11 +1185,11 @@ async def preview(
                 allowed = reports.modeIn(settings, overrides, "have", meshId)
             if allowed and kind == "have":
                 hashes = facts.bundleHashes(row["payload"])
-                allowed = set(hashes) <= await privacy.shareableHashes(conn, hashes, policy, meshId)
+                allowed = set(hashes) <= shareable[meshId]
                 haveEntries += len(hashes) if allowed else 0
         else:
-            allowed = reports.shareSwitchIn(settings, overrides, kind, meshId) and bool(
-                await privacy.outgoingRelease(conn, body.get("info_hash", ""), policy, meshId)
+            allowed = reports.shareSwitchIn(settings, overrides, kind, meshId) and privacy.releaseSharesIn(
+                releases, body.get("info_hash"), policy, meshId
             )
         counts[kind]["records" if allowed else "kept"] += 1
     received = await conn.fetchrow(

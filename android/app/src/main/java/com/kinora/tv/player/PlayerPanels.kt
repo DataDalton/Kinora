@@ -31,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -350,11 +351,17 @@ private const val LYRICS_SCROLL_STEP = 240f
  * as the track plays. Plain lyrics scroll with the remote.
  */
 @Composable
-fun LyricsPanel(lyrics: TrackLyrics?, position: Double, modifier: Modifier = Modifier) {
+fun LyricsPanel(lyrics: TrackLyrics?, position: () -> Double, modifier: Modifier = Modifier) {
     val holder = remember { FocusRequester() }
     LaunchedEffect(Unit) { holder.tryRequestFocus() }
     val lines = lyrics?.lines.orEmpty()
-    val current = if (lyrics?.synced == true) lines.indexOfLast { line -> line.time?.let { it <= position } == true } else -1
+    // Derived, so the lines compose again when the next one is sung and not on every tick.
+    val current by remember(lyrics, position) {
+        derivedStateOf {
+            val now = position()
+            if (lyrics?.synced == true) lines.indexOfLast { line -> line.time?.let { it <= now } == true } else -1
+        }
+    }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     LaunchedEffect(current) {

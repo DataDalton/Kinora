@@ -16,21 +16,6 @@ import java.io.ByteArrayOutputStream
 
 class SeekingTest {
     @Test
-    fun seeksInOneDirectionAddUpWithinTheChainTime() {
-        val chain = SeekChain()
-        assertEquals(10.0, chain.add(10.0, 1_000), 0.0)
-        assertEquals(20.0, chain.add(10.0, 1_500), 0.0)
-        assertEquals(30.0, chain.add(10.0, 2_400), 0.0)
-        // A pause longer than the chain time starts a new run.
-        assertEquals(10.0, chain.add(10.0, 3_500), 0.0)
-        // A change of direction starts a new run.
-        assertEquals(-10.0, chain.add(-10.0, 3_600), 0.0)
-        assertEquals(-20.0, chain.add(-10.0, 3_700), 0.0)
-        assertEquals("+30 s", seekLabel(30.0))
-        assertEquals("-20 s", seekLabel(-20.0))
-    }
-
-    @Test
     fun timecodesMatchTheWebPlayer() {
         assertEquals("0:00", formatTimecode(-3.0))
         assertEquals("0:07", formatTimecode(7.9))

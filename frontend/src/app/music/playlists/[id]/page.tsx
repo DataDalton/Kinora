@@ -44,6 +44,7 @@ import {
 import { MusicItemMenu } from "@/components/music/MusicActions";
 import PlaylistEditor from "@/components/music/PlaylistEditor";
 import TrackList, { movedEntries } from "@/components/music/TrackList";
+import { withCleanup } from "@/lib/withCleanup";
 
 type PathStyle = "absolute" | "relative";
 
@@ -182,16 +183,24 @@ export default function PlaylistPage() {
 	const exportFile = async () => {
 		setBusy(true);
 		setNotice(null);
-		try {
-			const blob = await exportPlaylist(playlist.id, pathStyle);
-			downloadBlob(blob, `${playlist.name}.m3u8`);
-		} catch (cause) {
-			setNotice(
-				apiErrorMessage(cause, "The playlist could not be exported."),
-			);
-		} finally {
-			setBusy(false);
-		}
+		await withCleanup(
+			async () => {
+				try {
+					const blob = await exportPlaylist(playlist.id, pathStyle);
+					downloadBlob(blob, `${playlist.name}.m3u8`);
+				} catch (cause) {
+					setNotice(
+						apiErrorMessage(
+							cause,
+							"The playlist could not be exported.",
+						),
+					);
+				}
+			},
+			() => {
+				setBusy(false);
+			},
+		);
 	};
 
 	const removePlaylist = async () => {

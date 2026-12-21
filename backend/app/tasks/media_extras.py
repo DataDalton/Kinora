@@ -40,8 +40,8 @@ async def indexItemExtras(ownerType: str, ownerId: int) -> Dict[str, Any]:
     """Link one item's extras from its download folder and index them. Errors are logged and returned, never raised."""
     try:
         pool = await get_pool()
-        async with pool.acquire() as conn:
-            counts = await extras_sources.refreshOwner(conn, ownerType, ownerId)
+        # The pool, so no connection is held while the folders are read and linked.
+        counts = await extras_sources.refreshOwner(pool, ownerType, ownerId)
         return {"status": "ok", **counts}
     except Exception as e:
         logger.warning(f"Extras index of {ownerType} {ownerId} failed. {e}")
@@ -82,37 +82,38 @@ async def backfillLibraryExtras(
     visited = failed = found = linked = 0
     try:
         pool = await get_pool()
-        async with pool.acquire() as conn:
-            owners = await extras_sources.uncheckedOwners(conn, batchSize)
-            if owners:
-                try:
-                    results = await extras_sources.linkOwners(conn, owners)
-                    linked = sum(len(result.linked) for result in results.values())
-                except Exception as e:
-                    # Recorded as searched, so the same batch never holds the walk up. The index below still runs.
-                    print(f"Extras could not be linked from the download folders. {e}")
-                    await conn.executemany(
-                        "INSERT INTO media_extra_scans (owner_type, owner_id, sources_checked_at) VALUES ($1, $2, NOW()) "
-                        "ON CONFLICT (owner_type, owner_id) DO UPDATE SET sources_checked_at = NOW()",
-                        owners,
-                    )
-            for ownerType, ownerId in owners:
-                if time.time() - startTime > budgetSeconds:
-                    break
-                visited += 1
-                try:
-                    counts = await media_extras.indexOwner(conn, ownerType, ownerId)
-                    found += counts["added"]
-                except Exception as e:
-                    failed += 1
-                    # Recorded as read, so one unreadable folder never holds the walk up. A rescan reads it again.
-                    await conn.execute(
-                        "INSERT INTO media_extra_scans (owner_type, owner_id, sources_checked_at) VALUES ($1, $2, NOW()) "
-                        "ON CONFLICT (owner_type, owner_id) DO UPDATE SET sources_checked_at = NOW()",
-                        ownerType,
-                        ownerId,
-                    )
-                    print(f"Extras of {ownerType} {ownerId} could not be read. {e}")
+        # Single statements on the pool, so no connection is held while folders are read and linked.
+        conn = pool
+        owners = await extras_sources.uncheckedOwners(conn, batchSize)
+        if owners:
+            try:
+                results = await extras_sources.linkOwners(conn, owners)
+                linked = sum(len(result.linked) for result in results.values())
+            except Exception as e:
+                # Recorded as searched, so the same batch never holds the walk up. The index below still runs.
+                print(f"Extras could not be linked from the download folders. {e}")
+                await conn.executemany(
+                    "INSERT INTO media_extra_scans (owner_type, owner_id, sources_checked_at) VALUES ($1, $2, NOW()) "
+                    "ON CONFLICT (owner_type, owner_id) DO UPDATE SET sources_checked_at = NOW()",
+                    owners,
+                )
+        for ownerType, ownerId in owners:
+            if time.time() - startTime > budgetSeconds:
+                break
+            visited += 1
+            try:
+                counts = await media_extras.indexOwner(conn, ownerType, ownerId)
+                found += counts["added"]
+            except Exception as e:
+                failed += 1
+                # Recorded as read, so one unreadable folder never holds the walk up. A rescan reads it again.
+                await conn.execute(
+                    "INSERT INTO media_extra_scans (owner_type, owner_id, sources_checked_at) VALUES ($1, $2, NOW()) "
+                    "ON CONFLICT (owner_type, owner_id) DO UPDATE SET sources_checked_at = NOW()",
+                    ownerType,
+                    ownerId,
+                )
+                print(f"Extras of {ownerType} {ownerId} could not be read. {e}")
         if visited:
             print(
                 f"Extras backfill read {visited} item(s), linked {linked} extra(s) from download folders, "

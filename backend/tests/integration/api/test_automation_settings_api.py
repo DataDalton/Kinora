@@ -147,6 +147,7 @@ async def test_a_recovered_stalled_download_blocklists_its_release(pool, monkeyp
         rows = await conn.fetch(
             "SELECT release_title, reason FROM blocklist WHERE media_type = 'movie' AND media_id = 987654"
         )
+        await conn.execute("DELETE FROM blocklist WHERE media_type = 'movie' AND media_id = 987654")
     assert [(row["release_title"], row["reason"]) for row in rows] == [
         ("Stalled release", "Auto-recovery: download stalled")
     ]

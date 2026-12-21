@@ -5,7 +5,7 @@ import asyncpg
 import os
 import shutil
 
-from app.db import get_db
+from app.db import get_db, get_statement_db
 from app.schemas.files import (
     MediaFiles,
     FileInfo,
@@ -190,7 +190,7 @@ async def get_media_files(
     media_type: str,
     media_id: int,
     current_user: User = Depends(require_media_permission("view")),
-    conn: asyncpg.Connection = Depends(get_db),
+    db: asyncpg.Pool = Depends(get_statement_db),
 ):
     """
     Get files associated with a media item
@@ -206,7 +206,7 @@ async def get_media_files(
         folderJoin = "LEFT JOIN root_folders rf ON m.root_folder_id = rf.id"
     # A series keeps its files on its episode rows, so its own row has no file path.
     filePathColumn = "NULL" if episode_files.isSeries(media_type) else "m.file_path"
-    row = await conn.fetchrow(
+    row = await db.fetchrow(
         f"""
         SELECT m.id, m.{title_column} as title, {filePathColumn} as file_path,
                rf.root_path as root_folder_path
@@ -230,18 +230,18 @@ async def get_media_files(
     root_folder = row.get("root_folder_path")
 
     if episode_files.isSeries(media_type):
-        episodes = await episode_files.episodeFiles(conn, media_type, media_id)
-        paths = [e["file_path"] for e in episodes if os.path.isfile(e["file_path"])]
-        stored = await media_files.sync_and_get(conn, media_type, media_id, paths, False) if paths else []
+        episodes = await episode_files.episodeFiles(db, media_type, media_id)
+        paths = await run_in_threadpool(lambda: [e["file_path"] for e in episodes if os.path.isfile(e["file_path"])])
+        stored = await media_files.sync_and_get(db, media_type, media_id, paths, False) if paths else []
     elif file_path and os.path.exists(file_path):
         is_audio = media_types.scopeOf(media_type) == "music"
         if media_type == media_types.TRACK.key:
-            stored = await _trackFileRows(conn, file_path) if os.path.isfile(file_path) else []
+            stored = await _trackFileRows(db, file_path) if os.path.isfile(file_path) else []
         else:
             # Listing the folder touches disk, so run it off the event loop.
             paths = await run_in_threadpool(_list_media_paths, file_path, media_type)
             # Read persisted metadata, probing (once) only files without a stored row.
-            stored = await media_files.sync_and_get(conn, media_type, media_id, paths, is_audio)
+            stored = await media_files.sync_and_get(db, media_type, media_id, paths, is_audio)
     else:
         stored = []
 
@@ -266,7 +266,7 @@ async def get_media_files(
         total_size = sum(f.file_size or 0 for f in files)
 
     # Mode of the most recent completed download for this item (drives the Manual badge).
-    download_mode = await conn.fetchval(
+    download_mode = await db.fetchval(
         """
         SELECT download_mode FROM download_history
         WHERE media_type = $1 AND media_id = $2 AND status = 'completed'
@@ -276,7 +276,7 @@ async def get_media_files(
         media_id,
     )
 
-    quality_cutoff = await _compute_quality_cutoff(conn, media_type, media_id)
+    quality_cutoff = await _compute_quality_cutoff(db, media_type, media_id)
 
     return MediaFiles(
         media_type=media_type,

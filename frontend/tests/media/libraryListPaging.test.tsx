@@ -77,6 +77,36 @@ describe.each(CASES)("%s list paging", (_, Page, url, placeholder) => {
 		expect(lastParams().status).toBe("wanted");
 	});
 
+	test("a typed word is searched once, and the rows stay until the answer", async () => {
+		renderWithClient(<Page />);
+		await screen.findByRole("heading", { name: "Title page 1" });
+		const before = get.mock.calls.length;
+		let answer: (value: unknown) => void = () => {};
+		const box = screen.getByPlaceholderText<HTMLInputElement>(placeholder);
+		get.mockImplementation(
+			() => new Promise((resolve) => (answer = resolve)) as never,
+		);
+		for (const value of ["Ni", "Nig", "Night "])
+			fireEvent.change(box, { target: { value } });
+		expect(box.value).toBe("Night ");
+		expect(get.mock.calls.length).toBe(before);
+		await waitFor(() => expect(lastParams().search).toBe("Night"));
+		expect(get.mock.calls.length).toBe(before + 1);
+		expect(
+			(get.mock.calls.at(-1)?.[1] as { signal?: unknown }).signal,
+		).toBeInstanceOf(AbortSignal);
+		expect(
+			screen.getByRole("heading", { name: "Title page 1" }),
+		).toBeTruthy();
+
+		const rows = [row(90, "Night Train")];
+		answer({ data: { movies: rows, shows: rows, total: 1 } });
+		await screen.findByRole("heading", { name: "Night Train" });
+		expect(
+			screen.queryByRole("heading", { name: "Title page 1" }),
+		).toBeNull();
+	});
+
 	test("typing a search returns to the first page", async () => {
 		renderWithClient(<Page />);
 		await screen.findByText("Page 1 of 3");

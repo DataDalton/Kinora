@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -22,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -32,23 +32,29 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
 import coil3.SingletonImageLoader
+import coil3.request.CachePolicy
 import coil3.request.ImageRequest
 import coil3.request.allowHardware
+import coil3.request.bitmapConfig
 import coil3.toBitmap
 import com.kinora.tv.core.model.PlaybackChapter
 import com.kinora.tv.core.model.PlaybackMarker
@@ -66,15 +72,19 @@ import com.kinora.tv.ui.icons.LucideIcons
 import com.kinora.tv.ui.theme.KinoraColors
 import com.kinora.tv.ui.theme.Overscan
 import okhttp3.HttpUrl
+import kotlin.math.roundToInt
 
 private val panelShape = RoundedCornerShape(12.dp)
 private val overlayBackground = Color.Black.copy(alpha = 0.7f)
 
-/** The title, seek bar and times along the bottom of the picture. */
+/**
+ * The title, seek bar and times along the bottom of the picture. The parts that show a time read
+ * it on their own, so playback moving on leaves the rest of the bar as it is.
+ */
 @Composable
-fun ControlsBar(state: PlayerUiState, preview: Feedback?, server: HttpUrl?, modifier: Modifier = Modifier) {
+fun ControlsBar(state: PlayerUiState, time: () -> PlaybackTime, server: HttpUrl?, modifier: Modifier = Modifier) {
     val session = state.session ?: return
-    val previewTime = preview?.seekTarget?.takeIf { session.thumbnails != null && server != null }
+    val previewTime = state.seekPreview?.takeIf { session.thumbnails != null && server != null }
     Column(
         modifier
             .fillMaxWidth()
@@ -90,8 +100,8 @@ fun ControlsBar(state: PlayerUiState, preview: Feedback?, server: HttpUrl?, modi
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            val chapter = chapterAt(session.chapters, state.position)
-            val line = listOfNotNull(session.media.subtitle, chapter?.title).joinToString(" · ")
+            val chapterTitle by remember(session, time) { derivedStateOf { chapterAt(session.chapters, time().position)?.title } }
+            val line = listOfNotNull(session.media.subtitle, chapterTitle).joinToString(" · ")
             if (line.isNotEmpty()) {
                 Text(
                     line,
@@ -103,19 +113,19 @@ fun ControlsBar(state: PlayerUiState, preview: Feedback?, server: HttpUrl?, modi
             }
         }
         Spacer(Modifier.height(16.dp))
+        // Hide spoilers blurs the previews of moments not reached yet, as the web player does.
+        val blurPreview by remember(session, previewTime, time) {
+            derivedStateOf { session.spoilerFree && previewTime != null && previewTime > time().position }
+        }
         SeekBar(
-            position = state.position,
-            buffered = state.buffered,
-            duration = state.duration,
+            time = time,
             chapters = session.chapters,
-            markers = Markers.usable(session.markers),
+            markers = remember(session) { Markers.usable(session.markers) },
             previewTime = previewTime,
-            previewLabel = preview?.label,
             chapterTitle = previewTime?.let { chapterAt(session.chapters, it)?.title },
             thumbnails = session.thumbnails,
             server = server,
-            // Hide spoilers blurs the previews of moments not reached yet, as the web player does.
-            blurPreview = session.spoilerFree && previewTime != null && previewTime > state.position,
+            blurPreview = blurPreview,
         )
         Spacer(Modifier.height(8.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -126,13 +136,10 @@ fun ControlsBar(state: PlayerUiState, preview: Feedback?, server: HttpUrl?, modi
                 modifier = Modifier.size(20.dp),
             )
             Spacer(Modifier.width(12.dp))
-            Text(
-                "${formatTimecode(state.position)} / ${formatTimecode(state.duration)}",
-                style = MaterialTheme.typography.titleSmall,
-                color = KinoraColors.Text,
-            )
+            TimeText(time)
             Spacer(Modifier.weight(1f))
-            barTags(state).forEach { (icon, label) ->
+            val sleepLabel by remember(state, time) { derivedStateOf { sleepSummary(state, time().sleepSecondsLeft) } }
+            barTags(state, sleepLabel).forEach { (icon, label) ->
                 Icon(icon, contentDescription = null, tint = KinoraColors.Text, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
                 Text(label, style = MaterialTheme.typography.labelLarge, color = KinoraColors.Text)
@@ -143,39 +150,44 @@ fun ControlsBar(state: PlayerUiState, preview: Feedback?, server: HttpUrl?, modi
     }
 }
 
+/** The position and the duration, composed again once a shown second changes. */
+@Composable
+private fun TimeText(time: () -> PlaybackTime) {
+    val text by remember(time) { derivedStateOf { time().let { "${formatTimecode(it.position)} / ${formatTimecode(it.duration)}" } } }
+    Text(text, style = MaterialTheme.typography.titleSmall, color = KinoraColors.Text)
+}
+
 /** What the bar notes beside the times, such as the speed or the sleep timer, when they differ from normal playback. */
-private fun barTags(state: PlayerUiState): List<Pair<ImageVector, String>> = buildList {
+private fun barTags(state: PlayerUiState, sleepLabel: String): List<Pair<ImageVector, String>> = buildList {
     if (state.session?.listen == true) add(LucideIcons.Headphones to "Listen mode")
     if (state.speed != 1f) add(LucideIcons.Gauge to PlayerViewModel.speedLabel(state.speed))
     if (state.loop) add(LucideIcons.Repeat to "Loop")
-    if (state.sleepTimer != null) add(LucideIcons.Moon to sleepSummary(state))
+    if (state.sleepTimer != null) add(LucideIcons.Moon to sleepLabel)
 }
 
 /**
  * The seek bar with the buffered range, chapter ticks and marked parts. A preview time shows
- * the thumbnail from the sprite sheets above its spot on the bar.
+ * the thumbnail from the sprite sheets above its spot on the bar. The bar reads the time only
+ * while it draws, so playback moving on draws it again without composing or measuring anything.
  */
 @Composable
 fun SeekBar(
-    position: Double,
-    buffered: Double,
-    duration: Double,
+    time: () -> PlaybackTime,
     chapters: List<PlaybackChapter>,
     markers: List<PlaybackMarker>,
     previewTime: Double?,
-    previewLabel: String?,
     chapterTitle: String?,
     thumbnails: PlaybackThumbnails?,
     server: HttpUrl?,
     blurPreview: Boolean = false,
 ) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val width = maxWidth
-        val fraction = { time: Double -> if (duration > 0) (time / duration).toFloat().coerceIn(0f, 1f) else 0f }
         if (previewTime != null && thumbnails != null && server != null) {
+            val duration by remember(time) { derivedStateOf { time().duration } }
             val tileWidth = 240.dp
             val tileHeight = tileWidth * (thumbnails.tileHeight.toFloat() / thumbnails.tileWidth.coerceAtLeast(1))
-            val left = (width * fraction(previewTime) - tileWidth / 2).coerceIn(0.dp, (width - tileWidth).coerceAtLeast(0.dp))
+            val left = (maxWidth * barFraction(previewTime, duration) - tileWidth / 2)
+                .coerceIn(0.dp, (maxWidth - tileWidth).coerceAtLeast(0.dp))
             Column(
                 Modifier.offset(x = left, y = -(tileHeight + 64.dp)).width(tileWidth),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -184,36 +196,46 @@ fun SeekBar(
                 ThumbnailImage(thumbnails, previewTime, server, if (blurPreview) tile.blur(SPOILER_BLUR) else tile)
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    listOfNotNull(previewLabel, formatTimecode(previewTime)).joinToString("  "),
+                    formatTimecode(previewTime),
                     style = MaterialTheme.typography.titleMedium,
                     color = KinoraColors.Text,
                 )
                 chapterTitle?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = KinoraColors.Muted, maxLines = 1) }
             }
         }
-        Box(
+        Canvas(
             Modifier
                 .fillMaxWidth()
                 .height(6.dp)
                 .clip(RoundedCornerShape(3.dp))
                 .background(Color.White.copy(alpha = 0.25f)),
         ) {
-            Box(Modifier.fillMaxWidth(fraction(buffered)).fillMaxHeight().background(Color.White.copy(alpha = 0.35f)))
-            markers.forEach { marker ->
-                Box(
-                    Modifier
-                        .offset(x = width * fraction(marker.start))
-                        .width(width * (fraction(marker.end) - fraction(marker.start)))
-                        .fillMaxHeight()
-                        .background(Color(0xFFFACC15).copy(alpha = 0.6f)),
-                )
+            val now = time()
+            fun part(start: Double, end: Double, color: Color) {
+                val from = barFraction(start, now.duration)
+                drawBarPart(size.width * from, size.width * (barFraction(end, now.duration) - from), color)
             }
-            Box(Modifier.fillMaxWidth(fraction(position)).fillMaxHeight().background(KinoraColors.Accent))
-            chapters.filter { it.start > 0 }.forEach { chapter ->
-                Box(Modifier.offset(x = width * fraction(chapter.start)).width(2.dp).fillMaxHeight().background(Color.Black))
+            part(0.0, now.buffered, Color.White.copy(alpha = 0.35f))
+            markers.forEach { part(it.start, it.end, markerColor) }
+            part(0.0, now.position, KinoraColors.Accent)
+            chapters.forEach { chapter ->
+                if (chapter.start > 0) drawBarPart(size.width * barFraction(chapter.start, now.duration), 2.dp.toPx(), Color.Black)
             }
         }
     }
+}
+
+private val markerColor = Color(0xFFFACC15).copy(alpha = 0.6f)
+
+/** Where the time sits on the bar, from 0 to 1. */
+private fun barFraction(time: Double, duration: Double): Float = if (duration > 0) (time / duration).toFloat().coerceIn(0f, 1f) else 0f
+
+/** Fills a full height part of the bar on whole pixels, measured from the side the bar starts at. */
+private fun DrawScope.drawBarPart(start: Float, width: Float, color: Color) {
+    val wide = width.roundToInt().toFloat()
+    val offset = start.roundToInt().toFloat()
+    val left = if (layoutDirection == LayoutDirection.Rtl) size.width - offset - wide else offset
+    if (wide > 0f) drawRect(color, Offset(left, 0f), Size(wide, size.height))
 }
 
 /** One tile of a sprite sheet. Sheets load once through the app's image loader and are cropped as drawn. */
@@ -225,7 +247,13 @@ fun ThumbnailImage(thumbnails: PlaybackThumbnails, time: Double, server: HttpUrl
     var sheet by remember(url) { mutableStateOf(SheetCache.get(url)) }
     LaunchedEffect(url) {
         if (sheet != null) return@LaunchedEffect
-        val request = ImageRequest.Builder(context).data(url).allowHardware(false).build()
+        val request = ImageRequest.Builder(context)
+            .data(url)
+            .allowHardware(false)
+            .bitmapConfig(Bitmap.Config.RGB_565)
+            // SheetCache alone decides how long a decoded sheet stays in memory.
+            .memoryCachePolicy(CachePolicy.DISABLED)
+            .build()
         val bitmap: Bitmap? = SingletonImageLoader.get(context).execute(request).image?.toBitmap()
         if (bitmap != null) sheet = SheetCache.put(url, bitmap.asImageBitmap())
     }
@@ -244,9 +272,12 @@ fun ThumbnailImage(thumbnails: PlaybackThumbnails, time: Double, server: HttpUrl
     }
 }
 
-/** The sprite sheets of the sessions played lately. A sheet covers many minutes, so few are kept. */
-private object SheetCache {
-    private const val MAX_SHEETS = 8
+/**
+ * The sprite sheets shown last. A decoded sheet holds many tiles and takes a lot of memory for a
+ * TV, so only the current one and its neighbour are kept, and none once the player closes.
+ */
+object SheetCache {
+    private const val MAX_SHEETS = 2
     private val sheets = LinkedHashMap<String, ImageBitmap>(MAX_SHEETS, 0.75f, true)
 
     @Synchronized
@@ -258,16 +289,17 @@ private object SheetCache {
         while (sheets.size > MAX_SHEETS) sheets.remove(sheets.keys.first())
         return image
     }
+
+    @Synchronized
+    fun clear() = sheets.clear()
 }
 
-/** The brief notice in the middle of the picture, such as +30 s with the time a seek lands on. */
+/** The brief notice in the middle of the picture, such as the new volume or speed. */
 @Composable
 fun FeedbackOverlay(feedback: Feedback, modifier: Modifier = Modifier) {
     val icon = when (feedback.kind) {
         Feedback.Kind.REWIND -> PlayerIcons.Rewind
         Feedback.Kind.FORWARD -> PlayerIcons.FastForward
-        Feedback.Kind.PLAY -> LucideIcons.Play
-        Feedback.Kind.PAUSE -> PlayerIcons.Pause
         Feedback.Kind.VOLUME -> PlayerIcons.Volume2
         Feedback.Kind.MUTE -> PlayerIcons.VolumeX
         Feedback.Kind.SPEED -> LucideIcons.Gauge

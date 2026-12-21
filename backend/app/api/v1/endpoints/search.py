@@ -9,7 +9,7 @@ from app.schemas.user import User
 from app.services import download_episodes
 from app.services.media_status import DOWNLOAD_RESTART_SQL
 from app.services import media_types
-from app.db import get_db, get_pool
+from app.db import get_db, get_pool, get_statement_db
 from app.services.metadata.tmdb import tmdb_service
 from app.services.metadata.anilist import anilist_service
 from app.services.metadata.deezer import deezer_service
@@ -626,7 +626,7 @@ async def get_search_options(
     media_id: int,
     profile_id: Optional[int] = Query(None),
     current_user: User = Depends(get_current_user),
-    conn: asyncpg.Connection = Depends(get_db),
+    db: asyncpg.Pool = Depends(get_statement_db),
 ):
     """
     Get available search filter options and the relevant profile settings.
@@ -667,16 +667,16 @@ async def get_search_options(
         resolved_profile_id = profile_id
         if resolved_profile_id is None:
             if media_type == "movie":
-                media = await conn.fetchrow("SELECT media_profile_id FROM movies WHERE id = $1", media_id)
+                media = await db.fetchrow("SELECT media_profile_id FROM movies WHERE id = $1", media_id)
             elif media_type == "show":
-                media = await conn.fetchrow("SELECT media_profile_id FROM shows WHERE id = $1", media_id)
+                media = await db.fetchrow("SELECT media_profile_id FROM shows WHERE id = $1", media_id)
             elif media_type == "anime":
-                media = await conn.fetchrow("SELECT media_profile_id FROM anime WHERE id = $1", media_id)
+                media = await db.fetchrow("SELECT media_profile_id FROM anime WHERE id = $1", media_id)
             elif media_type == "album":
-                media = await conn.fetchrow("SELECT media_profile_id FROM albums WHERE id = $1", media_id)
+                media = await db.fetchrow("SELECT media_profile_id FROM albums WHERE id = $1", media_id)
             elif media_type == "track":
                 # A track downloads as its album, so the album's profile applies.
-                media = await conn.fetchrow(
+                media = await db.fetchrow(
                     "SELECT a.media_profile_id FROM tracks t JOIN albums a ON a.id = t.album_id WHERE t.id = $1",
                     media_id,
                 )
@@ -686,7 +686,7 @@ async def get_search_options(
                 resolved_profile_id = media["media_profile_id"]
 
         if resolved_profile_id:
-            profile = await conn.fetchrow("SELECT * FROM media_profiles WHERE id = $1", resolved_profile_id)
+            profile = await db.fetchrow("SELECT * FROM media_profiles WHERE id = $1", resolved_profile_id)
             if profile:
                 media_profile = dict(profile)
                 # Profile columns are named by library, such as music_indexers for an album.
@@ -1220,177 +1220,176 @@ async def download_release(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Download client not configured or unavailable"
             )
 
-        pool = await get_pool()
-        async with pool.acquire() as conn:
-            # The item table and the root folder type for the media type
-            tableName = media_types.itemTable(data.media_type)
-            folderMediaType = media_types.scopeOf(data.media_type) if tableName else None
+        # Each statement takes a pool connection only while it runs, so none is held while
+        # qBittorrent adds the torrent and answers for it.
+        db = await get_pool()
+        # The item table and the root folder type for the media type
+        tableName = media_types.itemTable(data.media_type)
+        folderMediaType = media_types.scopeOf(data.media_type) if tableName else None
 
-            # Get media item's assigned folder and profile
-            mediaRootFolderId = None
-            profile = None
+        # Get media item's assigned folder and profile
+        mediaRootFolderId = None
+        profile = None
 
-            if tableName and data.media_id:
-                mediaRow = await conn.fetchrow(
-                    f"SELECT root_folder_id, media_profile_id FROM {tableName} WHERE id = $1", data.media_id
-                )
-                if mediaRow:
-                    mediaRootFolderId = mediaRow.get("root_folder_id")
-                    if mediaRow.get("media_profile_id"):
-                        profileRow = await conn.fetchrow(
-                            "SELECT * FROM media_profiles WHERE id = $1", mediaRow["media_profile_id"]
-                        )
-                        if profileRow:
-                            profile = MediaProfile.from_row(dict(profileRow))
+        if tableName and data.media_id:
+            mediaRow = await db.fetchrow(
+                f"SELECT root_folder_id, media_profile_id FROM {tableName} WHERE id = $1", data.media_id
+            )
+            if mediaRow:
+                mediaRootFolderId = mediaRow.get("root_folder_id")
+                if mediaRow.get("media_profile_id"):
+                    profileRow = await db.fetchrow(
+                        "SELECT * FROM media_profiles WHERE id = $1", mediaRow["media_profile_id"]
+                    )
+                    if profileRow:
+                        profile = MediaProfile.from_row(dict(profileRow))
 
-            # Determine which folder to use:
-            # 1. User override from request
-            # 2. Media item's assigned folder
-            # 3. Auto-select based on rules
-            overrideFolderId = data.root_folder_id or mediaRootFolderId
+        # Determine which folder to use:
+        # 1. User override from request
+        # 2. Media item's assigned folder
+        # 3. Auto-select based on rules
+        overrideFolderId = data.root_folder_id or mediaRootFolderId
 
-            # Select folder using folder selector service
-            folder = await folderSelector.selectFolder(
-                conn, mediaType=folderMediaType or data.media_type, overrideFolderId=overrideFolderId
+        # Select folder using folder selector service
+        folder = await folderSelector.selectFolder(
+            db, mediaType=folderMediaType or data.media_type, overrideFolderId=overrideFolderId
+        )
+
+        if not folder:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"No active root folder configured for {data.media_type}",
             )
 
-            if not folder:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=f"No active root folder configured for {data.media_type}",
-                )
-
-            # Check folder health before using
-            if folder.get("health_status") == "error":
-                raise HTTPException(
-                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                    detail=f"Root folder '{folder['name']}' is unhealthy: {folder.get('health_message', 'Unknown error')}",
-                )
-
-            # Free-space preflight. Refuses the download when the release would push the
-            # download folder below the minimum free space the disk-space rule keeps.
-            from app.services.automation_settings import BYTES_PER_GB, loadAutomation
-            from app.services.seeding_rules import hasFreeSpace, minFreeLabel
-
-            automation = await loadAutomation(conn)
-            if data.size and not hasFreeSpace(folder["download_path"], automation, data.size):
-                raise HTTPException(
-                    status_code=status.HTTP_507_INSUFFICIENT_STORAGE,
-                    detail=(
-                        f"Not enough free space in '{folder['name']}' for this release "
-                        f"(needs {data.size // BYTES_PER_GB} GB, keeping {minFreeLabel(automation)} free)"
-                    ),
-                )
-
-            if await hash_blocklist.isHashBlocked(
-                conn, hash_blocklist.infoHashFromSource(data.magnet_link), data.media_type, data.media_id
-            ):
-                raise HTTPException(
-                    status_code=status.HTTP_409_CONFLICT,
-                    detail="This torrent is blocklisted because it failed validation before",
-                )
-
-            # A torrent mesh members reported as malware needs the user's confirmation.
-            from app.services.mesh import reports as mesh_reports
-
-            meshHash = hash_blocklist.infoHashFromSource(data.magnet_link) or hash_blocklist.normalizeHash(
-                data.info_hash
-            )
-            await mesh_reports.requireMalwareConfirmation(
-                conn,
-                meshHash,
-                data.confirmed_mesh_warning,
-                getattr(current_user, "username", None),
-                f"Release {data.title or meshHash}",
+        # Check folder health before using
+        if folder.get("health_status") == "error":
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=f"Root folder '{folder['name']}' is unhealthy: {folder.get('health_message', 'Unknown error')}",
             )
 
-            # Add torrent paused with validating tag
-            baseTags = ["kinora", "validating"]
-            if data.indexer:
-                baseTags.append(data.indexer)
-            # Add folder identifier tag for traceability in qBittorrent
-            baseTags.append(f"folder:{folder['id']}")
+        # Free-space preflight. Refuses the download when the release would push the
+        # download folder below the minimum free space the disk-space rule keeps.
+        from app.services.automation_settings import BYTES_PER_GB, loadAutomation
+        from app.services.seeding_rules import hasFreeSpace, minFreeLabel
 
-            # Use folder's paired download path for hardlink compatibility
-            torrentHash = await client.add_torrent(
-                torrent=torrent_source,
-                save_path=folder["download_path"],
-                category=media_types.categoryOf(data.media_type),
-                tags=baseTags,
-                paused=True,
+        automation = await loadAutomation(db)
+        if data.size and not hasFreeSpace(folder["download_path"], automation, data.size):
+            raise HTTPException(
+                status_code=status.HTTP_507_INSUFFICIENT_STORAGE,
+                detail=(
+                    f"Not enough free space in '{folder['name']}' for this release "
+                    f"(needs {data.size // BYTES_PER_GB} GB, keeping {minFreeLabel(automation)} free)"
+                ),
             )
 
-            # torrent_title and indexer are NOT NULL, so resolve a name from the client
-            # and fall back for a request that omits the indexer.
-            torrentInfo = await client.get_torrent(torrentHash)
-            torrentTitle = (
-                data.title
-                or (torrentInfo.name if torrentInfo and torrentInfo.name else None)
-                or f"{data.media_type} #{data.media_id}"
+        if await hash_blocklist.isHashBlocked(
+            db, hash_blocklist.infoHashFromSource(data.magnet_link), data.media_type, data.media_id
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="This torrent is blocklisted because it failed validation before",
             )
 
-            # Record in download_history with folder assignment and manual download mode. The
-            # A track downloads as its album, which the import and the album's history read.
-            recordType, recordId = await _downloadRecordTarget(conn, data.media_type, data.media_id)
-            # magnet/.torrent source and info hash are stored so it can be re-added later.
-            await conn.execute(
-                f"""
-                INSERT INTO download_history (
-                    torrent_hash, media_type, media_id, episode_id, root_folder_id,
-                    torrent_title, indexer, quality, size, magnet_link, torrent_url,
-                    info_hash, indexer_page_url, download_mode, status, created_at,
-                    uploader, trust_category, safety_template, origin_sites
-                )
-                VALUES (
-                    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'manual', 'downloading', NOW(),
-                    $14, $15, $16, $17
-                )
-                ON CONFLICT (torrent_hash) DO UPDATE SET
-                    {DOWNLOAD_RESTART_SQL},
-                    root_folder_id = $5,
-                    torrent_title = EXCLUDED.torrent_title,
-                    magnet_link = COALESCE(EXCLUDED.magnet_link, download_history.magnet_link),
-                    torrent_url = COALESCE(EXCLUDED.torrent_url, download_history.torrent_url),
-                    info_hash = COALESCE(EXCLUDED.info_hash, download_history.info_hash),
-                    indexer_page_url = COALESCE(EXCLUDED.indexer_page_url, download_history.indexer_page_url),
-                    download_mode = 'manual',
-                    uploader = EXCLUDED.uploader,
-                    trust_category = EXCLUDED.trust_category,
-                    safety_template = EXCLUDED.safety_template,
-                    origin_sites = EXCLUDED.origin_sites,
-                    updated_at = NOW()
-                """,
-                torrentHash,
-                recordType,
-                recordId,
-                data.episode_id,
-                folder["id"],
-                torrentTitle,
-                data.indexer or "unknown",
-                data.quality,
-                data.size,
-                data.magnet_link,
-                data.torrent_url,
-                torrentHash,
-                data.indexer_page_url,
-                data.uploader,
-                data.trust_category,
-                getattr(profile, "safety_template", None) if profile else None,
-                data.origin_sites or [],
-            )
-            await download_episodes.recordCoveredEpisodes(
-                conn, torrentHash, data.media_type, data.media_id, torrentTitle, data.episode_id
-            )
-            if data.confirmed_outside_template:
-                print(
-                    f"Manual download outside the safety template confirmed by "
-                    f"{getattr(current_user, 'username', 'unknown user')}: {torrentTitle}"
-                )
+        # A torrent mesh members reported as malware needs the user's confirmation.
+        from app.services.mesh import reports as mesh_reports
 
-            # Fix double-download: mark the item as downloading so the background searcher
-            # does not download it again. Also set the satisfied/keep-monitoring default from
-            # whether the downloaded release meets the profile.
-            meetsProfile, monitoringMode = await _apply_manual_download_state(conn, data, profile)
+        meshHash = hash_blocklist.infoHashFromSource(data.magnet_link) or hash_blocklist.normalizeHash(data.info_hash)
+        await mesh_reports.requireMalwareConfirmation(
+            db,
+            meshHash,
+            data.confirmed_mesh_warning,
+            getattr(current_user, "username", None),
+            f"Release {data.title or meshHash}",
+        )
+
+        # Add torrent paused with validating tag
+        baseTags = ["kinora", "validating"]
+        if data.indexer:
+            baseTags.append(data.indexer)
+        # Add folder identifier tag for traceability in qBittorrent
+        baseTags.append(f"folder:{folder['id']}")
+
+        # Use folder's paired download path for hardlink compatibility
+        torrentHash = await client.add_torrent(
+            torrent=torrent_source,
+            save_path=folder["download_path"],
+            category=media_types.categoryOf(data.media_type),
+            tags=baseTags,
+            paused=True,
+        )
+
+        # torrent_title and indexer are NOT NULL, so resolve a name from the client
+        # and fall back for a request that omits the indexer.
+        torrentInfo = await client.get_torrent(torrentHash)
+        torrentTitle = (
+            data.title
+            or (torrentInfo.name if torrentInfo and torrentInfo.name else None)
+            or f"{data.media_type} #{data.media_id}"
+        )
+
+        # Record in download_history with folder assignment and manual download mode. The
+        # A track downloads as its album, which the import and the album's history read.
+        recordType, recordId = await _downloadRecordTarget(db, data.media_type, data.media_id)
+        # magnet/.torrent source and info hash are stored so it can be re-added later.
+        await db.execute(
+            f"""
+            INSERT INTO download_history (
+                torrent_hash, media_type, media_id, episode_id, root_folder_id,
+                torrent_title, indexer, quality, size, magnet_link, torrent_url,
+                info_hash, indexer_page_url, download_mode, status, created_at,
+                uploader, trust_category, safety_template, origin_sites
+            )
+            VALUES (
+                $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'manual', 'downloading', NOW(),
+                $14, $15, $16, $17
+            )
+            ON CONFLICT (torrent_hash) DO UPDATE SET
+                {DOWNLOAD_RESTART_SQL},
+                root_folder_id = $5,
+                torrent_title = EXCLUDED.torrent_title,
+                magnet_link = COALESCE(EXCLUDED.magnet_link, download_history.magnet_link),
+                torrent_url = COALESCE(EXCLUDED.torrent_url, download_history.torrent_url),
+                info_hash = COALESCE(EXCLUDED.info_hash, download_history.info_hash),
+                indexer_page_url = COALESCE(EXCLUDED.indexer_page_url, download_history.indexer_page_url),
+                download_mode = 'manual',
+                uploader = EXCLUDED.uploader,
+                trust_category = EXCLUDED.trust_category,
+                safety_template = EXCLUDED.safety_template,
+                origin_sites = EXCLUDED.origin_sites,
+                updated_at = NOW()
+            """,
+            torrentHash,
+            recordType,
+            recordId,
+            data.episode_id,
+            folder["id"],
+            torrentTitle,
+            data.indexer or "unknown",
+            data.quality,
+            data.size,
+            data.magnet_link,
+            data.torrent_url,
+            torrentHash,
+            data.indexer_page_url,
+            data.uploader,
+            data.trust_category,
+            getattr(profile, "safety_template", None) if profile else None,
+            data.origin_sites or [],
+        )
+        await download_episodes.recordCoveredEpisodes(
+            db, torrentHash, data.media_type, data.media_id, torrentTitle, data.episode_id
+        )
+        if data.confirmed_outside_template:
+            print(
+                f"Manual download outside the safety template confirmed by "
+                f"{getattr(current_user, 'username', 'unknown user')}: {torrentTitle}"
+            )
+
+        # Fix double-download: mark the item as downloading so the background searcher
+        # does not download it again. Also set the satisfied/keep-monitoring default from
+        # whether the downloaded release meets the profile.
+        meetsProfile, monitoringMode = await _apply_manual_download_state(db, data, profile)
 
         # Validate immediately after adding. An item with no profile is checked with the
         # built-in default rules, so no manual download skips validation.

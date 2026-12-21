@@ -1,3 +1,4 @@
+import asyncio
 from fastapi import APIRouter, Depends, HTTPException, status, Query
 from typing import List, Optional
 from pydantic import BaseModel
@@ -8,9 +9,9 @@ import shutil
 import json
 
 from app.services.jellyfin import queueLibraryUpdate, UPDATE_DELETED
-from app.db import get_db
+from app.db import get_db, get_statement_db
 from app.db.listing import MAX_PAGE, containsPattern
-from app.services import extras_detection, file_types, media_extras
+from app.services import extras_detection, media_extras
 from app.db.repositories import ShowRepository, SeasonRepository, EpisodeRepository
 from app.api.v1.endpoints.auth import get_current_user, require_permission
 from app.schemas.user import UserWithPermissions
@@ -145,7 +146,7 @@ async def get_show(
 @router.post("/", status_code=status.HTTP_201_CREATED)
 async def add_show(
     show_data: ShowCreate,
-    conn: asyncpg.Connection = Depends(get_db),
+    db: asyncpg.Pool = Depends(get_statement_db),
     current_user: UserWithPermissions = Depends(require_permission("shows.manage")),
 ):
     """Add a TV show to library.
@@ -153,11 +154,11 @@ async def add_show(
     If user has shows.download permission, adds directly.
     If user only has shows.request permission, creates a request for approval.
     """
-    repo = ShowRepository(conn)
-    rootFolderId = await library_paths.requireRootFolderFor(conn, show_data.root_folder_id, "show")
+    repo = ShowRepository(db)
+    rootFolderId = await library_paths.requireRootFolderFor(db, show_data.root_folder_id, "show")
 
     # Check if user can add directly (has download permission) or needs to create request
-    canDownload = await userHasPermission(conn, current_user.id, "shows.download")
+    canDownload = await userHasPermission(db, current_user.id, "shows.download")
 
     # Fetch metadata from TMDB
     metadata = await tmdb_service.get_tv(show_data.tmdb_id)
@@ -181,14 +182,14 @@ async def add_show(
         }
 
         created = await repo.create(showData)
-        await show_sync.syncShowQuietly(conn, created["id"])
+        await show_sync.syncShowQuietly(db, created["id"])
         # A show added with its search on is searched for its missing episodes now.
         if show_data.monitored and show_data.media_profile_id:
             queueItemSearch("show", created["id"])
         return await repo.getById(created["id"]) or created
     else:
         # User needs to create a request for approval
-        existingRequest = await conn.fetchrow(
+        existingRequest = await db.fetchrow(
             """
             SELECT id FROM media_requests
             WHERE media_type = 'show' AND external_id = $1 AND user_id = $2 AND status = 'pending'
@@ -211,7 +212,7 @@ async def add_show(
             )
 
         # Create a media request
-        request_row = await conn.fetchrow(
+        request_row = await db.fetchrow(
             """
             INSERT INTO media_requests (user_id, media_type, external_id, title, poster_path, year, overview, metadata, status)
             VALUES ($1, 'show', $2, $3, $4, $5, $6, $7, 'pending')
@@ -362,11 +363,11 @@ async def delete_show_with_files(
 @router.post("/{show_id}/refresh-metadata")
 async def refresh_show_metadata(
     show_id: int,
-    conn: asyncpg.Connection = Depends(get_db),
+    db: asyncpg.Pool = Depends(get_statement_db),
     current_user: UserWithPermissions = Depends(require_permission("shows.manage")),
 ):
     """Refresh show metadata from TMDB."""
-    repo = ShowRepository(conn)
+    repo = ShowRepository(db)
     show = await repo.getById(show_id)
 
     if not show:
@@ -385,7 +386,7 @@ async def refresh_show_metadata(
         tmdbData = await tmdb_service.get_tv(show["tmdb_id"])
         parsedData = tmdb_service.parse_tv_data(tmdbData)
         await repo.update(show_id, parsedData)
-        await show_sync.syncShow(conn, show_id)
+        await show_sync.syncShow(db, show_id)
         return await repo.getById(show_id)
 
     except Exception as e:
@@ -412,13 +413,7 @@ async def rescan_show_files(
         )
 
     folderPath = await resolve_media_folder(conn, show.get("root_folder_id"), show.get("file_path"))
-    fileCount = 0
-
-    if folderPath and os.path.isdir(folderPath):
-        for root, dirs, files in os.walk(folderPath):
-            for f in files:
-                if file_types.isVideo(f) and not extras_detection.isExtraUnder(os.path.join(root, f), folderPath):
-                    fileCount += 1
+    fileCount = await asyncio.to_thread(extras_detection.countVideos, folderPath) if folderPath else 0
 
     await media_extras.indexQuietly(conn, "show", show_id)
     return {**show, "files_found": fileCount}
@@ -427,11 +422,11 @@ async def rescan_show_files(
 @router.get("/{show_id}/credits")
 async def get_show_credits(
     show_id: int,
-    conn: asyncpg.Connection = Depends(get_db),
+    db: asyncpg.Pool = Depends(get_statement_db),
     current_user: UserWithPermissions = Depends(require_permission("shows.view")),
 ):
     """Get show cast and crew from TMDB."""
-    repo = ShowRepository(conn)
+    repo = ShowRepository(db)
     show = await repo.getById(show_id)
 
     if not show:
@@ -480,7 +475,7 @@ async def get_show_credits(
 @router.get("/{show_id}/seasons")
 async def get_show_seasons(
     show_id: int,
-    conn: asyncpg.Connection = Depends(get_db),
+    db: asyncpg.Pool = Depends(get_statement_db),
     current_user: UserWithPermissions = Depends(require_permission("shows.view")),
 ):
     """
@@ -488,8 +483,8 @@ async def get_show_seasons(
     TMDB is synced once here, so a show the episode sync job has not reached yet still lists
     its seasons.
     """
-    showRepo = ShowRepository(conn)
-    seasonRepo = SeasonRepository(conn)
+    showRepo = ShowRepository(db)
+    seasonRepo = SeasonRepository(db)
 
     show = await showRepo.getById(show_id)
     if not show:
@@ -499,7 +494,7 @@ async def get_show_seasons(
         )
 
     if show.get("episodes_synced_at") is None and show.get("tmdb_id"):
-        await show_sync.syncShowQuietly(conn, show_id)
+        await show_sync.syncShowQuietly(db, show_id)
 
     seasons = await seasonRepo.getByShowId(show_id)
     return {"seasons": seasons, "total_seasons": show.get("number_of_seasons", 0)}

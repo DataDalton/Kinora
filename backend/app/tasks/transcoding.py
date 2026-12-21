@@ -10,24 +10,6 @@ from app.services.transcoding import ffmpeg_service, jsonValue
 from app.services.playback.active_streams import keepAsideIfPlayingSync
 
 
-async def get_db_connection():
-    """Take a connection from the shared pool."""
-    pool = await get_pool()
-    return await pool.acquire()
-
-
-async def release_db_connection(conn):
-    """
-    Hand a connection back to the pool.
-
-    Calling close() on it instead drops the underlying connection and makes the pool
-    open a replacement on the next acquire, so a season pack would rebuild one
-    connection per episode.
-    """
-    pool = await get_pool()
-    await pool.release(conn)
-
-
 async def repointLibraryFile(
     conn, mediaType: str, mediaId: int, inputPath: str, finalPath: str, size: int, replaced: bool
 ) -> None:
@@ -67,7 +49,9 @@ def transcode_media_task(self, job_id: int):
     """
 
     async def run_transcoding():
-        conn = await get_db_connection()
+        # Every write here is a single statement, so they run on the pool and no connection is held
+        # while ffprobe counts frames or ffmpeg encodes.
+        conn = await get_pool()
 
         try:
             # Get job details
@@ -269,9 +253,6 @@ def transcode_media_task(self, job_id: int):
 
             raise
 
-        finally:
-            await release_db_connection(conn)
-
     # Runs on the loop shared by every Celery task. The connection pool is bound to that
     # loop, so a task that opened its own loop could not use a pooled connection.
     return runAsync(run_transcoding())
@@ -290,7 +271,8 @@ def check_and_apply_transcoding_rules(
     """
 
     async def check_rules():
-        conn = await get_db_connection()
+        # Single statements on the pool, so no connection is held while ffprobe reads the file.
+        conn = await get_pool()
 
         try:
             # Get active rules for this media type and the event that fired the check
@@ -371,9 +353,6 @@ def check_and_apply_transcoding_rules(
 
         except Exception as e:
             print(f"Error checking transcoding rules: {e}")
-
-        finally:
-            await release_db_connection(conn)
 
     return runAsync(check_rules())
 

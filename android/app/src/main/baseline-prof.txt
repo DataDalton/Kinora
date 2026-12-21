@@ -1,0 +1,25 @@
+# Written by hand from the package layout, for the app's own code. The libraries bring their own profiles.
+# The installer compiles these methods ahead of time, so the first screens do not run interpreted.
+
+# The start of the app, up to the home screen.
+HSPLcom/kinora/tv/*;->**(**)**
+HSPLcom/kinora/tv/navigation/**;->**(**)**
+HSPLcom/kinora/tv/ui/*;->**(**)**
+HSPLcom/kinora/tv/ui/theme/**;->**(**)**
+HSPLcom/kinora/tv/ui/icons/**;->**(**)**
+HSPLcom/kinora/tv/ui/components/**;->**(**)**
+HSPLcom/kinora/tv/ui/profiles/**;->**(**)**
+HSPLcom/kinora/tv/ui/home/**;->**(**)**
+HSPLcom/kinora/tv/core/*;->**(**)**
+HSPLcom/kinora/tv/core/api/**;->**(**)**
+HSPLcom/kinora/tv/core/auth/**;->**(**)**
+HSPLcom/kinora/tv/core/model/**;->**(**)**
+HSPLcom/kinora/tv/core/realtime/**;->**(**)**
+HSPLcom/kinora/tv/core/storage/**;->**(**)**
+HSPLcom/kinora/tv/core/tls/**;->**(**)**
+
+# Everything reached after that, such as browsing, details and the player.
+HPLcom/kinora/tv/**;->**(**)**
+
+# The classes behind both, loaded without checking them again.
+Lcom/kinora/tv/**;

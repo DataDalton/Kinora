@@ -27,6 +27,8 @@ import tempfile
 import shutil
 from typing import Any, Dict, List, Optional, Tuple
 
+import asyncpg
+
 from app.services.subtitles import tracks as subtitleTracks
 from app.services.watch import cards as watchCards
 from app.services.watch.cards import Viewer
@@ -222,6 +224,8 @@ async def indexFile(conn, fileId: int, allowEmbedded: bool = True) -> Dict[str, 
     """
     Index the text subtitles of one media_files row. Returns what happened, with the tracks
     read, kept and deferred. The file's subtitle_indexed_at is set unless a track was deferred.
+    conn may be the pool, which takes a connection only for each track's write, so none is held
+    while ffmpeg copies an embedded track out of the video.
     """
     row = await conn.fetchrow(
         "SELECT id, media_type, media_id, file_path, streams FROM media_files WHERE id = $1", fileId
@@ -278,7 +282,11 @@ async def indexFile(conn, fileId: int, allowEmbedded: bool = True) -> Dict[str, 
         except Exception as error:
             logger.info(f"Subtitle text of {fileRow['file_path']} track {key} could not be read. {error}")
             cues = []
-        await _storeTrack(conn, fileId, stream, playable, signature, cues)
+        if isinstance(conn, asyncpg.Pool):
+            async with conn.acquire() as writer:
+                await _storeTrack(writer, fileId, stream, playable, signature, cues)
+        else:
+            await _storeTrack(conn, fileId, stream, playable, signature, cues)
         read += 1
     if not deferred:
         await conn.execute("UPDATE media_files SET subtitle_indexed_at = NOW() WHERE id = $1", fileId)

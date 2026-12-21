@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
@@ -27,6 +27,8 @@ import SelectDropdown from "@/components/SelectDropdown";
 import { useModalDismiss } from "@/hooks/useModalDismiss";
 import { formatBytes, formatDuration } from "@/lib/format";
 import { pageWidthClass } from "@/lib/pageLayout";
+import JobCard from "./components/JobCard";
+import { TRANSCODING_JOBS_KEY, useTranscodingJobs } from "./useTranscodingJobs";
 
 interface HardwareDevice {
 	id: number;
@@ -53,32 +55,6 @@ interface TranscodingProfile {
 	hardwareAccelType?: string;
 	hardwareAccelDevice?: number;
 	isSystem: boolean;
-}
-
-interface TranscodingJob {
-	id: number;
-	// Null for a job a rule created.
-	userId: number | null;
-	mediaTitle?: string;
-	inputPath: string;
-	outputPath?: string;
-	outputAction: string;
-	status: string;
-	progress: number;
-	currentFrame?: number;
-	totalFrames?: number;
-	fps?: number;
-	speed?: string;
-	bitrate?: string;
-	fileSizeInput?: number;
-	fileSizeOutput?: number;
-	errorMessage?: string;
-	createdAt: string;
-	startedAt?: string;
-	completedAt?: string;
-	profileId?: number;
-	hardwareAccelType?: string;
-	hardwareAccelDevice?: number;
 }
 
 interface TranscodingRule {
@@ -203,25 +179,14 @@ export default function TranscodingPage() {
 		},
 	});
 
-	// Fetch transcoding jobs. Polls fast only while a job is queued or processing,
-	// otherwise drops to a slow idle poll.
-	const { data: jobs, isLoading: jobsLoading } = useQuery<TranscodingJob[]>({
-		queryKey: ["transcoding-jobs"],
-		queryFn: async () => {
-			const response = await api.get("/transcoding/jobs");
-			return response.data;
-		},
-		refetchInterval: (query) => {
-			const currentJobs = query.state.data;
-			const hasActiveJobs =
-				Array.isArray(currentJobs) &&
-				currentJobs.some(
-					(job) =>
-						job.status === "queued" || job.status === "processing",
-				);
-			return hasActiveJobs ? 2000 : 30000;
-		},
-	});
+	const {
+		jobs,
+		total: jobTotal,
+		page: jobsPage,
+		pageCount: jobPages,
+		setPage: setJobsPage,
+		isLoading: jobsLoading,
+	} = useTranscodingJobs();
 
 	// Fetch transcoding profiles
 	const { data: profiles, isLoading: profilesLoading } = useQuery<
@@ -251,9 +216,11 @@ export default function TranscodingPage() {
 			await api.delete(`/transcoding/jobs/${jobId}`);
 		},
 		onSuccess: () => {
-			queryClient.invalidateQueries({ queryKey: ["transcoding-jobs"] });
+			queryClient.invalidateQueries({ queryKey: TRANSCODING_JOBS_KEY });
 		},
 	});
+
+	const { mutate: cancelJob } = cancelJobMutation;
 
 	// Delete profile mutation
 	const deleteProfileMutation = useMutation({
@@ -329,7 +296,7 @@ export default function TranscodingPage() {
 		detectHardware();
 	}, [detectHardware]);
 
-	const toggleJobExpansion = (jobId: number) => {
+	const toggleJobExpansion = useCallback((jobId: number) => {
 		setExpandedJobs((prev) => {
 			const newSet = new Set(prev);
 			if (newSet.has(jobId)) {
@@ -339,52 +306,7 @@ export default function TranscodingPage() {
 			}
 			return newSet;
 		});
-	};
-
-	// Time a job ran, up to its end or up to now while it still runs.
-	const elapsedText = (start?: string, end?: string) => {
-		if (!start) return "N/A";
-		const endTime = end ? new Date(end) : new Date();
-		return formatDuration(
-			(endTime.getTime() - new Date(start).getTime()) / 1000,
-		);
-	};
-
-	const getStatusIcon = (status: string) => {
-		switch (status) {
-			case "completed":
-				return <CheckCircle className="w-5 h-5 text-green-500" />;
-			case "failed":
-				return <XCircle className="w-5 h-5 text-red-500" />;
-			case "processing":
-				return (
-					<Loader2 className="w-5 h-5 text-blue-500 animate-spin" />
-				);
-			case "queued":
-				return <Clock className="w-5 h-5 text-yellow-500" />;
-			case "cancelled":
-				return <XCircle className="w-5 h-5 text-gray-500" />;
-			default:
-				return <AlertCircle className="w-5 h-5 text-gray-500" />;
-		}
-	};
-
-	const getStatusColor = (status: string) => {
-		switch (status) {
-			case "completed":
-				return "bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200";
-			case "failed":
-				return "bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200";
-			case "processing":
-				return "bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200";
-			case "queued":
-				return "bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200";
-			case "cancelled":
-				return "bg-gray-100 text-gray-800 dark:bg-gray-800 dark:text-gray-200";
-			default:
-				return "bg-gray-100 text-gray-800 dark:bg-gray-800 dark:text-gray-200";
-		}
-	};
+	}, []);
 
 	const deleteConfirmBackdropProps = useModalDismiss({
 		onClose: () => setDeleteConfirm(null),
@@ -455,7 +377,7 @@ export default function TranscodingPage() {
 							<div className="flex items-center gap-2">
 								<FileVideo className="w-5 h-5 text-muted-foreground" />
 								<span className="text-sm text-muted-foreground">
-									{jobs?.length || 0} total jobs
+									{jobTotal} total jobs
 								</span>
 							</div>
 							<div className="flex gap-2">
@@ -477,196 +399,42 @@ export default function TranscodingPage() {
 						) : jobs && jobs.length > 0 ? (
 							<div className="space-y-4">
 								{jobs.map((job) => (
-									<div
+									<JobCard
 										key={job.id}
-										className="border border-border rounded-lg bg-card overflow-hidden"
-									>
-										<div className="p-4">
-											<div className="flex items-start justify-between mb-2">
-												<div className="flex-1">
-													<div className="flex items-center gap-2 mb-1">
-														{getStatusIcon(
-															job.status,
-														)}
-														<h3 className="font-semibold">
-															{job.mediaTitle ||
-																"Untitled"}
-														</h3>
-														<span
-															className={`px-2 py-1 rounded text-xs font-medium ${getStatusColor(
-																job.status,
-															)}`}
-														>
-															{job.status}
-														</span>
-													</div>
-													<p className="text-sm text-muted-foreground truncate">
-														{job.inputPath}
-													</p>
-												</div>
-												<div className="flex items-center gap-2">
-													<button
-														onClick={() =>
-															toggleJobExpansion(
-																job.id,
-															)
-														}
-														className="p-2 hover:bg-accent rounded transition cursor-pointer"
-														title="Show details"
-													>
-														{expandedJobs.has(
-															job.id,
-														) ? (
-															<ChevronUp className="w-4 h-4" />
-														) : (
-															<ChevronDown className="w-4 h-4" />
-														)}
-													</button>
-													{[
-														"pending",
-														"queued",
-														"processing",
-													].includes(job.status) && (
-														<button
-															onClick={() =>
-																cancelJobMutation.mutate(
-																	job.id,
-																)
-															}
-															disabled={
-																cancelJobMutation.isPending
-															}
-															className="p-2 hover:bg-destructive/10 text-destructive rounded transition cursor-pointer"
-															title="Cancel job"
-														>
-															<Trash2 className="w-4 h-4" />
-														</button>
-													)}
-												</div>
-											</div>
-
-											{/* Progress Bar */}
-											{job.status === "processing" && (
-												<div className="mt-3">
-													<div className="flex justify-between text-xs mb-1">
-														<span className="text-muted-foreground">
-															{job.progress?.toFixed(
-																1,
-															)}
-															%
-														</span>
-														<span className="text-muted-foreground">
-															{job.fps?.toFixed(
-																1,
-															)}{" "}
-															fps |{" "}
-															{job.speed || "N/A"}
-														</span>
-													</div>
-													<div className="w-full bg-secondary rounded-full h-2 overflow-hidden">
-														<div
-															className="bg-primary h-2 rounded-full transition-all duration-300"
-															style={{
-																width: `${job.progress || 0}%`,
-															}}
-														/>
-													</div>
-													{job.currentFrame &&
-														job.totalFrames && (
-															<div className="text-xs text-muted-foreground mt-1">
-																Frame{" "}
-																{job.currentFrame.toLocaleString()}{" "}
-																/{" "}
-																{job.totalFrames.toLocaleString()}
-															</div>
-														)}
-												</div>
-											)}
-
-											{/* Expanded Details */}
-											{expandedJobs.has(job.id) && (
-												<div className="mt-4 pt-4 border-t border-border space-y-2 text-sm">
-													<div className="grid grid-cols-2 gap-4">
-														<div>
-															<span className="text-muted-foreground">
-																Output Action:
-															</span>
-															<span className="ml-2 font-medium">
-																{
-																	job.outputAction
-																}
-															</span>
-														</div>
-														<div>
-															<span className="text-muted-foreground">
-																File Size:
-															</span>
-															<span className="ml-2 font-medium">
-																{formatBytes(
-																	job.fileSizeInput,
-																	"N/A",
-																)}
-																{job.fileSizeOutput && (
-																	<>
-																		{" "}
-																		→{" "}
-																		{formatBytes(
-																			job.fileSizeOutput,
-																			"N/A",
-																		)}
-																	</>
-																)}
-															</span>
-														</div>
-														{job.hardwareAccelType && (
-															<div>
-																<span className="text-muted-foreground">
-																	Hardware:
-																</span>
-																<span className="ml-2 font-medium">
-																	{job.hardwareAccelType?.toUpperCase() ||
-																		"UNKNOWN"}
-																	{job.hardwareAccelDevice !==
-																		null &&
-																		` [${job.hardwareAccelDevice}]`}
-																</span>
-															</div>
-														)}
-														<div>
-															<span className="text-muted-foreground">
-																Duration:
-															</span>
-															<span className="ml-2 font-medium">
-																{elapsedText(
-																	job.startedAt,
-																	job.completedAt,
-																)}
-															</span>
-														</div>
-													</div>
-													{job.outputPath && (
-														<div>
-															<span className="text-muted-foreground">
-																Output Path:
-															</span>
-															<p className="text-xs mt-1 break-all">
-																{job.outputPath}
-															</p>
-														</div>
-													)}
-													{job.errorMessage && (
-														<div className="p-2 bg-destructive/10 text-destructive rounded text-xs">
-															<strong>
-																Error:
-															</strong>{" "}
-															{job.errorMessage}
-														</div>
-													)}
-												</div>
-											)}
-										</div>
-									</div>
+										job={job}
+										isExpanded={expandedJobs.has(job.id)}
+										cancelPending={
+											cancelJobMutation.isPending
+										}
+										onToggle={toggleJobExpansion}
+										onCancel={cancelJob}
+									/>
 								))}
+								{jobPages > 1 && (
+									<div className="flex justify-center gap-2">
+										<button
+											onClick={() =>
+												setJobsPage(jobsPage - 1)
+											}
+											disabled={jobsPage === 1}
+											className="px-4 py-2 bg-card border border-border text-foreground rounded-lg disabled:opacity-50 hover:bg-accent transition cursor-pointer"
+										>
+											Previous
+										</button>
+										<span className="px-4 py-2 text-muted-foreground">
+											Page {jobsPage} of {jobPages}
+										</span>
+										<button
+											onClick={() =>
+												setJobsPage(jobsPage + 1)
+											}
+											disabled={jobsPage >= jobPages}
+											className="px-4 py-2 bg-card border border-border text-foreground rounded-lg disabled:opacity-50 hover:bg-accent transition cursor-pointer"
+										>
+											Next
+										</button>
+									</div>
+								)}
 							</div>
 						) : (
 							<div className="text-center py-12">
@@ -1106,7 +874,7 @@ export default function TranscodingPage() {
 						onSuccess={() => {
 							setShowJobModal(false);
 							queryClient.invalidateQueries({
-								queryKey: ["transcoding-jobs"],
+								queryKey: TRANSCODING_JOBS_KEY,
 							});
 						}}
 					/>

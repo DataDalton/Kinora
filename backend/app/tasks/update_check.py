@@ -18,8 +18,8 @@ async def async_check_for_update():
     status = "success"
     try:
         pool = await get_pool()
-        async with pool.acquire() as conn:
-            announced = await app_version.announceUpdate(conn)
+        # The pool, so no connection is held while GitHub is read.
+        announced = await app_version.announceUpdate(pool)
         return {"status": "success", "announced": announced}
     except Exception as e:
         status = "failed"

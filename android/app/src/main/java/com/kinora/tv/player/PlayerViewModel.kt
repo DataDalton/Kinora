@@ -81,7 +81,6 @@ import com.kinora.tv.core.playback.PlaybackSpeeds
 import com.kinora.tv.core.playback.OffsetTarget
 import com.kinora.tv.core.playback.ProgressReporter
 import com.kinora.tv.core.playback.ReportedMedia
-import com.kinora.tv.core.playback.SeekChain
 import com.kinora.tv.core.playback.SessionRequest
 import com.kinora.tv.core.playback.SleepState
 import com.kinora.tv.core.playback.SleepTimer
@@ -90,7 +89,6 @@ import com.kinora.tv.core.playback.SubtitleDelays
 import com.kinora.tv.core.playback.SubtitleOffsets
 import com.kinora.tv.core.playback.TrackLabels
 import com.kinora.tv.core.playback.formatTimecode
-import com.kinora.tv.core.playback.seekLabel
 import com.kinora.tv.core.remote.PresenceSource
 import com.kinora.tv.core.remote.RemotePlayerControls
 import com.kinora.tv.core.remote.asPresenceTransport
@@ -124,10 +122,22 @@ import kotlin.random.Random
 /** One variant of an adaptive stream as the quality menu lists it. trackIndex is its place in the video group. */
 data class VideoVariant(val trackIndex: Int, val height: Int?, val bitrate: Int?)
 
-/** The brief notice in the middle of the picture after a seek, volume, play or pause. */
-data class Feedback(val kind: Kind, val label: String, val detail: String? = null, val seekTarget: Double? = null) {
-    enum class Kind { REWIND, FORWARD, PLAY, PAUSE, VOLUME, MUTE, SPEED, CAPTIONS, BOOKMARK, SCREENSHOT }
+/** The brief notice in the middle of the picture after a volume, speed or frame step. Skips, play and pause show on the control bar. */
+data class Feedback(val kind: Kind, val label: String, val detail: String? = null) {
+    enum class Kind { REWIND, FORWARD, VOLUME, MUTE, SPEED, CAPTIONS, BOOKMARK, SCREENSHOT }
 }
+
+/**
+ * The playback times in seconds, which change on every tick. They live apart from [PlayerUiState],
+ * so a tick reaches only what shows a time and never the whole player screen.
+ */
+data class PlaybackTime(
+    val position: Double = 0.0,
+    val duration: Double = 0.0,
+    val buffered: Double = 0.0,
+    /** The seconds until the sleep timer pauses, null while none counts. */
+    val sleepSecondsLeft: Double? = null,
+)
 
 data class PlayerUiState(
     val loading: Boolean = true,
@@ -137,9 +147,6 @@ data class PlayerUiState(
     val paused: Boolean = true,
     val buffering: Boolean = false,
     val ended: Boolean = false,
-    val position: Double = 0.0,
-    val duration: Double = 0.0,
-    val buffered: Double = 0.0,
     val choice: StreamChoice = StreamChoice(),
     val textSubtitleIndex: Int? = null,
     val subtitle: LoadedSubtitle? = null,
@@ -155,14 +162,15 @@ data class PlayerUiState(
     val volume: Double = 1.0,
     val muted: Boolean = false,
     val feedback: Feedback? = null,
+    /** Where the last skip landed, for a moment after it, so the seek bar shows its thumbnail. */
+    val seekPreview: Double? = null,
     val exit: Boolean = false,
     val party: PartyRoomView? = null,
     /** The second text subtitle along the top, for language learners, and its loaded cues. */
     val secondSubtitleIndex: Int? = null,
     val secondSubtitle: LoadedSubtitle.Cues? = null,
-    /** The sleep timer, the seconds until it pauses, and whether it just paused playback. */
+    /** The sleep timer, and whether it just paused playback. */
     val sleepTimer: SleepTimer? = null,
-    val sleepSecondsLeft: Double? = null,
     val sleepNotice: Boolean = false,
     /** The playback speed, 1 for normal, and whether the item starts over when it ends. */
     val speed: Float = 1f,
@@ -256,6 +264,8 @@ class PlayerViewModel(
 ) : ViewModel(), PlayerMenuActions {
     private val state = MutableStateFlow(PlayerUiState())
     val uiState: StateFlow<PlayerUiState> = state.asStateFlow()
+    private val time = MutableStateFlow(PlaybackTime())
+    val playbackTime: StateFlow<PlaybackTime> = time.asStateFlow()
 
     // Stream, subtitle and font links carry their own short-lived token, so they go without the access token.
     private val dataSources = OkHttpDataSource.Factory(services.client.httpClient)
@@ -310,12 +320,12 @@ class PlayerViewModel(
     private var gainMode: String? = null
     val player: ExoPlayer = buildPlayer()
     private val flow = EpisodeFlow(services.streak)
-    private val seekChain = SeekChain()
     private var item = initial
     private var requestSeq = 0
     private var reporter: ProgressReporter? = null
     private var health: FileHealthReporter? = null
     private var feedbackJob: Job? = null
+    private var seekPreviewJob: Job? = null
     private var autoplayChoice: Pair<String, Boolean>? = null
     private var clipJob: Job? = null
 
@@ -581,7 +591,7 @@ class PlayerViewModel(
         val now = SystemClock.elapsedRealtime()
         if (code != GONE || session == null || room != null || now - lastRenewalAt < RENEW_INTERVAL_MILLIS) return false
         lastRenewalAt = now
-        val position = state.value.position
+        val position = time.value.position
         val choice = state.value.choice
         val failure = "This TV could not play the stream. ${error.errorCodeName}"
         state.update { it.copy(loading = true, error = null) }
@@ -626,14 +636,13 @@ class PlayerViewModel(
             ?: session.autoplayNext ?: session.showPreferences?.effectiveAutoplayNext ?: true
         reportedPosition = session.startPosition
         reportedPaused = false
+        time.update { it.copy(position = session.startPosition, duration = session.duration) }
         state.update {
             it.copy(
                 session = session,
                 choice = choice,
                 textSubtitleIndex = textIndex,
                 ended = false,
-                position = session.startPosition,
-                duration = session.duration,
                 variants = emptyList(),
                 pinnedVariant = null,
                 nextItem = next,
@@ -1115,14 +1124,12 @@ class PlayerViewModel(
         if (player.playbackState == Player.STATE_ENDED) player.seekTo(0)
         if (player.playbackState == Player.STATE_IDLE) player.prepare()
         player.play()
-        showFeedback(Feedback(Feedback.Kind.PLAY, "Play"))
         room?.userAction(PartyRoom.REASON_PLAY)
     }
 
     fun pause() {
         endCrossfade()
         player.pause()
-        showFeedback(Feedback(Feedback.Kind.PAUSE, "Pause"))
         room?.userAction(PartyRoom.REASON_PAUSE)
     }
 
@@ -1133,39 +1140,34 @@ class PlayerViewModel(
     }
 
     private fun seekPlayer(seconds: Double) {
-        val duration = state.value.duration.takeIf { it > 0 } ?: Double.MAX_VALUE
+        val duration = time.value.duration.takeIf { it > 0 } ?: Double.MAX_VALUE
         val target = seconds.coerceIn(0.0, duration)
         player.seekTo((target * 1000).toLong())
         reportedPosition = target
-        state.update { it.copy(position = target, ended = false) }
+        time.update { it.copy(position = target) }
+        state.update { it.copy(ended = false) }
     }
 
-    /** Seeks by the given seconds and shows the total of the run and where it lands. */
+    /** Seeks by the given seconds and shows on the seek bar where it lands. */
     fun seekBy(seconds: Double) {
         val target = (player.currentPosition / 1000.0 + seconds).coerceAtLeast(0.0)
-        val total = seekChain.add(seconds, System.currentTimeMillis())
         seekPlayer(target)
-        val landed = state.value.position
-        showFeedback(
-            Feedback(
-                if (total < 0) Feedback.Kind.REWIND else Feedback.Kind.FORWARD,
-                seekLabel(total),
-                formatTimecode(landed),
-                landed,
-            ),
-        )
+        showSeekPreview()
         room?.userAction(PartyRoom.REASON_SEEK)
     }
 
     private fun remoteSeek(seconds: Double) {
-        val from = player.currentPosition / 1000.0
         seekTo(seconds)
-        val landed = state.value.position
-        val moved = landed - from
-        if (kotlin.math.abs(moved) >= 0.5) {
-            showFeedback(
-                Feedback(if (moved < 0) Feedback.Kind.REWIND else Feedback.Kind.FORWARD, seekLabel(moved), formatTimecode(landed), landed),
-            )
+        showSeekPreview()
+    }
+
+    private fun showSeekPreview() {
+        val landed = time.value.position
+        state.update { it.copy(seekPreview = landed) }
+        seekPreviewJob?.cancel()
+        seekPreviewJob = viewModelScope.launch {
+            delay(FEEDBACK_MILLIS)
+            state.update { it.copy(seekPreview = null) }
         }
     }
 
@@ -1196,7 +1198,8 @@ class PlayerViewModel(
 
     private fun changeSleepTimer(timer: SleepTimer?) {
         val wasItemEnd = state.value.sleepTimer == SleepTimer.ItemEnd
-        state.update { it.copy(sleepTimer = timer, sleepSecondsLeft = null, sleepNotice = false) }
+        time.update { it.copy(sleepSecondsLeft = null) }
+        state.update { it.copy(sleepTimer = timer, sleepNotice = false) }
         if (timer == SleepTimer.ItemEnd) {
             flow.setAutoplay(false)
         } else if (wasItemEnd) {
@@ -1217,7 +1220,8 @@ class PlayerViewModel(
         if (sleep.done) {
             player.pause()
             sleepFactor = 1.0
-            state.update { it.copy(sleepTimer = null, sleepSecondsLeft = null, sleepNotice = true) }
+            time.update { it.copy(sleepSecondsLeft = null) }
+            state.update { it.copy(sleepTimer = null, sleepNotice = true) }
             applyVolume()
             if (timer == SleepTimer.ItemEnd) flow.setAutoplay(state.value.showAutoplay ?: true)
             return
@@ -1226,7 +1230,7 @@ class PlayerViewModel(
             sleepFactor = sleep.volumeFactor
             applyVolume()
         }
-        state.update { it.copy(sleepSecondsLeft = sleep.secondsLeft) }
+        time.update { it.copy(sleepSecondsLeft = sleep.secondsLeft) }
     }
 
     private fun showFeedback(feedback: Feedback) {
@@ -1828,7 +1832,7 @@ class PlayerViewModel(
     /** The start and length of a clip of the given seconds around the moment playing now. */
     override fun clipSpan(seconds: Int): Pair<Double, Double> {
         val current = state.value
-        return clipSpan(player.currentPosition / 1000.0, seconds, current.clipEndsHere, current.duration)
+        return clipSpan(player.currentPosition / 1000.0, seconds, current.clipEndsHere, time.value.duration)
     }
 
     /** Cuts a clip and follows it until the server has made it. */
@@ -2201,11 +2205,9 @@ class PlayerViewModel(
             reportedPosition = position
             reportedPaused = !player.playWhenReady || ended
             val actions = flow.update(position, duration, player.isPlaying, ended)
+            time.update { it.copy(position = position, duration = duration, buffered = player.bufferedPosition / 1000.0) }
             state.update {
                 it.copy(
-                    position = position,
-                    duration = duration,
-                    buffered = player.bufferedPosition / 1000.0,
                     playingHeight = player.videoFormat?.height?.takeIf { height -> height > 0 },
                     flow = flow.state,
                 )
@@ -2264,6 +2266,7 @@ class PlayerViewModel(
     }
 
     override fun onCleared() {
+        SheetCache.clear()
         endCrossfade()
         statsJob?.cancel()
         partialJob?.cancel()
@@ -2318,13 +2321,14 @@ class PlayerViewModel(
         val current = state.value
         val session = current.session ?: return RemoteState.IDLE
         val flowState = current.flow
+        val times = time.value
         return RemoteState(
             playing = !current.ended,
             mediaType = session.media.mediaType,
             mediaId = session.media.mediaId,
             title = session.media.title,
-            position = current.position,
-            duration = current.duration,
+            position = times.position,
+            duration = times.duration,
             paused = !current.playing,
             volume = current.volume,
             muted = current.muted,
@@ -2372,7 +2376,7 @@ class PlayerViewModel(
                 )
             }
             if (playbackState == Player.STATE_BUFFERING && player.playWhenReady) {
-                health?.onBuffering { state.value.position }
+                health?.onBuffering { time.value.position }
             } else {
                 health?.onSettled()
             }
@@ -2394,7 +2398,7 @@ class PlayerViewModel(
                     load(next.mediaType, next.mediaId, null)
                     return
                 }
-                val actions = flow.update(state.value.position, state.value.duration, false, true)
+                val actions = flow.update(time.value.position, time.value.duration, false, true)
                 run(actions)
             }
         }
@@ -2423,7 +2427,7 @@ class PlayerViewModel(
 
         override fun onPlayerError(error: PlaybackException) {
             if (renewEndedSession(error)) return
-            FileHealthKinds.of(error)?.let { health?.onProblem(it, state.value.position, error.errorCodeName) }
+            FileHealthKinds.of(error)?.let { health?.onProblem(it, time.value.position, error.errorCodeName) }
             state.update { it.copy(loading = false, error = "This TV could not play the stream. ${error.errorCodeName}") }
         }
     }

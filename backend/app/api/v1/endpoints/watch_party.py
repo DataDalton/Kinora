@@ -33,7 +33,7 @@ from app.core.login_limits import clientAddress
 from app.core.passkeys import passkeySite
 from app.core.stream_tokens import StreamTokenError, verifyStreamToken
 from app.core.two_factor import generate_qr_code_data_url
-from app.db import get_db, get_pool
+from app.db import get_db, get_pool, get_statement_db
 from app.schemas.user import UserWithPermissions
 from app.services import profiles, watch_progress
 from app.services.playback import activity as playbackActivity
@@ -210,7 +210,8 @@ async def requireJoined(conn, partyId: int, currentUser: UserWithPermissions):
 # Guest routes. Declared first so /guest is never read as a party id.
 
 
-async def requireGuest(request: Request, conn: asyncpg.Connection = Depends(get_db)):
+async def requireGuest(request: Request, conn: asyncpg.Pool = Depends(get_statement_db)):
+    """The guest member and party the guest token names. It reads through the pool and holds no connection."""
     found = await parties.guestByToken(conn, request.headers.get(GUEST_HEADER))
     if found is None:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="You are no longer in this watch party.")
@@ -281,7 +282,7 @@ async def guestJoin(
         if waitSeconds:
             await logJoin(parties.OUTCOME_RATE_LIMITED)
             raise join_limits.tooMany(waitSeconds, join_limits.PIN_DETAIL)
-        if not profiles.verifyPin(body.pin, party["pin_hash"]):
+        if not await profiles.verifyPin(body.pin, party["pin_hash"]):
             await join_limits.recordWrongPin(party["id"], address)
             await logJoin(parties.OUTCOME_BAD_PIN)
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="That PIN is not right.")
@@ -331,9 +332,12 @@ async def guestSession(
     body: GuestSessionBody,
     request: Request,
     guest=Depends(requireGuest),
-    conn: asyncpg.Connection = Depends(get_db),
+    conn: asyncpg.Pool = Depends(get_statement_db),
 ) -> Dict[str, Any]:
-    """Start a play session of the party's item for the guest, under the party's quality cap."""
+    """
+    Start a play session of the party's item for the guest, under the party's quality cap. Its
+    queries are single statements, so no connection is held while a file is probed.
+    """
     member, party = guest
     from app.core.webtransport import accountPermissions
 
@@ -573,7 +577,7 @@ async def createParty(
         quality=body.quality,
         maxGuests=body.maxGuests,
         endWhenHostLeaves=body.endWhenHostLeaves,
-        pinHash=profiles.hashPin(body.pin) if body.pin else None,
+        pinHash=await profiles.hashPin(body.pin) if body.pin else None,
     )
     await state.seedState(party["id"], body.position)
     await activity.start(party["id"])
@@ -662,7 +666,7 @@ async def joinParty(
             if waitSeconds:
                 await logJoin(parties.OUTCOME_RATE_LIMITED)
                 raise join_limits.tooMany(waitSeconds, join_limits.PIN_DETAIL)
-            if not profiles.verifyPin(body.pin, party["pin_hash"]):
+            if not await profiles.verifyPin(body.pin, party["pin_hash"]):
                 await join_limits.recordWrongPin(partyId, address)
                 await logJoin(parties.OUTCOME_BAD_PIN)
                 raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="That PIN is not right.")
@@ -719,7 +723,7 @@ async def updateParty(
     if "quality" in sent:
         changes["quality"] = body.quality
     if "pin" in sent:
-        changes["pin_hash"] = profiles.hashPin(body.pin) if body.pin else None
+        changes["pin_hash"] = await profiles.hashPin(body.pin) if body.pin else None
     updated = await parties.updateSettings(conn, partyId, changes)
     if party["allow_guests"] and not updated["allow_guests"]:
         await control.cutOffGuests(conn, updated, None, "The host closed this watch party to guests.")

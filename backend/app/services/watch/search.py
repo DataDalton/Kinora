@@ -13,6 +13,7 @@ import asyncio
 import logging
 from typing import Any, Dict, List, Optional, Tuple
 
+from app.db import ConnectionLease
 from app.services.watch import cards as watchCards
 from app.services.watch.cards import Viewer
 from app.services.watch.rules import DETAIL_TYPES, SCOPES, TABLES, bind
@@ -127,14 +128,17 @@ async def _providerResults(query: str, types: List[str]) -> Dict[str, List[Dict[
 
 
 async def requestableMatches(
-    conn, viewer: Viewer, query: str, searchTypes: Tuple[str, ...] = DETAIL_TYPES
+    lease: ConnectionLease, viewer: Viewer, query: str, searchTypes: Tuple[str, ...] = DETAIL_TYPES
 ) -> List[Dict[str, Any]]:
+    """Titles of the providers that are not in the library. No connection is held while they answer."""
     if viewer.isKids:
         return []
     types = [mediaType for mediaType in searchTypes if viewer.can(f"{SCOPES[mediaType]}.request")]
     if not types:
         return []
-    results = await _providerResults(query, types)
+    async with lease.released():
+        results = await _providerResults(query, types)
+    conn = lease.conn
     entries: List[Dict[str, Any]] = []
     for mediaType in types:
         found = [entry for entry in (_requestable(mediaType, result) for result in results[mediaType]) if entry]
@@ -182,12 +186,12 @@ async def _attachRequestStatus(conn, entries: List[Dict[str, Any]]) -> None:
 
 
 async def searchWatch(
-    conn, viewer: Viewer, query: str, searchType: Optional[str] = None
+    lease: ConnectionLease, viewer: Viewer, query: str, searchType: Optional[str] = None
 ) -> Dict[str, List[Dict[str, Any]]]:
     """Both lists for a query. searchType is a SEARCH_TYPES key, or None for every type."""
     query = query.strip()[:MAX_QUERY_LENGTH]
     if not query:
         return {"library": [], "requestable": []}
     types = SEARCH_TYPES[searchType] if searchType else DETAIL_TYPES
-    library = await libraryMatches(conn, viewer, query, types)
-    return {"library": library, "requestable": await requestableMatches(conn, viewer, query, types)}
+    library = await libraryMatches(lease.conn, viewer, query, types)
+    return {"library": library, "requestable": await requestableMatches(lease, viewer, query, types)}

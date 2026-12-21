@@ -208,7 +208,7 @@ async def sendOutHiddenMembers(conn, party: Dict[str, Any], mediaType: str, medi
 async def cutOffGuests(conn, party: Dict[str, Any], memberIds: Optional[List[int]], reason: str) -> None:
     """End the play sessions of the named guests, or of every guest with None, and close their sockets."""
     targets = memberIds if memberIds is not None else await parties.guestIds(conn, party["id"])
-    await endGuestSessions(list(targets), playbackHistory.END_ADMIN)
+    await endGuestSessions(list(targets), playbackHistory.END_ADMIN, conn)
     message = {"type": "party_removed", "reason": reason}
     await hub.closeGuests(party["id"], "all" if memberIds is None else list(targets), reason, message)
     for memberId in targets:
@@ -267,7 +267,7 @@ async def sweep(conn) -> Dict[str, int]:
     counts = {reason: 0 for reason in SWEEP_REASONS}
     if not rows:
         return counts
-    permissions = await accountPermissionsMany(list({row["host_user_id"] for row in rows}))
+    permissions = await accountPermissionsMany(list({row["host_user_id"] for row in rows}), conn)
     for row in rows:
         party = await parties.loadParty(conn, row["id"])
         if party is None:

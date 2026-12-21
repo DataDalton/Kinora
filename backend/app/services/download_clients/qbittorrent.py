@@ -774,11 +774,12 @@ def clientConfig(row) -> Optional[Tuple]:
     )
 
 
-async def get_qbittorrent_client():
+async def get_qbittorrent_client(conn=None):
     """
     The qBittorrent client for the enabled download client row, or None when none is
     enabled. The cached client is reused while the row is unchanged. When the row cannot be
-    read, the cached client is returned as it is.
+    read, the cached client is returned as it is. The row is read through conn when the
+    caller holds one.
     """
     global qbittorrent_client
 
@@ -786,9 +787,7 @@ async def get_qbittorrent_client():
         from app.db import get_pool
         from app.core.security import decrypt_value
 
-        pool = await get_pool()
-        async with pool.acquire() as conn:
-            client_row = await conn.fetchrow(_CLIENT_ROW_SQL)
+        client_row = await (conn if conn is not None else await get_pool()).fetchrow(_CLIENT_ROW_SQL)
     except Exception:
         # Setup not complete or database not ready
         return qbittorrent_client

@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Optional
 from app.db.repositories import MovieRepository
 from app.services.metadata.tmdb import tmdb_service
 from app.services.show_sync import MONITOR_FUTURE, existingRowsRule, newRowMonitored
+from app.db.connection import oneConnection
 
 logger = logging.getLogger(__name__)
 
@@ -102,15 +103,17 @@ async def setMonitoring(
     return dict(series)
 
 
-async def syncSeries(conn, tmdbCollectionId: int) -> int:
+async def syncSeries(db, tmdbCollectionId: int) -> int:
     """
     Add the movies of a series TMDB lists and the library lacks, and return how many were added.
     An added movie has no file, takes the media profile and root folder of the series' newest
     library movie, and starts monitored by the series' choice. Movies deleted from the library
-    are skipped. Raises when TMDB cannot be reached, and writes nothing in that case.
+    are skipped. Raises when TMDB cannot be reached, and writes nothing in that case. Every TMDB
+    read happens before the writes, which run in one transaction. db is a connection or the pool,
+    and with the pool no connection is held while TMDB is read.
     """
-    series = await getSeries(conn, tmdbCollectionId)
-    sibling = await conn.fetchrow(
+    series = await getSeries(db, tmdbCollectionId)
+    sibling = await db.fetchrow(
         "SELECT media_profile_id, root_folder_id FROM movies WHERE collection_id = $1 ORDER BY created_at DESC LIMIT 1",
         tmdbCollectionId,
     )
@@ -120,7 +123,7 @@ async def syncSeries(conn, tmdbCollectionId: int) -> int:
     partIds = [part["id"] for part in collection.get("parts") or [] if part.get("id")]
     skip = {
         row["tmdb_id"]
-        for row in await conn.fetch(
+        for row in await db.fetch(
             "SELECT tmdb_id FROM movies WHERE tmdb_id = ANY($1::int[]) "
             "UNION SELECT tmdb_id FROM movie_series_removed WHERE tmdb_collection_id = $2",
             partIds,
@@ -128,38 +131,41 @@ async def syncSeries(conn, tmdbCollectionId: int) -> int:
         )
     }
     addedOn = series["created_at"].date()
-    repo = MovieRepository(conn)
+    parts = [
+        (tmdbId, tmdb_service.parse_movie_data(await tmdb_service.get_movie(tmdbId)))
+        for tmdbId in partIds
+        if tmdbId not in skip
+    ]
     added = 0
-    for tmdbId in partIds:
-        if tmdbId in skip:
-            continue
-        parsed = tmdb_service.parse_movie_data(await tmdb_service.get_movie(tmdbId))
-        if await repo.existsByTmdbId(tmdbId):
-            continue
-        await repo.create(
-            {
-                **parsed,
-                "status": "wanted",
-                "monitored": newRowMonitored(
-                    series["monitored"], series["monitoring"], addedOn, REGULAR_SEASON, parsed.get("release_date")
-                ),
-                "media_profile_id": sibling["media_profile_id"],
-                "root_folder_id": sibling["root_folder_id"],
-                "has_file": False,
-            }
+    async with oneConnection(db) as conn, conn.transaction():
+        repo = MovieRepository(conn)
+        for tmdbId, parsed in parts:
+            if await repo.existsByTmdbId(tmdbId):
+                continue
+            await repo.create(
+                {
+                    **parsed,
+                    "status": "wanted",
+                    "monitored": newRowMonitored(
+                        series["monitored"], series["monitoring"], addedOn, REGULAR_SEASON, parsed.get("release_date")
+                    ),
+                    "media_profile_id": sibling["media_profile_id"],
+                    "root_folder_id": sibling["root_folder_id"],
+                    "has_file": False,
+                }
+            )
+            added += 1
+        await conn.execute(
+            """
+            UPDATE movie_series
+            SET name = COALESCE($2, name), poster_path = $3, backdrop_path = $4, synced_at = NOW(), updated_at = NOW()
+            WHERE tmdb_collection_id = $1
+            """,
+            tmdbCollectionId,
+            collection.get("name"),
+            collection.get("poster_path"),
+            collection.get("backdrop_path"),
         )
-        added += 1
-    await conn.execute(
-        """
-        UPDATE movie_series
-        SET name = COALESCE($2, name), poster_path = $3, backdrop_path = $4, synced_at = NOW(), updated_at = NOW()
-        WHERE tmdb_collection_id = $1
-        """,
-        tmdbCollectionId,
-        collection.get("name"),
-        collection.get("poster_path"),
-        collection.get("backdrop_path"),
-    )
     if added:
         logger.info("Movie series %s gained %d movies", collection.get("name") or tmdbCollectionId, added)
     return added

@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, status, BackgroundTasks
+from fastapi import APIRouter, Depends, HTTPException, Query, status, BackgroundTasks
 from typing import List, Optional
 import asyncpg
 import json
@@ -14,6 +14,7 @@ from app.schemas.transcoding import (
     TranscodingProfileUpdate,
     TranscodingProfileResponse,
     TranscodingJobCreate,
+    TranscodingJobPage,
     TranscodingJobResponse,
     TranscodingRuleCreate,
     TranscodingRuleUpdate,
@@ -319,12 +320,35 @@ async def get_transcoding_jobs(
         f"""
         SELECT * FROM transcoding_jobs
         WHERE {_VISIBLE_JOBS} AND ($2::text IS NULL OR status = $2)
-        ORDER BY created_at DESC
+        ORDER BY created_at DESC, id DESC
         """,
         current_user.id,
         status_filter,
     )
     return [rowDict(row) for row in rows]
+
+
+@router.get("/jobs/page", response_model=TranscodingJobPage)
+async def get_transcoding_job_page(
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    current_user: User = Depends(get_current_user),
+    conn: asyncpg.Connection = Depends(get_db),
+):
+    """Part of the visible transcoding jobs, newest first, with how many there are in all."""
+    rows = await conn.fetch(
+        f"""
+        SELECT * FROM transcoding_jobs
+        WHERE {_VISIBLE_JOBS}
+        ORDER BY created_at DESC, id DESC
+        LIMIT $2 OFFSET $3
+        """,
+        current_user.id,
+        limit,
+        offset,
+    )
+    total = await conn.fetchval(f"SELECT count(*) FROM transcoding_jobs WHERE {_VISIBLE_JOBS}", current_user.id)
+    return {"items": [rowDict(row) for row in rows], "total": total}
 
 
 @router.get("/jobs/{job_id}", response_model=TranscodingJobResponse)

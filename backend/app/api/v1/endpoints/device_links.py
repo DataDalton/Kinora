@@ -236,7 +236,7 @@ async def requireProfileChoice(
     if row["pin_hash"]:
         counters = profiles.pinCounters(currentUser.id, clientAddress(request))
         await requireNotLocked(counters)
-        if not profiles.verifyPin(body.pin, row["pin_hash"]):
+        if not await profiles.verifyPin(body.pin, row["pin_hash"]):
             await recordFailure(counters)
             await requireNotLocked(counters)
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=WRONG_PIN_DETAIL)

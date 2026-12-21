@@ -164,3 +164,29 @@ async def test_a_rule_job_belongs_to_no_user_and_shows_in_the_list(
     # A second check for the same file finds the job and adds none.
     runTask(transcodingTasks.check_and_apply_transcoding_rules, 1, "movie", str(source), "on_download")
     assert await pool.fetchval("SELECT count(*) FROM transcoding_jobs WHERE input_path = $1", str(source)) == 1
+
+
+async def test_jobs_are_read_a_page_at_a_time(apiClient, adminUser, pool, cleanup):
+    created = [
+        await pool.fetchval(
+            "INSERT INTO transcoding_jobs (user_id, input_path, output_action, use_media_profile_naming, "
+            "profile_snapshot, status, created_at) "
+            "VALUES ($1, $2, 'keep_both', FALSE, '{}'::jsonb, 'completed', '2026-01-01') RETURNING id",
+            adminUser.id,
+            f"/media/page/{index}.mkv",
+        )
+        for index in range(5)
+    ]
+    newestFirst = created[::-1]
+
+    seen = []
+    for offset in (0, 2, 4):
+        page = (await apiClient.get("/transcoding/jobs/page", params={"limit": 2, "offset": offset})).json()
+        assert page["total"] == 5
+        seen += [entry["id"] for entry in page["items"]]
+    assert seen == newestFirst
+    whole = (await apiClient.get("/transcoding/jobs")).json()
+    assert [entry["id"] for entry in whole] == newestFirst
+    past = (await apiClient.get("/transcoding/jobs/page", params={"offset": 50})).json()
+    assert past == {"items": [], "total": 5}
+    assert (await apiClient.get("/transcoding/jobs/page", params={"limit": 0})).status_code == 422

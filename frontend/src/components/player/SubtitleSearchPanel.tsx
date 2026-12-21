@@ -22,6 +22,7 @@ import {
 	type SubtitleSearchResult,
 } from "@/lib/api/subtitles";
 import { languageName } from "@/lib/playback/labels";
+import { withCleanup } from "@/lib/withCleanup";
 
 const LANGUAGE_OPTIONS: SelectOption<string>[] = ISO6391.getAllCodes()
 	.map((code) => ({ value: code, label: ISO6391.getName(code) }))
@@ -95,20 +96,28 @@ export default function SubtitleSearchPanel({
 	const download = async (result: SubtitleSearchResult) => {
 		setDownloading(result.id);
 		setDownloadError(null);
-		try {
-			const track = await downloadSubtitle(
-				{ mediaType, mediaId, playSessionId },
-				result.id,
-			);
-			setDownloaded((current) => [...current, result.id]);
-			onDownloaded(track);
-		} catch (error) {
-			setDownloadError(
-				apiErrorMessage(error, "The subtitle could not be downloaded."),
-			);
-		} finally {
-			setDownloading(null);
-		}
+		await withCleanup(
+			async () => {
+				try {
+					const track = await downloadSubtitle(
+						{ mediaType, mediaId, playSessionId },
+						result.id,
+					);
+					setDownloaded((current) => [...current, result.id]);
+					onDownloaded(track);
+				} catch (error) {
+					setDownloadError(
+						apiErrorMessage(
+							error,
+							"The subtitle could not be downloaded.",
+						),
+					);
+				}
+			},
+			() => {
+				setDownloading(null);
+			},
+		);
 	};
 
 	return (

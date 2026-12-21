@@ -20,7 +20,7 @@ import logging
 import math
 import uuid
 from dataclasses import dataclass
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional, Union
 
 import asyncpg
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
@@ -30,7 +30,7 @@ from pydantic import BaseModel, Field, ValidationError
 from app.api.v1.endpoints.auth import get_current_user, optionalCurrentUser
 from app.core.cache import getCacheClient
 from app.core.stream_tokens import StreamTokenError, signStreamToken, verifyStreamToken
-from app.db import get_db, get_pool
+from app.db import ConnectionLease, get_db, get_lease, get_pool
 from app.schemas.user import UserWithPermissions
 from app.services import (
     episode_matching,
@@ -278,14 +278,14 @@ async def nextItem(conn: asyncpg.Connection, profileId: int, mediaType: str, med
         showId = await conn.fetchval(f"SELECT {column} FROM {table} WHERE id = $1", mediaId)
         if showId is None:
             return None
-        suggested = await watch_progress.nextEpisode(conn, profileId, showType, showId)
+        episodes = await watch_progress._seriesEpisodes(conn, showType, showId)
+        suggested = await watch_progress.nextEpisode(conn, profileId, showType, showId, episodes)
         if suggested and suggested["mediaId"] != mediaId:
             return {
                 "mediaType": suggested["mediaType"],
                 "mediaId": suggested["mediaId"],
                 "title": " ".join(part for part in (suggested["title"], suggested.get("episodeTitle")) if part),
             }
-        episodes = await watch_progress._seriesEpisodes(conn, showType, showId)
         position = next((index for index, episode in enumerate(episodes) if episode["id"] == mediaId), None)
         if position is None:
             return None
@@ -339,11 +339,12 @@ async def withImage(conn: asyncpg.Connection, item: Optional[Dict[str, Any]]) ->
 
 
 async def segmentStartsFor(
-    conn: asyncpg.Connection, row: Dict[str, Any], chosen: playbackDecision.PlaybackDecision
+    db: Union[asyncpg.Connection, asyncpg.Pool], row: Dict[str, Any], chosen: playbackDecision.PlaybackDecision
 ) -> Optional[List[float]]:
     """
     Segment start times of an HLS session. Copied video follows the file's keyframes, which
-    are read now when the background probe has not stored them yet. Converted video uses fixed
+    are read now when the background probe has not stored them yet. db is a pool in requests, so
+    no connection is held while ffprobe reads the file. Converted video uses fixed
     segments with short ones first, audio-only files fixed segments throughout. None when a copied video's keyframes can't be read.
     """
     duration = row.get("duration_seconds")
@@ -351,10 +352,10 @@ async def segmentStartsFor(
         return segments.convertedSegmentStarts(duration)
     if chosen.videoAction != "copy":
         return segments.fixedSegmentStarts(duration)
-    keyframes = await media_files.keyframesFor(conn, row["id"])
+    keyframes = await media_files.keyframesFor(db, row["id"])
     if keyframes is None:
-        await media_files.probeStoredFile(conn, row["file_path"])
-        keyframes = await media_files.keyframesFor(conn, row["id"])
+        await media_files.probeStoredFile(db, row["file_path"])
+        keyframes = await media_files.keyframesFor(db, row["id"])
     if not keyframes:
         return None
     return segments.keyframeSegmentStarts(keyframes, duration)
@@ -602,9 +603,10 @@ async def createSession(
     body: SessionRequest,
     request: Request,
     currentUser: UserWithPermissions = Depends(get_current_user),
-    conn: asyncpg.Connection = Depends(get_db),
+    lease: ConnectionLease = Depends(get_lease),
 ) -> Dict[str, Any]:
     """Start a play session. See the module docstring and the player contract for the answer's shape."""
+    conn = lease.conn
     if body.mediaType == media_extras.MEDIA_TYPE:
         # An extra follows its movie, show or anime for permissions and the content filter.
         profile = await profiles.activeProfile(conn, currentUser)
@@ -619,7 +621,10 @@ async def createSession(
     blocked = await profiles.playbackAllowed(conn, profile)
     if blocked:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=blocked)
-    allFiles = await media_files.playableFiles(conn, body.mediaType, body.mediaId)
+    # Listing folders and probing files can be slow, so neither holds a connection.
+    async with lease.released() as pool:
+        allFiles = await media_files.playableFiles(pool, body.mediaType, body.mediaId)
+    conn = lease.conn
     files = [row for row in allFiles if row["id"] == body.fileId] if body.fileId is not None else allFiles
     if not files:
         raise HTTPException(status_code=404, detail="There is no playable file for this item.")
@@ -688,7 +693,9 @@ async def createSession(
 
     starts = None
     if chosen.streamType == playbackDecision.STREAM_HLS:
-        starts = await segmentStartsFor(conn, row, chosen)
+        async with lease.released() as pool:
+            starts = await segmentStartsFor(pool, row, chosen)
+        conn = lease.conn
         if starts is None:
             await records.releaseReservation(client, playSessionId)
             raise HTTPException(
@@ -1127,14 +1134,15 @@ class VersionChoiceBody(BaseModel):
 
 
 async def _versionTarget(
-    conn: asyncpg.Connection, currentUser: UserWithPermissions, mediaType: str, mediaId: int
+    lease: ConnectionLease, currentUser: UserWithPermissions, mediaType: str, mediaId: int
 ) -> tuple:
     """The active profile and the item's versions, after the permission and visibility checks."""
     requirePlay(currentUser, mediaType)
-    profile = await profiles.activeProfile(conn, currentUser)
-    if not await profiles.itemVisible(conn, profile, mediaType, mediaId):
+    profile = await profiles.activeProfile(lease.conn, currentUser)
+    if not await profiles.itemVisible(lease.conn, profile, mediaType, mediaId):
         raise HTTPException(status_code=404, detail="This item is not available on this profile.")
-    files = await media_files.playableFiles(conn, mediaType, mediaId)
+    async with lease.released() as pool:
+        files = await media_files.playableFiles(pool, mediaType, mediaId)
     if not files:
         raise HTTPException(status_code=404, detail="There is no playable file for this item.")
     return profile, files
@@ -1145,14 +1153,15 @@ async def listVersions(
     body: VersionsRequest,
     request: Request,
     currentUser: UserWithPermissions = Depends(get_current_user),
-    conn: asyncpg.Connection = Depends(get_db),
+    lease: ConnectionLease = Depends(get_lease),
 ) -> Dict[str, Any]:
     """
     The versions of a movie or episode with the one a session started from this device without a
     fileId plays, as defaultFileId. rememberedFileId names the version matching the profile's
     remembered choice, or is null when nothing is remembered or no version matches it.
     """
-    profile, files = await _versionTarget(conn, currentUser, body.mediaType, body.mediaId)
+    profile, files = await _versionTarget(lease, currentUser, body.mediaType, body.mediaId)
+    conn = lease.conn
     context = await choiceContext(
         conn, request, currentUser, profile, body.mediaType, body.mediaId, body.capabilities, body
     )
@@ -1174,13 +1183,14 @@ async def saveVersionChoice(
     mediaId: int,
     body: VersionChoiceBody,
     currentUser: UserWithPermissions = Depends(get_current_user),
-    conn: asyncpg.Connection = Depends(get_db),
+    lease: ConnectionLease = Depends(get_lease),
 ) -> Dict[str, Any]:
     """
     Remember the version fileId names for the active profile, for the movie or for the episode's
     show or anime. A null fileId forgets the remembered version.
     """
-    profile, files = await _versionTarget(conn, currentUser, mediaType, mediaId)
+    profile, files = await _versionTarget(lease, currentUser, mediaType, mediaId)
+    conn = lease.conn
     owner = await playbackVersions.ownerOf(conn, mediaType, mediaId)
     if owner is None:
         raise HTTPException(status_code=404, detail="This title is not in the library.")

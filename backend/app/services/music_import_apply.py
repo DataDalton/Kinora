@@ -17,10 +17,12 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Set, Tuple
 
 import asyncpg
 
+from app.db.connection import oneConnection
 from app.db.repositories import TrackRepository
 from app.services import file_types, library_paths, media_files, music_library, music_quality, naming_tokens
 from app.services.file_manager import FileManager
 from app.services.jellyfin import UPDATE_DELETED, queueLibraryUpdate
+from app.services.metadata.deezer import deezer_service
 from app.services.metadata_extractor import MetadataExtractor
 from app.services.music_import import deezerTracks, fetchDeezerAlbum, matchFilesToTracks, parseYear
 
@@ -458,12 +460,19 @@ async def importAlbumFiles(
     files: List[Dict[str, Any]],
     options: ImportOptions,
     result: AlbumImportResult,
+    fetched: Optional["DeezerAlbumData"] = None,
 ) -> None:
     """
     Add one album to the library and import its files. Each file runs in its own savepoint,
     so a file that fails is reported and the others still import. Raises NothingImported when
-    no file imported, so the caller rolls the album back.
+    no file imported, so the caller rolls the album back. fetched is the album's Deezer data read
+    before the transaction. Without it the data is read here.
     """
+    if fetched is None:
+        deezerAlbum, trackEntries = await fetchDeezerAlbum(deezerAlbumId)
+        deezerArtist = None
+    else:
+        deezerAlbum, trackEntries, deezerArtist = fetched.album, fetched.trackEntries, fetched.artist
     album = await music_library.ensureAlbum(
         conn,
         deezerAlbumId,
@@ -471,10 +480,11 @@ async def importAlbumFiles(
         options.rootFolderId,
         options.monitored,
         options.artistMonitored,
+        deezerAlbum=deezerAlbum,
+        deezerArtist=deezerArtist,
     )
     if not album:
         raise ValueError("Deezer has no album with this id")
-    deezerAlbum, trackEntries = await fetchDeezerAlbum(deezerAlbumId)
     tracks = deezerTracks(trackEntries)
     matched, leftover = matchFilesToTracks(files, tracks)
     for scanned in leftover:
@@ -534,14 +544,38 @@ def undoAll(placements: Dict[str, Placement]) -> Dict[str, Optional[str]]:
     return {source: undoPlacement(placement) for source, placement in reversed(placements.items())}
 
 
+@dataclass
+class DeezerAlbumData:
+    """An album's Deezer answers, read before its import transaction opens."""
+
+    album: Dict[str, Any]
+    trackEntries: List[Dict[str, Any]]
+    artist: Optional[Dict[str, Any]]
+
+
+async def fetchAlbumData(db, deezerAlbumId: int) -> DeezerAlbumData:
+    """
+    The album and its tracks, plus its artist when the library lacks that artist and would create
+    it from Deezer. Raises ValueError when Deezer does not know the album.
+    """
+    deezerAlbum, trackEntries = await fetchDeezerAlbum(deezerAlbumId)
+    artist = None
+    artistId = (deezerAlbum.get("artist") or {}).get("id")
+    if artistId and not await db.fetchval("SELECT 1 FROM artists WHERE deezer_id = $1", artistId):
+        artist = await deezer_service.get_artist(artistId)
+    return DeezerAlbumData(deezerAlbum, trackEntries, artist)
+
+
 async def importAlbum(
-    conn: asyncpg.Connection, deezerAlbumId: int, files: List[Dict[str, Any]], options: ImportOptions
+    db, deezerAlbumId: int, files: List[Dict[str, Any]], options: ImportOptions
 ) -> AlbumImportResult:
     """
     Import one album in its own transaction, so a failure rolls back only this album's rows.
     When the album fails, every file it placed is put back and reported with the album's error,
     and every file not reported yet is reported with that error too. A cancellation puts the
-    files back the same way and is raised again.
+    files back the same way and is raised again. db is a connection or the pool. The Deezer data
+    is read before the transaction, and with the pool a connection is taken only for the
+    transaction.
     """
     result = AlbumImportResult()
     usable, skipped = await asyncio.to_thread(screenFiles, files, options.trackedPaths)
@@ -549,8 +583,9 @@ async def importAlbum(
     if not usable:
         return result
     try:
-        async with conn.transaction():
-            await importAlbumFiles(conn, deezerAlbumId, usable, options, result)
+        fetched = await fetchAlbumData(db, deezerAlbumId)
+        async with oneConnection(db) as conn, conn.transaction():
+            await importAlbumFiles(conn, deezerAlbumId, usable, options, result, fetched)
     except NothingImported:
         pass
     except Exception as e:
@@ -584,7 +619,7 @@ def reportAlbumFailure(
 
 
 async def importAlbums(
-    conn: asyncpg.Connection,
+    db,
     albums: List[Dict[str, Any]],
     options: ImportOptions,
     onAlbumDone: Optional[Callable[[Dict[str, List[Dict[str, Any]]]], Awaitable[None]]] = None,
@@ -593,7 +628,8 @@ async def importAlbums(
     """
     Import each album in turn and return the combined imported, skipped and failed items.
     onAlbumDone is awaited with the totals so far after each album. isCancelled is checked
-    before each album, and a cancelled import stops there with what it has done.
+    before each album, and a cancelled import stops there with what it has done. db is a
+    connection or the pool, see importAlbum.
     """
     totals: Dict[str, List[Dict[str, Any]]] = {"imported": [], "skipped": [], "failed": []}
     cancelled = False
@@ -601,7 +637,7 @@ async def importAlbums(
         if isCancelled and await isCancelled():
             cancelled = True
             break
-        result = await importAlbum(conn, album["deezer_album_id"], album["files"], options)
+        result = await importAlbum(db, album["deezer_album_id"], album["files"], options)
         totals["imported"].extend(result.imported)
         totals["skipped"].extend(result.skipped)
         totals["failed"].extend(result.failed)

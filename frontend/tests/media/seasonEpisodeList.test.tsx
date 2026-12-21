@@ -55,6 +55,22 @@ describe("season and episode list", () => {
 		);
 	});
 
+	test("keeps the same season element when the list is read again", async () => {
+		get.mockResolvedValueOnce({
+			data: { seasons: [season(1)], total_seasons: 1 },
+		});
+		const { queryClient } = renderWithClient(
+			<SeasonEpisodeList showId={3} />,
+		);
+		const heading = await screen.findByRole("heading", { level: 3 });
+		get.mockResolvedValueOnce({
+			data: { seasons: [season(1), season(2)], total_seasons: 2 },
+		});
+		act(() => invalidateMediaItem(queryClient, "show", 3));
+		await screen.findAllByText("Season 2");
+		expect(screen.getAllByRole("heading", { level: 3 })[0]).toBe(heading);
+	});
+
 	test("lists Specials after the regular seasons with the same monitor control", async () => {
 		const specials = {
 			...season(0),

@@ -221,6 +221,16 @@ async def outgoingReleases(conn: asyncpg.Connection, infoHashes: Iterable[str]) 
     }
 
 
+def releaseSharesIn(
+    releases: Dict[str, Dict[str, Any]], infoHash: Any, policy: Dict[str, Any], meshId: Optional[int]
+) -> bool:
+    """Whether outgoingRelease would allow a hash, from what outgoingReleases found for it."""
+    if not isinstance(infoHash, str) or not isInfoHash(infoHash):
+        return False
+    release = releases.get(infoHash.lower())
+    return release is not None and indexerSharesIn(policy, release["site"], meshId)
+
+
 async def shareableHashes(
     conn: asyncpg.Connection, infoHashes: List[str], policy: Dict[str, Any], meshId: Optional[int] = None
 ) -> Set[str]:

@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field
 
 from app.api.v1.endpoints.auth import get_current_user
 from app.core.clock import utcNowNaive
-from app.db import get_db
+from app.db import ConnectionLease, get_db, get_lease, get_pool
 from app.schemas.user import UserWithPermissions
 from app.services.watch import browse as watchBrowse
 from app.services.watch import collections as watchCollections
@@ -126,9 +126,10 @@ def _requireNotSystem(collection: Dict[str, Any]) -> None:
 
 
 @router.get("/home")
-async def getHome(viewer: Viewer = Depends(watchViewer), conn: asyncpg.Connection = Depends(get_db)):
+async def getHome(viewer: Viewer = Depends(watchViewer), lease: ConnectionLease = Depends(get_lease)):
     """Every non-empty row of the Watch home with its first cards."""
-    return {"rows": await watchRows.homeRows(conn, viewer)}
+    await lease.release()
+    return {"rows": await watchRows.homeRows(viewer)}
 
 
 @router.get("/rows/{rowId:path}")
@@ -301,7 +302,7 @@ async def getMediaInfo(
     mediaType: InfoType,
     itemId: int,
     viewer: Viewer = Depends(watchViewer),
-    conn: asyncpg.Connection = Depends(get_db),
+    lease: ConnectionLease = Depends(get_lease),
 ):
     """
     The files of a movie, episode or anime episode with their container, size, bit rate, video
@@ -311,10 +312,12 @@ async def getMediaInfo(
     scope = watchMediaInfo.INFO_TYPES[mediaType]
     if not viewer.can(f"{scope}.view"):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=f"Permission '{scope}.view' required")
-    if not await profiles.itemVisible(conn, viewer.profile, mediaType, itemId):
+    if not await profiles.itemVisible(lease.conn, viewer.profile, mediaType, itemId):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Item not found")
     showPath = viewer.can(f"{scope}.manage") and not viewer.isKids
-    return await watchMediaInfo.mediaInfo(conn, mediaType, itemId, showPath)
+    # Files without a current probe are probed now, which holds no connection.
+    await lease.release()
+    return await watchMediaInfo.mediaInfo(await get_pool(), mediaType, itemId, showPath)
 
 
 @router.get("/search")
@@ -324,10 +327,10 @@ async def search(
         None, alias="type", description="Only movies, shows, anime or music. Leave out for every type"
     ),
     viewer: Viewer = Depends(watchViewer),
-    conn: asyncpg.Connection = Depends(get_db),
+    lease: ConnectionLease = Depends(get_lease),
 ):
     """Library matches, then titles not in the library that the user may request."""
-    return await watchSearch.searchWatch(conn, viewer, q, searchType)
+    return await watchSearch.searchWatch(lease, viewer, q, searchType)
 
 
 # Random and shuffle

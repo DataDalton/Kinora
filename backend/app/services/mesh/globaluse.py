@@ -778,7 +778,7 @@ async def publishSearch(
     if identity is None:
         from app.services.mesh.identity import loadIdentity
 
-        identity = await loadIdentity(create=False)
+        identity = await loadIdentity(create=False, conn=conn)
     if identity is None:
         return written
     policy = await privacy.sharingPolicy(conn)

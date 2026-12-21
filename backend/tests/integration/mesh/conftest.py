@@ -37,7 +37,7 @@ def selfIdentity(monkeypatch):
 
     me = makeIdentity("Self")
 
-    async def loadMe(create=True):
+    async def loadMe(create=True, conn=None):
         return me
 
     monkeypatch.setattr(meshApi, "loadIdentity", loadMe)

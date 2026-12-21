@@ -9,7 +9,7 @@ import {
 } from "@testing-library/react";
 import { beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import VideoPlayer from "@/components/player/VideoPlayer";
-import { seekLabel, volumeLabel } from "@/components/player/ActionFeedback";
+import { volumeLabel } from "@/components/player/ActionFeedback";
 import { useHeldValue, usePresence } from "@/components/player/usePresence";
 import {
 	createPlaybackSession,
@@ -147,6 +147,26 @@ function feedbackText(): string | null {
 	return screen.queryByTestId("action-feedback")?.textContent ?? null;
 }
 
+// The title bar, which fades together with the seek bar.
+function topBar(container: HTMLElement): HTMLElement {
+	return container
+		.querySelector("h1")!
+		.closest(".kinora-player-fade") as HTMLElement;
+}
+
+function surface() {
+	const element = screen.getByTestId("player-surface");
+	element.getBoundingClientRect = () =>
+		({ left: 0, top: 0, width: 300, height: 200 }) as DOMRect;
+	return element;
+}
+
+function tap(element: HTMLElement, clientX: number) {
+	fireEvent.pointerDown(element, { clientX, pointerType: "touch" });
+	fireEvent.pointerUp(element, { clientX, pointerType: "touch" });
+	fireEvent.click(element, { clientX });
+}
+
 beforeAll(() => {
 	stubMediaElements();
 });
@@ -159,9 +179,7 @@ beforeEach(() => {
 });
 
 describe("labels", () => {
-	test("seek and volume labels", () => {
-		expect(seekLabel(10)).toBe("+10 s");
-		expect(seekLabel(-30)).toBe("-30 s");
+	test("volume labels", () => {
 		expect(volumeLabel(0.45, false)).toBe("45%");
 		expect(volumeLabel(0.45, true)).toBe("Muted");
 	});
@@ -205,64 +223,39 @@ describe("presence", () => {
 });
 
 describe("seek and action feedback", () => {
-	test("arrow keys add up in one notice with the target time", async () => {
-		const { video } = await renderPlayer();
+	test("arrow keys seek and bring up the seek bar without a notice", async () => {
+		const { video, container } = await renderPlayer();
+		act(() => {
+			void video.play();
+		});
+		const bar = topBar(container);
+		tap(surface(), 150);
+		expect(bar.style.opacity).toBe("0");
 		video.currentTime = 100;
 		pressKey("ArrowRight");
-		expect(feedbackText()).toBe("+10 s");
 		pressKey("ArrowRight");
 		expect(video.currentTime).toBe(120);
-		expect(feedbackText()).toBe("+20 s");
-		pressKey("ArrowLeft");
-		expect(feedbackText()).toBe("-10 s");
+		await waitFor(() => expect(bar.style.opacity).toBe("1"));
+		expect(feedbackText()).toBeNull();
 	});
 
-	test("a rewind at the start counts only the distance it moved", async () => {
+	test("a rewind stops at the start", async () => {
 		const { video } = await renderPlayer();
 		video.currentTime = 4;
 		pressKey("ArrowLeft");
+		pressKey("ArrowLeft");
 		expect(video.currentTime).toBe(0);
-		expect(feedbackText()).toBe("-4 s");
-		pressKey("ArrowLeft");
-		pressKey("ArrowLeft");
-		expect(feedbackText()).toBe("-4 s");
+		expect(feedbackText()).toBeNull();
 	});
 
-	test("a rewind shows on the left and a skip forward on the right", async () => {
-		const { video } = await renderPlayer();
-		video.currentTime = 100;
-		pressKey("ArrowLeft");
-		expect(
-			screen.getByTestId("action-feedback").getAttribute("data-side"),
-		).toBe("left");
-		pressKey("ArrowRight");
-		expect(
-			screen.getByTestId("action-feedback").getAttribute("data-side"),
-		).toBe("right");
-	});
-
-	test("a seek notice has no box and a volume notice keeps one", async () => {
-		const { video } = await renderPlayer();
-		video.currentTime = 100;
-		const boxed = () =>
-			screen
-				.getByTestId("action-feedback")
-				.querySelector("[data-boxed]")
-				?.getAttribute("data-boxed");
-		pressKey("ArrowRight");
-		expect(boxed()).toBe("false");
-		pressKey("ArrowDown");
-		expect(boxed()).toBe("true");
-	});
-
-	test("the skip buttons show their seconds and the notice", async () => {
+	test("the skip buttons show their seconds and no notice", async () => {
 		const { video } = await renderPlayer();
 		video.currentTime = 30;
 		const back = screen.getByRole("button", { name: "Back 10 seconds" });
 		expect(back.textContent).toBe("10");
 		fireEvent.click(back);
 		expect(video.currentTime).toBe(20);
-		expect(feedbackText()).toBe("-10 s");
+		expect(feedbackText()).toBeNull();
 	});
 
 	test("volume, mute and speed show a notice, play and pause do not", async () => {
@@ -301,37 +294,30 @@ describe("seek and action feedback", () => {
 });
 
 describe("touch", () => {
-	function surface() {
-		const element = screen.getByTestId("player-surface");
-		element.getBoundingClientRect = () =>
-			({ left: 0, top: 0, width: 300, height: 200 }) as DOMRect;
-		return element;
-	}
-
-	function tap(element: HTMLElement, clientX: number) {
-		fireEvent.pointerDown(element, { clientX, pointerType: "touch" });
-		fireEvent.pointerUp(element, { clientX, pointerType: "touch" });
-		fireEvent.click(element, { clientX });
-	}
-
-	test("double taps on the sides seek and keep adding", async () => {
-		const { video } = await renderPlayer();
+	test("double taps on the sides seek, keep adding and show the seek bar", async () => {
+		const { video, container } = await renderPlayer();
+		act(() => {
+			void video.play();
+		});
+		const bar = topBar(container);
+		tap(surface(), 150);
+		expect(bar.style.opacity).toBe("0");
 		video.currentTime = 60;
 		const target = surface();
 		tap(target, 280);
 		tap(target, 280);
 		expect(video.currentTime).toBe(70);
-		expect(feedbackText()).toBe("+10 s");
+		await waitFor(() => expect(bar.style.opacity).toBe("1"));
+		expect(feedbackText()).toBeNull();
 		tap(target, 280);
 		expect(video.currentTime).toBe(80);
-		expect(feedbackText()).toBe("+20 s");
 
 		tap(target, 10);
 		tap(target, 10);
 		expect(video.currentTime).toBe(70);
-		expect(feedbackText()).toBe("-10 s");
+		expect(feedbackText()).toBeNull();
 		// Taps never toggle playback.
-		expect(video.paused).toBe(true);
+		expect(video.paused).toBe(false);
 	});
 
 	test("a single tap toggles the controls", async () => {
@@ -339,14 +325,12 @@ describe("touch", () => {
 		act(() => {
 			void video.play();
 		});
-		const topBar = container
-			.querySelector("h1")!
-			.closest(".kinora-player-fade") as HTMLElement;
-		expect(topBar.style.opacity).toBe("1");
+		const bar = topBar(container);
+		expect(bar.style.opacity).toBe("1");
 		tap(surface(), 150);
-		expect(topBar.style.opacity).toBe("0");
+		expect(bar.style.opacity).toBe("0");
 		tap(surface(), 150);
-		await waitFor(() => expect(topBar.style.opacity).toBe("1"));
+		await waitFor(() => expect(bar.style.opacity).toBe("1"));
 		expect(video.paused).toBe(false);
 	});
 

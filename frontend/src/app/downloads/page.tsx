@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import dynamic from "next/dynamic";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Plus, Gauge, Zap, Loader2 } from "lucide-react";
@@ -31,6 +31,7 @@ import { TRANSFER_CHART_HEIGHT } from "./components/transferChartHeight";
 import ConnectionSafetyBanner from "./components/ConnectionSafetyBanner";
 import { formatSpeed } from "@/lib/format";
 import { pageWidthClass } from "@/lib/pageLayout";
+import { withCleanup } from "@/lib/withCleanup";
 
 // The charts library is large, so its code loads after the page and a box of the chart's
 // height holds the place until then.
@@ -72,6 +73,38 @@ const LIBRARY_QUERY_KEYS = [
 ];
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// A torrent card with handlers that take the torrent, so the page passes the same handlers to
+// every card. It renders again only when its own torrent or pending action changes.
+const TorrentRow = memo(function TorrentRow({
+	torrent,
+	canControl,
+	pendingAction,
+	onAction,
+	onDelete,
+	onEditShareLimits,
+	onEditSpeedLimits,
+}: {
+	torrent: Torrent;
+	canControl: boolean;
+	pendingAction?: string;
+	onAction: (torrent: Torrent, action: TorrentAction) => void;
+	onDelete: (torrent: Torrent) => void;
+	onEditShareLimits: (torrent: Torrent) => void;
+	onEditSpeedLimits: (torrent: Torrent) => void;
+}) {
+	return (
+		<TorrentCard
+			torrent={torrent}
+			canControl={canControl}
+			pendingAction={pendingAction}
+			onAction={(action) => onAction(torrent, action)}
+			onDelete={() => onDelete(torrent)}
+			onEditShareLimits={() => onEditShareLimits(torrent)}
+			onEditSpeedLimits={() => onEditSpeedLimits(torrent)}
+		/>
+	);
+});
 
 export default function DownloadsPage() {
 	const queryClient = useQueryClient();
@@ -123,47 +156,57 @@ export default function DownloadsPage() {
 		if (pendingKeys.current.has(key)) return;
 		pendingKeys.current.add(key);
 		setPendingActions((current) => ({ ...current, [key]: actionId }));
-		try {
-			await request();
-			if (reached) {
-				let confirmed = await reached();
-				for (
-					let read = 1;
-					!confirmed && mounted.current && read < CONFIRM_MAX_READS;
-					read++
-				) {
-					await wait(CONFIRM_POLL_MS);
-					confirmed = await reached();
-				}
-				if (!mounted.current) return;
-				if (!confirmed) {
-					toast.warning(`${label} was sent but not applied yet`, {
-						description: subject
-							? `qBittorrent has not applied it to ${subject} yet`
-							: "qBittorrent has not applied it yet",
+		await withCleanup(
+			async () => {
+				try {
+					await request();
+					if (reached) {
+						let confirmed = await reached();
+						for (
+							let read = 1;
+							!confirmed &&
+							mounted.current &&
+							read < CONFIRM_MAX_READS;
+							read++
+						) {
+							await wait(CONFIRM_POLL_MS);
+							confirmed = await reached();
+						}
+						if (!mounted.current) return;
+						if (!confirmed) {
+							toast.warning(
+								`${label} was sent but not applied yet`,
+								{
+									description: subject
+										? `qBittorrent has not applied it to ${subject} yet`
+										: "qBittorrent has not applied it yet",
+								},
+							);
+							return;
+						}
+					}
+					toast.success(successMessage, { description: subject });
+				} catch (err: unknown) {
+					toast.error(`${label} failed`, {
+						description: [
+							subject,
+							err instanceof Error ? err.message : undefined,
+						]
+							.filter(Boolean)
+							.join(". "),
 					});
-					return;
 				}
-			}
-			toast.success(successMessage, { description: subject });
-		} catch (err: unknown) {
-			toast.error(`${label} failed`, {
-				description: [
-					subject,
-					err instanceof Error ? err.message : undefined,
-				]
-					.filter(Boolean)
-					.join(". "),
-			});
-		} finally {
-			pendingKeys.current.delete(key);
-			setPendingActions((current) => {
-				const next = { ...current };
-				delete next[key];
-				return next;
-			});
-			invalidate();
-		}
+			},
+			() => {
+				pendingKeys.current.delete(key);
+				setPendingActions((current) => {
+					const next = { ...current };
+					delete next[key];
+					return next;
+				});
+				invalidate();
+			},
+		);
 	};
 
 	// Reads the torrent list past the snapshot and stores it, so every card updates from
@@ -188,6 +231,18 @@ export default function DownloadsPage() {
 			action.successMessage,
 			torrent.name,
 		);
+
+	// Keeps one identity, so a poll renders only the cards whose torrent changed.
+	const runTorrentActionRef = useRef(runTorrentAction);
+	useEffect(() => {
+		runTorrentActionRef.current = runTorrentAction;
+	});
+	const startTorrentAction = useCallback(
+		(torrent: Torrent, action: TorrentAction) => {
+			void runTorrentActionRef.current(torrent, action);
+		},
+		[],
+	);
 
 	const { data: torrentsData, isLoading } = useQuery({
 		queryKey: TORRENTS_KEY,
@@ -424,7 +479,7 @@ export default function DownloadsPage() {
 										<div className="space-y-3">
 											{grouped[group.key].map(
 												(torrent) => (
-													<TorrentCard
+													<TorrentRow
 														key={torrent.hash}
 														torrent={torrent}
 														canControl={canControl}
@@ -433,26 +488,17 @@ export default function DownloadsPage() {
 																torrent.hash
 															]
 														}
-														onAction={(action) =>
-															runTorrentAction(
-																torrent,
-																action,
-															)
+														onAction={
+															startTorrentAction
 														}
-														onDelete={() =>
-															setDeleteTarget(
-																torrent,
-															)
+														onDelete={
+															setDeleteTarget
 														}
-														onEditShareLimits={() =>
-															setShareTarget(
-																torrent,
-															)
+														onEditShareLimits={
+															setShareTarget
 														}
-														onEditSpeedLimits={() =>
-															setSpeedTarget(
-																torrent,
-															)
+														onEditSpeedLimits={
+															setSpeedTarget
 														}
 													/>
 												),

@@ -128,7 +128,7 @@ async def publishBodies(conn: asyncpg.Connection, bodies: Iterable[Optional[Dict
     for body in bodies:
         if body is None:
             continue
-        identity = identity or await insight.loadIdentity()
+        identity = identity or await insight.loadIdentity(conn)
         written += await insight.publish(conn, identity, KIND, body)
     return written
 

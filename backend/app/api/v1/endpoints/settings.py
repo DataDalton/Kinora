@@ -3,7 +3,7 @@ from typing import List, Dict, Any, Optional
 from pydantic import BaseModel, Field
 import asyncpg
 
-from app.db import get_db
+from app.db import get_db, get_statement_db
 from app.api.v1.endpoints.auth import get_current_user, require_permission
 from app.schemas.user import UserWithPermissions
 from app.core.security import encrypt_value
@@ -676,13 +676,13 @@ async def update_jellyfin_config(
 @router.post("/jellyfin/test")
 async def test_jellyfin_connection(
     body: JellyfinTestRequest,
-    conn: asyncpg.Connection = Depends(get_db),
+    db: asyncpg.Pool = Depends(get_statement_db),
     current_user: UserWithPermissions = Depends(require_permission("system.admin")),
 ):
     """Call Jellyfin's GET /System/Info with the given or stored URL and API key."""
     from app.services import jellyfin
 
-    stored = await jellyfin.loadConfig(conn)
+    stored = await jellyfin.loadConfig(db)
     url = body.url if body.url is not None and body.url.strip() else stored["url"]
     apiKey = body.api_key if body.api_key is not None and body.api_key.strip() else stored["apiKey"]
     return await jellyfin.testConnection(url, apiKey.strip())
@@ -712,7 +712,7 @@ async def get_release_region(
 @router.put("/release-region/config")
 async def update_release_region(
     body: ReleaseRegionUpdate,
-    conn: asyncpg.Connection = Depends(get_db),
+    db: asyncpg.Pool = Depends(get_statement_db),
     current_user: UserWithPermissions = Depends(require_permission("system.settings")),
 ):
     """Save the release region and recompute the stored release dates of every movie."""
@@ -724,7 +724,7 @@ async def update_release_region(
     if countries and region not in {country["code"] for country in countries}:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Unknown country code {region}")
 
-    await conn.execute(
+    await db.execute(
         """
         INSERT INTO app_settings (key, value, value_type, is_encrypted, category, description)
         VALUES ('release_region', $1, 'string', FALSE, 'metadata', 'Country whose movie release dates are used')

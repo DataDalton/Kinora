@@ -40,8 +40,8 @@ async def test_a_released_connection_without_a_transaction_sends_nothing(pool):
 async def test_optional_sign_in_without_a_token_takes_no_connection(monkeypatch):
     from app.api.v1.endpoints import auth
 
-    def refuse():
+    def refuse(*args):
         raise AssertionError("a connection was taken without a token")
 
-    monkeypatch.setattr(auth, "getConnection", refuse)
+    monkeypatch.setattr(auth, "requestDb", refuse)
     assert await auth.optionalCurrentUser(None) is None

@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field
 
 from app.api.v1.endpoints.auth import get_current_user, optionalCurrentUser
 from app.api.v1.endpoints.playback import authorizedRecord, mediaInfo
-from app.db import get_db
+from app.db import ConnectionLease, get_db, get_lease
 from app.schemas.user import UserWithPermissions
 from app.services.ffmpeg_hardware import detectHardware, softwareOnly
 from app.services.playback import decision as playbackDecision
@@ -76,7 +76,7 @@ async def takeScreenshot(
     body: ScreenshotBody,
     request: Request,
     currentUser: Optional[UserWithPermissions] = Depends(optionalCurrentUser),
-    conn: asyncpg.Connection = Depends(get_db),
+    lease: ConnectionLease = Depends(get_lease),
 ) -> Dict[str, Any]:
     """
     Save the frame at position of the session's original file at full resolution, tone mapped
@@ -87,7 +87,7 @@ async def takeScreenshot(
         raise HTTPException(status_code=410, detail="This playback session has ended.")
     if record.get("listen") or not record.get("video"):
         raise HTTPException(status_code=400, detail="This play session shows no picture to take a screenshot of.")
-    row = await conn.fetchrow(
+    row = await lease.conn.fetchrow(
         "SELECT file_path, streams, hdr_type, dv_profile, dv_bl_compat_id, duration_seconds FROM media_files "
         "WHERE id = $1",
         record.get("fileId"),
@@ -110,11 +110,14 @@ async def takeScreenshot(
             "dvCompatId": row["dv_bl_compat_id"],
         },
     }
-    hardware = softwareOnly(await detectHardware())
-    try:
-        shot = await screenshots.capture(hardware, source, position, record["userId"], subtitle)
-    except screenshots.ScreenshotError as error:
-        raise HTTPException(status_code=error.status, detail=error.message)
+    # The capture runs ffmpeg, so no connection is held while it does.
+    async with lease.released():
+        hardware = softwareOnly(await detectHardware())
+        try:
+            shot = await screenshots.capture(hardware, source, position, record["userId"], subtitle)
+        except screenshots.ScreenshotError as error:
+            raise HTTPException(status_code=error.status, detail=error.message)
+    conn = lease.conn
     media = await mediaInfo(conn, record["mediaType"], record["mediaId"])
     try:
         saved = await conn.fetchrow(

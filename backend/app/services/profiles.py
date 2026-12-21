@@ -21,7 +21,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from app.core.cache import getCacheClient
 from app.core.login_limits import KEY_PREFIX as LOGIN_KEY_PREFIX
 from app.core.login_limits import addressPart
-from app.core.security import get_password_hash, verify_password
+from app.core.security import hashPassword, checkPassword
 
 logger = logging.getLogger(__name__)
 
@@ -159,14 +159,14 @@ async def profileForRecord(conn, record: Dict[str, Any]) -> int:
 # PIN
 
 
-def hashPin(pin: str) -> str:
-    return get_password_hash(pin)
+async def hashPin(pin: str) -> str:
+    return await hashPassword(pin)
 
 
-def verifyPin(pin: Optional[str], pinHash: Optional[str]) -> bool:
+async def verifyPin(pin: Optional[str], pinHash: Optional[str]) -> bool:
     if not pin or not pinHash:
         return False
-    return verify_password(pin, pinHash)
+    return await checkPassword(pin, pinHash)
 
 
 def pinCounters(userId: int, address: Optional[str]) -> List[Tuple[str, int]]:

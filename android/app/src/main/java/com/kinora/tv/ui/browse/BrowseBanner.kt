@@ -21,7 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -66,7 +66,7 @@ fun BrowseBanner(
     modifier: Modifier = Modifier,
 ) {
     Box(modifier.fillMaxWidth().height(BANNER_HEIGHT).clipToBounds().background(KinoraColors.Surface)) {
-        val urls = images.mapNotNull { ImageUrls.watchImage(it, ImageUrls.STILL) }
+        val urls = remember(images) { images.mapNotNull { ImageUrls.watchImage(it, ImageUrls.STILL) } }
         if (urls.isNotEmpty()) BannerCollage(urls, square)
         Box(
             Modifier
@@ -99,16 +99,21 @@ fun BrowseBanner(
     }
 }
 
-/** Two rows of tiles tilted a little, the upper one drifting left and the lower one right. */
+/**
+ * Two rows of tiles tilted a little, the upper one drifting left and the lower one right. The drift
+ * is read only while the rows are drawn, so it moves them without composing the tiles again.
+ */
 @Composable
 private fun BannerCollage(urls: List<String>, square: Boolean) {
-    val rows = if (urls.size > 1) {
-        urls.withIndex().partition { it.index % 2 == 0 }.toList().map { half -> half.map { it.value } }
-    } else {
-        listOf(urls, urls)
+    val rows = remember(urls) {
+        if (urls.size > 1) {
+            urls.withIndex().partition { it.index % 2 == 0 }.toList().map { half -> half.map { it.value } }
+        } else {
+            listOf(urls, urls)
+        }
     }
     val transition = rememberInfiniteTransition(label = "banner")
-    val progress by transition.animateFloat(
+    val progress = transition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(durationMillis = PAN_MILLIS, easing = LinearEasing), RepeatMode.Restart),
@@ -130,7 +135,7 @@ private fun BannerCollage(urls: List<String>, square: Boolean) {
             verticalArrangement = Arrangement.spacedBy(TILE_GAP),
         ) {
             rows.forEachIndexed { index, row ->
-                CollageTrack(row, tileWidth, rowHeight, if (index == 0) progress else 1f - progress)
+                CollageTrack(row, tileWidth, rowHeight) { if (index == 0) progress.value else 1f - progress.value }
             }
         }
     }
@@ -138,14 +143,14 @@ private fun BannerCollage(urls: List<String>, square: Boolean) {
 
 /** One row holding its tiles twice, so moving it by one copy's width loops without a jump. */
 @Composable
-private fun CollageTrack(urls: List<String>, tileWidth: Dp, height: Dp, progress: Float) {
-    val copy = generateSequence { urls }.flatten().take(maxOf(TILES_PER_COPY, urls.size)).toList()
+private fun CollageTrack(urls: List<String>, tileWidth: Dp, height: Dp, progress: () -> Float) {
+    val copy = remember(urls) { generateSequence { urls }.flatten().take(maxOf(TILES_PER_COPY, urls.size)).toList() }
     val copyWidth = (tileWidth + TILE_GAP) * copy.size
     Box(Modifier.fillMaxWidth().height(height).clipToBounds()) {
         Row(
             Modifier
                 .wrapContentWidth(Alignment.Start, unbounded = true)
-                .graphicsLayer { translationX = -progress * copyWidth.toPx() },
+                .graphicsLayer { translationX = -progress() * copyWidth.toPx() },
             horizontalArrangement = Arrangement.spacedBy(TILE_GAP),
         ) {
             (copy + copy).forEach { url ->

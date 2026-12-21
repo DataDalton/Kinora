@@ -291,6 +291,24 @@ describe("session progress reporting", () => {
 		);
 	});
 
+	test("tells when the last position is saved, after the stop was answered", async () => {
+		const { media } = fakeMedia();
+		let answerStop: () => void = () => {};
+		post.mockImplementation(((url: string) =>
+			url.endsWith("/stop")
+				? new Promise((resolve) => {
+						answerStop = () => resolve({ status: 204, data: "" });
+					})
+				: Promise.resolve({ status: 204, data: "" })) as never);
+		const onSaved = vi.fn();
+		const reporter = startSessionReporting(media, SESSION, { onSaved });
+		reporter.stop();
+		await vi.waitFor(() => expect(post).toHaveBeenCalled());
+		expect(onSaved).not.toHaveBeenCalled();
+		answerStop();
+		await vi.waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+	});
+
 	test("a stop waits for the reports on their way, so none reaches an ended session", async () => {
 		const answers: Array<() => void> = [];
 		post.mockImplementation(

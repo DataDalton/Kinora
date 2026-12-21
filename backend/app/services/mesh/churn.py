@@ -26,7 +26,7 @@ import math
 import time
 from collections import deque
 from dataclasses import dataclass
-from typing import Callable, Deque, Dict, List, Optional, Tuple
+from typing import Callable, Collection, Deque, Dict, List, Optional, Tuple
 
 TARGET_LOSS = 1e-6
 K_FLOOR = 8
@@ -43,6 +43,8 @@ PRIOR_SESSION_SECONDS = 4 * 3600
 # Sessions and departures older than this are dropped, and the most of each kept.
 WINDOW_SECONDS = 14 * 86400
 MAX_SESSIONS = 5000
+# Session starts kept per node.
+STARTS_KEPT = 16
 
 
 def chooseK(p: float, target: float = TARGET_LOSS, floor: int = K_FLOOR, ceiling: int = K_CEILING) -> int:
@@ -99,7 +101,7 @@ class ChurnEstimator:
         self.open[key] = moment
         starts = self.starts.setdefault(key, [])
         starts.append(moment)
-        del starts[: max(0, len(starts) - 16)]
+        del starts[:-STARTS_KEPT]
 
     def ended(self, key: str, departed: bool, at: Optional[float] = None) -> None:
         """A session ended. departed is False when this node closed it, which says nothing about churn."""
@@ -116,6 +118,7 @@ class ChurnEstimator:
         for key, start, end, departed in sorted(sessions, key=lambda s: s[1]):
             starts = self.starts.setdefault(key, [])
             starts.append(start)
+            del starts[:-STARTS_KEPT]
             if end is None:
                 continue
             self.closed.append((key, start, end, bool(departed)))
@@ -128,6 +131,14 @@ class ChurnEstimator:
             self.closed.popleft()
         while self.departures and self.departures[0][1] < cutoff:
             self.departures.popleft()
+        # A start older than every departure kept says nothing about a return.
+        for key in [k for k, starts in self.starts.items() if starts[-1] < cutoff]:
+            del self.starts[key]
+
+    def forget(self, keep: Collection[str]) -> None:
+        """End the open session of every node not in keep, since this node no longer watches it."""
+        for key in [k for k in self.open if k not in keep]:
+            self.ended(key, departed=False)
 
     def estimate(self) -> ChurnEstimate:
         now = self.clock()

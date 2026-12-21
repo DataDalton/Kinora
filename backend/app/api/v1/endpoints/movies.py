@@ -7,7 +7,7 @@ import os
 import shutil
 
 from app.services.jellyfin import queueLibraryUpdate, UPDATE_DELETED
-from app.db import get_db
+from app.db import get_db, get_statement_db
 from app.db.listing import MAX_OFFSET, MAX_PAGE
 from app.services import extras_detection, file_types, media_extras
 from app.db.repositories import MovieRepository
@@ -134,18 +134,18 @@ async def get_movie(
 async def add_movie(
     movie_data: MovieAddRequest,
     current_user: UserWithPermissions = Depends(require_permission("movies.manage")),
-    conn: asyncpg.Connection = Depends(get_db),
+    db: asyncpg.Pool = Depends(get_statement_db),
 ):
     """Add a movie to library by fetching metadata from TMDB.
 
     If user has movies.download permission, adds directly.
     If user only has movies.request permission, creates a request for approval.
     """
-    repo = MovieRepository(conn)
-    rootFolderId = await library_paths.requireRootFolderFor(conn, movie_data.root_folder_id, "movie")
+    repo = MovieRepository(db)
+    rootFolderId = await library_paths.requireRootFolderFor(db, movie_data.root_folder_id, "movie")
 
     # Check if user can add directly (has download permission) or needs to create request
-    canDownload = await userHasPermission(conn, current_user.id, "movies.download")
+    canDownload = await userHasPermission(db, current_user.id, "movies.download")
 
     # Fetch metadata from TMDB
     metadata = await tmdb_service.get_movie(movie_data.tmdb_id)
@@ -175,7 +175,7 @@ async def add_movie(
         return created
     else:
         # User needs to create a request for approval
-        existingRequest = await conn.fetchrow(
+        existingRequest = await db.fetchrow(
             """
             SELECT id FROM media_requests
             WHERE media_type = 'movie' AND external_id = $1 AND user_id = $2 AND status = 'pending'
@@ -200,7 +200,7 @@ async def add_movie(
         # Create a media request
         import json
 
-        request_row = await conn.fetchrow(
+        request_row = await db.fetchrow(
             """
             INSERT INTO media_requests (user_id, media_type, external_id, title, poster_path, year, overview, metadata, status)
             VALUES ($1, 'movie', $2, $3, $4, $5, $6, $7, 'pending')
@@ -359,10 +359,10 @@ async def delete_movie_with_files(
 async def refresh_movie_metadata(
     movie_id: int,
     current_user: UserWithPermissions = Depends(require_permission("movies.manage")),
-    conn: asyncpg.Connection = Depends(get_db),
+    db: asyncpg.Pool = Depends(get_statement_db),
 ):
     """Refresh movie metadata from TMDB."""
-    repo = MovieRepository(conn)
+    repo = MovieRepository(db)
     movie = await repo.getById(movie_id)
 
     if not movie:
@@ -429,10 +429,10 @@ async def rescan_movie_files(
 async def get_movie_credits(
     movie_id: int,
     current_user: UserWithPermissions = Depends(require_permission("movies.view")),
-    conn: asyncpg.Connection = Depends(get_db),
+    db: asyncpg.Pool = Depends(get_statement_db),
 ):
     """Get movie cast and crew from TMDB."""
-    repo = MovieRepository(conn)
+    repo = MovieRepository(db)
     movie = await repo.getById(movie_id)
 
     if not movie:

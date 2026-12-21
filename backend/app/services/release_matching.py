@@ -89,6 +89,41 @@ def titleMatches(releaseTitle: str, title: str) -> bool:
     return all(word in releaseWords or (len(word) > 2 and word in compactRelease) for word in words)
 
 
+class TitleIndex:
+    """
+    Library rows grouped by one word of their title, which finds the rows a release can name
+    without comparing it with every title. Each title is normalized once, when the index is built.
+    """
+
+    def __init__(self, rows: Iterable, title: Callable[[object], Optional[str]] = lambda row: row["title"]):
+        self._byWord: dict = {}
+        self._wordless: List[tuple] = []
+        for position, row in enumerate(rows):
+            words = significantWords(title(row))
+            if words:
+                # The longest word is the one the fewest releases hold.
+                self._byWord.setdefault(max(words, key=len), []).append((position, words, row))
+            else:
+                compact = normalize(title(row)).replace(" ", "")
+                if compact:
+                    self._wordless.append((position, compact, row))
+
+    def matches(self, releaseTitle: str) -> list:
+        """The rows whose title passes titleMatches for the release, in the order they were given."""
+        normalized = normalize(releaseTitle)
+        releaseWords = set(normalized.split())
+        compact = normalized.replace(" ", "")
+
+        def holds(word: str) -> bool:
+            return word in releaseWords or (len(word) > 2 and word in compact)
+
+        found = [(position, row) for position, title, row in self._wordless if title in compact]
+        for word, entries in self._byWord.items():
+            if holds(word):
+                found.extend((position, row) for position, words, row in entries if all(map(holds, words)))
+        return [row for _, row in sorted(found, key=lambda entry: entry[0])]
+
+
 def anyTitleMatches(releaseTitle: str, titles: Iterable[str]) -> bool:
     return any(titleMatches(releaseTitle, title) for title in titles if title)
 

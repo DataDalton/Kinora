@@ -55,6 +55,7 @@ import os
 import shutil
 import signal
 import socket
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -1153,6 +1154,7 @@ class PlaySession:
         self.fd: Optional[int] = None
         # Descriptor of a night prep copy the session plays in place of its file, see openMedia.
         self.mediaFd: Optional[int] = None
+        self._openLock = threading.Lock()
         self.rendition: Optional[Rendition] = None
         self.job: Optional[FfmpegJob] = None
         self.lastSegment = segments.segmentAt(record.get("segmentStarts") or [0.0], record.get("startPosition") or 0)
@@ -1195,17 +1197,46 @@ class PlaySession:
     def fdPath(self) -> str:
         return f"/proc/self/fd/{self.fd}"
 
+    async def prepareFile(self) -> None:
+        """Open the session's file ahead of openFile in a worker thread, since a sleeping disk can take seconds."""
+        if self.fd is None and not self.closed:
+            await asyncio.to_thread(self._openAhead, self.record["path"], "fd")
+
+    async def prepareMedia(self) -> None:
+        """Open what the session plays ahead of openMedia in a worker thread."""
+        if not self.record.get("playPath"):
+            await self.prepareFile()
+        elif self.mediaFd is None and not self.closed:
+            await asyncio.to_thread(self._openAhead, self.record["playPath"], "mediaFd")
+
+    def _openAhead(self, path: str, name: str) -> None:
+        """Runs in a worker thread. A path that can't be opened is left for openFile or openMedia to report."""
+        try:
+            descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0))
+        except OSError:
+            return
+        self._keep(descriptor, name)
+
+    def _keep(self, descriptor: int, name: str) -> None:
+        """Hold an opened descriptor, or close it when another request opened one first or the session ended."""
+        with self._openLock:
+            if not self.closed and getattr(self, name) is None:
+                setattr(self, name, descriptor)
+                return
+        os.close(descriptor)
+
     def openFile(self) -> int:
         """The descriptor of the session's file, opened on first use."""
         if self.fd is None:
             if self.closed:
                 raise StreamError(410, "This playback session has ended.")
             try:
-                self.fd = os.open(self.record["path"], os.O_RDONLY | getattr(os, "O_CLOEXEC", 0))
+                descriptor = os.open(self.record["path"], os.O_RDONLY | getattr(os, "O_CLOEXEC", 0))
             except FileNotFoundError:
                 raise StreamError(404, "The file of this session no longer exists.")
             except OSError as error:
                 raise StreamError(500, f"The file of this session can't be read. {error.strerror}")
+            self._keep(descriptor, "fd")
         return self.fd
 
     def inputPath(self) -> str:
@@ -1235,9 +1266,10 @@ class PlaySession:
             if self.closed:
                 raise StreamError(410, "This playback session has ended.")
             try:
-                self.mediaFd = os.open(self.record["playPath"], os.O_RDONLY | getattr(os, "O_CLOEXEC", 0))
+                descriptor = os.open(self.record["playPath"], os.O_RDONLY | getattr(os, "O_CLOEXEC", 0))
             except OSError:
                 raise StreamError(410, "The prepared copy of this file is gone. Start playback again.")
+            self._keep(descriptor, "mediaFd")
         return self.mediaFd
 
     def mediaDescriptor(self) -> Optional[int]:
@@ -1277,7 +1309,8 @@ class PlaySession:
             logger.debug(f"Could not store the encoder of session {self.playSessionId}. {error}")
 
     async def close(self) -> None:
-        self.closed = True
+        with self._openLock:
+            self.closed = True
         for rung in list(self.rungs.values()):
             await rung.close()
         self.rungs.clear()
@@ -1773,6 +1806,7 @@ class StreamService:
             if not await records.touchRecord(client, session.record):
                 await self.endSession(playSessionId)
                 raise StreamError(410, "This playback session has ended.")
+        await session.prepareMedia()
         return session
 
     def expireSession(self, playSessionId: str) -> None:
@@ -1883,6 +1917,7 @@ class StreamService:
             session = PlaySession(self, record)
             ready = 0
             try:
+                await session.prepareMedia()
                 rendition = await session.hls()
                 starts = record["segmentStarts"]
                 first = session.lastSegment
@@ -2053,6 +2088,7 @@ class StreamService:
         if len(rest) == 2 and rest[0] == "fonts" and rest[1].isdigit():
             return await self.serveFont(session, int(rest[1]))
         if len(rest) == 2 and rest[0] == "thumbs":
+            await session.prepareFile()
             sheet = self.thumbnails.sheetPath(session.record.get("fileId"), session.openFile(), rest[1])
             if sheet is None:
                 raise StreamError(404, "There is no such thumbnail sheet.")
@@ -2219,12 +2255,13 @@ class StreamService:
         if entry.get("path"):
             source = entry["path"]
             try:
-                info = os.stat(source)
+                info = await asyncio.to_thread(os.stat, source)
             except OSError:
                 raise StreamError(404, "The subtitle file no longer exists.")
             streamIndex = None
             identity = f"{source}|{info.st_size}|{info.st_mtime_ns}"
         else:
+            await session.prepareFile()
             fd = session.openFile()
             info = os.fstat(fd)
             source = session.inputPath()
@@ -2294,8 +2331,9 @@ class StreamService:
             raise StreamError(500, f"{failure} {detail[-1] if detail else ''}".strip())
         os.replace(temporary, target)
 
-    def _embeddedIdentity(self, session: PlaySession, *parts: Any) -> str:
+    async def _embeddedIdentity(self, session: PlaySession, *parts: Any) -> str:
         """A cache key for something read out of the session's file, which changes when the file does."""
+        await session.prepareFile()
         info = os.fstat(session.openFile())
         identity = "|".join(
             str(part) for part in (session.record.get("fileId"), info.st_ino, info.st_size, info.st_mtime_ns, *parts)
@@ -2357,7 +2395,7 @@ class StreamService:
         target = await self._cachedExtraction(
             session,
             self.subtitlesDir,
-            self._embeddedIdentity(session, "ass", streamIndex),
+            await self._embeddedIdentity(session, "ass", streamIndex),
             ".ass",
             lambda source, output: commands.buildSubtitleCopyCommand(
                 source, streamIndex, output, "ass", ffmpeg=self.ffmpeg
@@ -2377,7 +2415,7 @@ class StreamService:
         target = await self._cachedExtraction(
             session,
             self.subtitlesDir,
-            self._embeddedIdentity(session, "sup", streamIndex),
+            await self._embeddedIdentity(session, "sup", streamIndex),
             ".sup",
             lambda source, output: commands.buildSubtitleCopyCommand(
                 source, streamIndex, output, "sup", ffmpeg=self.ffmpeg
@@ -2437,7 +2475,7 @@ class StreamService:
         if version:
             key = self._fontKey(session.record.get("fileId"), version, attachmentIndex)
         else:
-            key = self._embeddedIdentity(session, "font", attachmentIndex)
+            key = await self._embeddedIdentity(session, "font", attachmentIndex)
         target = await self._extractFont(session, key, attachmentIndex)
         contentType = font.get("mimetype") or "font/ttf"
         return StreamResponse(200, [("content-type", contentType), PRIVATE_CACHE], filePath=target)

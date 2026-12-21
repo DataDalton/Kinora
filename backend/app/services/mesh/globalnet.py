@@ -194,6 +194,12 @@ SYNC_MAX_ROUNDS = 40
 # Lookups one push round runs at most, and the interval starts per node kept for sync timing.
 PUSH_LOOKUPS_PER_ROUND = 10
 SYNC_TRACKED = 4096
+# The item sets kept between the rounds of sessions other nodes run, their items in all, the
+# seconds one stays unused, and the records read at once to send what the other side lacks.
+SYNC_SETS_KEPT = 8
+SYNC_SET_ITEMS = 200_000
+SYNC_SET_SECONDS = 60
+SEND_READ_GROUP = 100
 
 # The provide worker. Due hashes taken per pass, block lookups run at once, gprov requests in
 # flight at once, seconds between passes while hashes are due, and seconds before a hash no
@@ -346,19 +352,20 @@ class GlobalPeer:
         needed = protocol.MESSAGE_CAPABILITY.get(kind)
         if needed and needed not in self.caps:
             raise RecordError(f"{kind} goes only to nodes that list {needed}")
-        items = message.get("items") if kind == "grec" else message.get("recs")
-        if items:
-            excluded = set(globalrecords.excludedKinds(self.caps))
-            for record in globalrecords.checkOutgoingItems(items):
-                if record.kind in excluded:
-                    raise RecordError(f"{record.kind} records go only to nodes that hold them")
         if kind == "gprov" and not message["cache"]:
             if any(h not in self.net.provideAllowed for h in message["hashes"]):
                 raise RecordError("gprov names a hash this node may not announce")
         if kind == "gstat" and any(e["site"] not in globalrecords.BUILTIN_SITES for e in message["items"]):
             raise RecordError("gstat names a site that is not built in")
-        frame = protocol.encodeFrame(message, compress=True)
+        items = message.get("items") if kind == "grec" else message.get("recs")
+        if items:
+            # Checking signatures and compressing records is long work, so it runs in a worker thread.
+            frame = await asyncio.to_thread(_recordFrame, message, items, set(globalrecords.excludedKinds(self.caps)))
+        else:
+            frame = protocol.encodeFrame(message, compress=True)
         async with self.sendLock:
+            if self.closed.is_set():
+                raise ConnectionError("the connection is closed")
             self.writer.write(frame)
             await asyncio.wait_for(self.writer.drain(), protocol.SEND_TIMEOUT)
         self.lastUsed = time.monotonic()
@@ -561,6 +568,10 @@ class GlobalNetwork:
         self.heldIntervals: keyspace.Intervals = []
         self.placementIds: List[int] = []
         self.lastSynced: "OrderedDict[Tuple[str, int], float]" = OrderedDict()
+        # The items of the reconciliation sessions other nodes run with this one, with when each was last used.
+        self.syncSets: "OrderedDict[Tuple[str, ...], Tuple[float, rangesync.ItemSet]]" = OrderedDict()
+        # The sessions saveTick last wrote.
+        self.savedSessions: Optional[List[Any]] = None
         self.checkSoon: Set[str] = set()
         self.stats: Dict[str, Any] = {
             "lookups": 0,
@@ -703,6 +714,8 @@ class GlobalNetwork:
 
     async def refresh(self) -> None:
         """Turn the global side on or off to match the settings and the node."""
+        if not self.node.active and not self.active:
+            return
         async with self.node.pool.acquire() as conn:
             settings = await globalrecords.globalSettings(conn)
         on = bool(self.node.active and self.node.identity and globalrecords.globalOn(settings) and self.node.port)
@@ -720,6 +733,7 @@ class GlobalNetwork:
         self.table = keyspace.RoutingTable(self.selfKey)
         self.providers = keyspace.ProviderStore()
         self.churn = churn.ChurnEstimator(self.interval(PROVIDER_REFRESH_SECONDS))
+        self.savedSessions = None
         async with self.node.pool.acquire() as conn:
             rows = await conn.fetch(
                 "SELECT public_key, host, port, verified, first_seen_at, answered, asked, coord FROM mesh_global_nodes "
@@ -798,6 +812,7 @@ class GlobalNetwork:
         if self.active:
             logger.info(f"Global mesh off. {reason}")
         self.active = False
+        self.syncSets.clear()
         for peer in list(self.peers.values()):
             peer.close(reason)
         self.peers.clear()
@@ -1280,15 +1295,7 @@ class GlobalNetwork:
         # Referrals stay out of the routing table. One that answers a query of this lookup joins it once dialled.
         nodes = [c for c in (self._contactFrom(e) for e in reply["nodes"]) if c is not None]
         providers = [p for p in reply["provs"] if p["key"] != self.selfKey and self._addressAllowed(p["host"])]
-        found = []
-        for item in reply["recs"]:
-            try:
-                record = records.parse(item["payload"], item["signature"])
-                globalrecords.checkGlobal(record)
-            except RecordError:
-                continue
-            if infoHash and infoHash in globalrecords.recordHashes(record):
-                found.append((record.recordId, record))
+        found = await asyncio.to_thread(_recordsAbout, infoHash, reply["recs"]) if infoHash and reply["recs"] else []
         return Answer(nodes=nodes, providers=providers, records=found, popular=reply["popular"])
 
     def _queryTimedOut(self, contact: Contact, session: Optional["AnonymousSession"] = None) -> None:
@@ -1534,13 +1541,10 @@ class GlobalNetwork:
             return
         try:
             stored = 0
-            parsed = []
-            for item in message["items"]:
-                try:
-                    parsed.append(records.parse(item["payload"], item["signature"]))
-                except RecordError as e:
-                    self.stats["records_refused"] += 1
-                    logger.debug(f"Refused a global record from {_short(peer.key)}. {e}")
+            parsed, refusals = await asyncio.to_thread(_parseItems, message["items"])
+            for refusal in refusals:
+                self.stats["records_refused"] += 1
+                logger.debug(f"Refused a global record from {_short(peer.key)}. {refusal}")
             # Records the pusher did not write count against it, at the floor weight while it is a throwaway key.
             pusherWeight = quota.KEY_MIN_WEIGHT if self.throwaway(peer) else self.weight(peer.key)
             if parsed:
@@ -1677,10 +1681,7 @@ class GlobalNetwork:
             if not message["ok"] or not self._holdsInterval(lo, hi):
                 await peer.sendSafely({"t": "gsync", "q": message["q"], "lo": lo, "hi": hi, "ok": False, "ranges": []})
                 return
-            async with self.node.pool.acquire() as conn:
-                mine = rangesync.ItemSet(
-                    await globalrecords.itemsInRange(conn, lo, hi, excludeKinds=globalrecords.excludedKinds(peer.caps))
-                )
+            mine = await self._sessionSet(peer, message["q"], lo, hi)
             incoming = [rangesync.Range.fromMessage(r) for r in message["ranges"]]
             out, send, want = rangesync.respond(mine, incoming, protocol.GLOBAL_MAX_RANGES)
             await self._exchange(peer, send, want)
@@ -1697,11 +1698,40 @@ class GlobalNetwork:
         finally:
             self.admission.leave()
 
+    async def _itemSet(self, peer: GlobalPeer, lo: str, hi: str) -> rangesync.ItemSet:
+        """The record items held in one interval of the kinds a node holds too."""
+        async with self.node.pool.acquire() as conn:
+            items = await globalrecords.itemsInRange(conn, lo, hi, excludeKinds=globalrecords.excludedKinds(peer.caps))
+        return await asyncio.to_thread(rangesync.ItemSet, items)
+
+    async def _sessionSet(self, peer: GlobalPeer, q: str, lo: str, hi: str) -> rangesync.ItemSet:
+        """The items one reconciliation session of a node compares against, read once for all its rounds."""
+        self._dropOldSets()
+        key = (peer.key, q, lo, hi, *globalrecords.excludedKinds(peer.caps))
+        kept = self.syncSets.pop(key, None)
+        mine = kept[1] if kept is not None else await self._itemSet(peer, lo, hi)
+        self.syncSets[key] = (time.monotonic(), mine)
+        while self.syncSets and (
+            len(self.syncSets) > SYNC_SETS_KEPT or sum(len(s) for _at, s in self.syncSets.values()) > SYNC_SET_ITEMS
+        ):
+            self.syncSets.popitem(last=False)
+        return mine
+
+    def _dropOldSets(self) -> None:
+        cutoff = time.monotonic() - SYNC_SET_SECONDS
+        while self.syncSets and next(iter(self.syncSets.values()))[0] < cutoff:
+            self.syncSets.popitem(last=False)
+
     async def _exchange(self, peer: GlobalPeer, send: Set[str], want: Set[str]) -> None:
-        """Send the records the other side lacks and ask for the ones this side lacks."""
-        if send:
+        """
+        Send the records the other side lacks and ask for the ones this side lacks. A node that
+        holds nothing yet lacks the whole interval, so the records are read in small groups.
+        """
+        for group in protocol.chunks(sorted(rangesync.recordIdOf(i) for i in send), SEND_READ_GROUP):
+            if peer.closed.is_set():
+                return
             async with self.node.pool.acquire() as conn:
-                rows = await globalrecords.rowsByIds(conn, [rangesync.recordIdOf(i) for i in send])
+                rows = await globalrecords.rowsByIds(conn, group)
                 items = globalrecords.itemsForCaps(
                     await globalrecords.outgoingRows(conn, rows, self.selfKey), peer.caps
                 )
@@ -1716,10 +1746,7 @@ class GlobalNetwork:
 
     async def syncWith(self, peer: GlobalPeer, lo: str, hi: str) -> Dict[str, Any]:
         """Reconcile one item key interval with a node that holds it too. ok is False when the node refused it."""
-        async with self.node.pool.acquire() as conn:
-            mine = rangesync.ItemSet(
-                await globalrecords.itemsInRange(conn, lo, hi, excludeKinds=globalrecords.excludedKinds(peer.caps))
-            )
+        mine = await self._itemSet(peer, lo, hi)
         q = _queryId()
         ranges = rangesync.opening(mine, lo, hi)
         rounds = 0
@@ -1814,9 +1841,11 @@ class GlobalNetwork:
         if buckets:
             await self.lookup(self.table.randomIdInBucket(self.rng.choice(buckets), self.rng))
         await self._checkLiveness()
+        self.churn.forget(set(self.table.byKey) | set(self.peers))
         self._recomputeK()
         self._recomputePlacement()
         self.providers.expire()
+        self._dropOldSets()
         self._trimKeyMaps()
 
     def _trimKeyMaps(self) -> None:
@@ -2413,10 +2442,29 @@ class GlobalNetwork:
             await globaluse.storeIndexerStatus(conn, views)
 
     async def saveTick(self) -> None:
-        """Keep the known nodes with their key age and fairness, the sessions and the provider entries, for the next start."""
+        """
+        Keep the known nodes with their key age and fairness, the sessions and the provider
+        entries, for the next start. Only provider entries that changed since the last save are
+        written, and the sessions only when one ended.
+        """
         contacts = sorted(self.table.contacts(), key=lambda c: -c.lastSeen)[:SAVED_NODES]
         closed = list(self.churn.closed)[-SESSIONS_KEPT:]
-        providers = self.providers.export()
+        changes = self.providers.takeChanges()
+        try:
+            await self._save(contacts, closed, *changes)
+        except BaseException:
+            self.providers.changed = None
+            raise
+        self.savedSessions = closed
+
+    async def _save(
+        self,
+        contacts: List[Contact],
+        closed: List[Tuple[str, float, float, bool]],
+        everything: bool,
+        providers: List[Tuple[str, str, str, int, float, float, bool]],
+        gone: List[Tuple[str, str]],
+    ) -> None:
         async with self.node.pool.acquire() as conn:
             async with conn.transaction():
                 if contacts:
@@ -2451,8 +2499,10 @@ class GlobalNetwork:
                     "ORDER BY last_seen_at DESC NULLS LAST OFFSET $1)",
                     SAVED_NODES,
                 )
-                await conn.execute("DELETE FROM mesh_global_sessions WHERE ended_at IS NOT NULL")
-                if closed:
+                sessionsChanged = closed != self.savedSessions
+                if sessionsChanged:
+                    await conn.execute("DELETE FROM mesh_global_sessions WHERE ended_at IS NOT NULL")
+                if closed and sessionsChanged:
                     await conn.execute(
                         """
                         INSERT INTO mesh_global_sessions (public_key, started_at, ended_at, departed)
@@ -2464,7 +2514,15 @@ class GlobalNetwork:
                         [c[2] for c in closed],
                         [c[3] for c in closed],
                     )
-                await conn.execute("DELETE FROM mesh_global_provider_store")
+                if everything:
+                    await conn.execute("DELETE FROM mesh_global_provider_store")
+                elif gone:
+                    await conn.execute(
+                        "DELETE FROM mesh_global_provider_store s USING unnest($1::text[], $2::text[]) AS g(h, k) "
+                        "WHERE s.info_hash = g.h AND s.public_key = g.k",
+                        [h for h, _k in gone],
+                        [k for _h, k in gone],
+                    )
                 if providers:
                     await conn.execute(
                         """
@@ -2472,7 +2530,9 @@ class GlobalNetwork:
                         SELECT h, k, a, p, to_timestamp(x) AT TIME ZONE 'UTC', w, c
                         FROM unnest($1::text[], $2::text[], $3::text[], $4::int[], $5::float8[], $6::float8[], $7::bool[])
                             AS t(h, k, a, p, x, w, c)
-                        ON CONFLICT DO NOTHING
+                        ON CONFLICT (info_hash, public_key) DO UPDATE SET
+                            host = EXCLUDED.host, port = EXCLUDED.port, expires_at = EXCLUDED.expires_at,
+                            weight = EXCLUDED.weight, cached = EXCLUDED.cached
                         """,
                         [p[0] for p in providers],
                         [p[1] for p in providers],
@@ -2581,6 +2641,39 @@ def _partsTouched(intervals: keyspace.Intervals) -> int:
     for start, end in intervals:
         parts.update(range(start >> shift, ((end - 1) >> shift) + 1))
     return len(parts)
+
+
+def _parseItems(items: List[Dict[str, str]]) -> Tuple[List[records.Record], List[str]]:
+    """Check received record items. Returns the records that passed and why each other one was refused."""
+    parsed: List[records.Record] = []
+    refusals: List[str] = []
+    for item in items:
+        try:
+            parsed.append(records.parse(item["payload"], item["signature"]))
+        except RecordError as e:
+            refusals.append(str(e))
+    return parsed, refusals
+
+
+def _recordsAbout(infoHash: str, items: List[Dict[str, str]]) -> List[Tuple[str, records.Record]]:
+    """The received records that pass the global checks and name a hash, by record id."""
+    found = []
+    for record in _parseItems(items)[0]:
+        try:
+            globalrecords.checkGlobal(record)
+        except RecordError:
+            continue
+        if infoHash in globalrecords.recordHashes(record):
+            found.append((record.recordId, record))
+    return found
+
+
+def _recordFrame(message: Dict[str, Any], items: List[Dict[str, str]], excludedKinds: Set[str]) -> bytes:
+    """The frame of a message that carries records. Raises RecordError when one may not go to the node."""
+    for record in globalrecords.checkOutgoingItems(items):
+        if record.kind in excludedKinds:
+            raise RecordError(f"{record.kind} records go only to nodes that hold them")
+    return protocol.encodeFrame(message, compress=True)
 
 
 def _recordGroups(items: List[Dict[str, str]]) -> List[List[Dict[str, str]]]:

@@ -22,6 +22,7 @@ from typing import Any, Dict, Iterable, List, Optional
 
 import asyncpg
 
+from app.db.connection import oneConnection
 from app.services.languages import normalizeLanguage
 from app.services.mesh import insight, records, reports
 from app.services.mesh.records import Record
@@ -68,8 +69,11 @@ def offsetBody(infoHash: Optional[str], size: Any, track: Optional[str], languag
     }
 
 
-async def noteOffset(conn: asyncpg.Connection, fileId: int, stream: Dict[str, Any], offsetMs: int) -> int:
-    """Share the delay a profile set for a track of a file. Returns the meshes written. Never raises."""
+async def noteOffset(conn, fileId: int, stream: Dict[str, Any], offsetMs: int) -> int:
+    """
+    Share the delay a profile set for a track of a file. Returns the meshes written. Never raises.
+    conn is a connection or the pool.
+    """
     try:
         if not await insight.sharingOn(conn, KIND):
             return 0
@@ -87,7 +91,9 @@ async def noteOffset(conn: asyncpg.Connection, fileId: int, stream: Dict[str, An
         )
         if body is None:
             return 0
-        return await insight.publish(conn, await insight.loadIdentity(), KIND, body)
+        # Publishing writes in a transaction, which needs one connection.
+        async with oneConnection(conn) as writer:
+            return await insight.publish(writer, await insight.loadIdentity(writer), KIND, body)
     except Exception as e:
         logger.warning(f"Could not share the subtitle delay of file {fileId}. {e}")
         return 0

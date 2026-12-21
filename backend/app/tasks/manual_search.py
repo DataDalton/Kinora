@@ -77,84 +77,85 @@ async def async_search_media_item(media_type: str, media_id: int):
     normalized = media_types.downloadKey(media_type)
 
     pool = await get_pool()
-    async with pool.acquire() as conn:
-        if normalized in ("show", "anime"):
-            # A series whose episodes are not listed yet falls through to the title search below.
-            seriesResult = await _searchSeries(conn, normalized, media_id)
-            if seriesResult is not None:
-                return seriesResult
+    # Single statements on the pool, so no connection is held while indexers are searched.
+    conn = pool
+    if normalized in ("show", "anime"):
+        # A series whose episodes are not listed yet falls through to the title search below.
+        seriesResult = await _searchSeries(conn, normalized, media_id)
+        if seriesResult is not None:
+            return seriesResult
 
-        if normalized in VIDEO_TYPES:
-            table = media_types.BY_KEY[normalized].table
-            year_col = media_types.BY_KEY[normalized].dateColumn
-            row = await conn.fetchrow(
-                f"SELECT id, title, {year_col} AS year_src, media_profile_id FROM {table} WHERE id = $1",
+    if normalized in VIDEO_TYPES:
+        table = media_types.BY_KEY[normalized].table
+        year_col = media_types.BY_KEY[normalized].dateColumn
+        row = await conn.fetchrow(
+            f"SELECT id, title, {year_col} AS year_src, media_profile_id FROM {table} WHERE id = $1",
+            media_id,
+        )
+        if not row or not row["media_profile_id"]:
+            return {"status": "skipped", "reason": "Item or profile not found"}
+
+        profile_row = await conn.fetchrow("SELECT * FROM media_profiles WHERE id = $1", row["media_profile_id"])
+        if not profile_row:
+            return {"status": "skipped", "reason": "Profile not found"}
+        profile = MediaProfile.from_row(dict(profile_row))
+
+        query = row["title"]
+        year = _year_of(row["year_src"])
+        if normalized == "movie" and year:
+            query += f" {year}"
+
+        torrent_hash = await search_engine.search_and_download(
+            query=query,
+            profile=profile,
+            tags=["kinora", f"{normalized}-{media_id}"],
+            media_type=normalized,
+            history_conn=conn,
+            history_media_id=media_id,
+        )
+        if torrent_hash:
+            await conn.execute(
+                f"UPDATE {table} SET status = 'downloading', updated_at = NOW() WHERE id = $1",
                 media_id,
             )
-            if not row or not row["media_profile_id"]:
-                return {"status": "skipped", "reason": "Item or profile not found"}
+            return {"status": "success", "torrent_hash": torrent_hash}
+        return {"status": "success", "reason": "No acceptable release found"}
 
-            profile_row = await conn.fetchrow("SELECT * FROM media_profiles WHERE id = $1", row["media_profile_id"])
-            if not profile_row:
-                return {"status": "skipped", "reason": "Profile not found"}
-            profile = MediaProfile.from_row(dict(profile_row))
+    if normalized == "album":
+        album = await conn.fetchrow(
+            """
+            SELECT a.id, a.title, a.media_profile_id,
+                   ar.name AS artist_name
+            FROM albums a
+            LEFT JOIN artists ar ON a.artist_id = ar.id
+            WHERE a.id = $1
+            """,
+            media_id,
+        )
+        if not album or not album["media_profile_id"]:
+            return {"status": "skipped", "reason": "Album or profile not found"}
 
-            query = row["title"]
-            year = _year_of(row["year_src"])
-            if normalized == "movie" and year:
-                query += f" {year}"
+        profile_row = await conn.fetchrow("SELECT * FROM media_profiles WHERE id = $1", album["media_profile_id"])
+        if not profile_row:
+            return {"status": "skipped", "reason": "Profile not found"}
+        profile = MediaProfile.from_row(dict(profile_row))
 
-            torrent_hash = await search_engine.search_and_download(
-                query=query,
-                profile=profile,
-                tags=["kinora", f"{normalized}-{media_id}"],
-                media_type=normalized,
-                history_conn=conn,
-                history_media_id=media_id,
-            )
-            if torrent_hash:
-                await conn.execute(
-                    f"UPDATE {table} SET status = 'downloading', updated_at = NOW() WHERE id = $1",
-                    media_id,
-                )
-                return {"status": "success", "torrent_hash": torrent_hash}
-            return {"status": "success", "reason": "No acceptable release found"}
+        artist_name = album["artist_name"] or ""
+        query = f"{artist_name} {album['title']}".strip()
 
-        if normalized == "album":
-            album = await conn.fetchrow(
-                """
-                SELECT a.id, a.title, a.media_profile_id,
-                       ar.name AS artist_name
-                FROM albums a
-                LEFT JOIN artists ar ON a.artist_id = ar.id
-                WHERE a.id = $1
-                """,
+        torrent_hash = await search_engine.search_music_and_download(
+            query=query,
+            profile=profile,
+            tags=["kinora", f"album-{media_id}"],
+            history_conn=conn,
+            history_media_id=media_id,
+        )
+        if torrent_hash:
+            await conn.execute(
+                "UPDATE albums SET status = 'downloading', updated_at = NOW() WHERE id = $1",
                 media_id,
             )
-            if not album or not album["media_profile_id"]:
-                return {"status": "skipped", "reason": "Album or profile not found"}
+            return {"status": "success", "torrent_hash": torrent_hash}
+        return {"status": "success", "reason": "No acceptable release found"}
 
-            profile_row = await conn.fetchrow("SELECT * FROM media_profiles WHERE id = $1", album["media_profile_id"])
-            if not profile_row:
-                return {"status": "skipped", "reason": "Profile not found"}
-            profile = MediaProfile.from_row(dict(profile_row))
-
-            artist_name = album["artist_name"] or ""
-            query = f"{artist_name} {album['title']}".strip()
-
-            torrent_hash = await search_engine.search_music_and_download(
-                query=query,
-                profile=profile,
-                tags=["kinora", f"album-{media_id}"],
-                history_conn=conn,
-                history_media_id=media_id,
-            )
-            if torrent_hash:
-                await conn.execute(
-                    "UPDATE albums SET status = 'downloading', updated_at = NOW() WHERE id = $1",
-                    media_id,
-                )
-                return {"status": "success", "torrent_hash": torrent_hash}
-            return {"status": "success", "reason": "No acceptable release found"}
-
-        return {"status": "skipped", "reason": f"Unsupported media type: {media_type}"}
+    return {"status": "skipped", "reason": f"Unsupported media type: {media_type}"}

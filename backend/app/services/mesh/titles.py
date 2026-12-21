@@ -86,7 +86,7 @@ async def noteMatch(
             else None
         )
         body = {"info_hash": infoHash, "name": digest, "media": key, "season": seasonValue, "episode": episodeValue}
-        identity = identity or await insight.loadIdentity()
+        identity = identity or await insight.loadIdentity(conn)
         return await insight.publish(conn, identity, KIND, body)
     except Exception as e:
         logger.warning(f"Could not share the title match of torrent {(infoHash or '')[:8]}. {e}")

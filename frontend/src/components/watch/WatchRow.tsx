@@ -19,6 +19,7 @@ import {
 } from "@/lib/api/watch";
 import WatchCard, { cardVariantFor, usePlayCard } from "./WatchCard";
 import ScrollRow from "./ScrollRow";
+import { withCleanup } from "@/lib/withCleanup";
 
 export const ROW_PAGE_SIZE = 20;
 
@@ -99,16 +100,22 @@ export function useShufflePlay() {
 	const play = async (load: () => Promise<Card[]>) => {
 		setBusy(true);
 		setError(null);
-		try {
-			const cards = await load();
-			const playable = cards.filter((card) => card.playable);
-			if (playable.length === 0) setError("Nothing here can play yet.");
-			else playCard(playable, 0, { queue: true });
-		} catch {
-			setError("Shuffle did not start. Try again.");
-		} finally {
-			setBusy(false);
-		}
+		await withCleanup(
+			async () => {
+				try {
+					const cards = await load();
+					const playable = cards.filter((card) => card.playable);
+					if (playable.length === 0)
+						setError("Nothing here can play yet.");
+					else playCard(playable, 0, { queue: true });
+				} catch {
+					setError("Shuffle did not start. Try again.");
+				}
+			},
+			() => {
+				setBusy(false);
+			},
+		);
 	};
 	const run = (scope: RandomScope, value?: string, mediaType?: string) =>
 		play(() => getShuffle(scope, value, mediaType));
@@ -252,26 +259,39 @@ export default function WatchRow({ row }: { row: Row }) {
 	const scrollerRef = useRef<HTMLDivElement>(null);
 	const sentinelRef = useRef<HTMLDivElement>(null);
 
+	// The home screen holds the first cards of the row and stays the only source for them, so
+	// a refreshed home shows at once. This query holds the pages after those, which start
+	// over when the first cards are others.
 	const query = useInfiniteQuery({
-		queryKey: [WATCH_QUERY_KEY, "row", row.id],
+		queryKey: [
+			WATCH_QUERY_KEY,
+			"row",
+			row.id,
+			row.items.map((card) => `${card.mediaType}:${card.id}`),
+		],
 		queryFn: ({ pageParam }) =>
 			getWatchRowPage(row.id, pageParam, ROW_PAGE_SIZE),
-		initialPageParam: 0,
-		initialData: {
-			pages: [{ items: row.items, more: row.more }],
-			pageParams: [0],
-		},
+		initialPageParam: row.items.length,
 		getNextPageParam: (lastPage, pages) =>
 			lastPage.more
-				? pages.reduce((total, page) => total + page.items.length, 0)
+				? pages.reduce(
+						(total, page) => total + page.items.length,
+						row.items.length,
+					)
 				: undefined,
+		// Loads nothing until the row is scrolled to its end. Pages loaded by then reload only
+		// when they are marked out of date.
+		enabled: (current) => current.state.data !== undefined,
 		staleTime: Infinity,
 	});
 
 	const cards: Card[] = [];
 	const seen = new Set<string>();
-	for (const page of query.data?.pages ?? []) {
-		for (const card of page.items) {
+	for (const items of [
+		row.items,
+		...(query.data?.pages ?? []).map((page) => page.items),
+	]) {
+		for (const card of items) {
 			const key = `${card.mediaType}:${card.id}`;
 			if (seen.has(key)) continue;
 			seen.add(key);
@@ -279,7 +299,8 @@ export default function WatchRow({ row }: { row: Row }) {
 		}
 	}
 
-	const { hasNextPage, isFetchingNextPage, fetchNextPage } = query;
+	const { isFetchingNextPage, fetchNextPage } = query;
+	const hasNextPage = query.data ? query.hasNextPage : row.more;
 
 	// Loads the next page when the end of the row comes into view.
 	useEffect(() => {
@@ -347,7 +368,9 @@ export default function WatchRow({ row }: { row: Row }) {
 						key={`${card.mediaType}:${card.id}`}
 						card={card}
 						variant={cardVariantFor(card, row.kind)}
-						siblings={cards}
+						siblings={
+							card.mediaType === "track" ? cards : undefined
+						}
 					/>
 				))}
 				{hasNextPage && (

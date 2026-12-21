@@ -1,5 +1,6 @@
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status, Request
+from starlette.requests import HTTPConnection
 
 from app.core.passkeys import authenticationOptions, passkeySite
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
@@ -8,12 +9,11 @@ from pydantic import BaseModel, Field
 from curl_cffi.requests.errors import RequestsError
 import json
 
-from app.db import get_db
-from app.db.connection import getConnection
+from app.db import get_db, requestDb
 from app.services.profiles import createDefaultProfile
 from app.core.security import (
-    verify_password,
-    get_password_hash,
+    checkPassword,
+    hashPassword,
     create_access_token,
     create_refresh_token,
     verify_token,
@@ -181,8 +181,17 @@ async def createSelfServiceUser(
 
 async def get_current_user(
     token: str = Depends(oauth2_scheme),
-    conn: asyncpg.Connection = Depends(get_db),
+    request: HTTPConnection = None,
 ) -> UserWithPermissions:
+    """
+    The signed-in user. It reads through the connection the request already holds, or else through
+    single pool statements, so a handler that takes no connection of its own holds none while it
+    waits on other services.
+    """
+    return await currentUserFrom(token, await requestDb(request))
+
+
+async def currentUserFrom(token: str, conn) -> UserWithPermissions:
     """
     Get current authenticated user from token with groups and permissions.
     The resolved identity is cached for AUTH_CACHE_TTL and invalidated by version
@@ -350,7 +359,7 @@ async def register(user_data: RegisterRequest, conn: asyncpg.Connection = Depend
         user_row = await createSelfServiceUser(
             conn,
             user_data.username,
-            get_password_hash(user_data.password),
+            await hashPassword(user_data.password),
             takenDetail="Username already registered",
             markLoggedIn=False,
             invite=invite,
@@ -392,7 +401,7 @@ async def reset_password(body: ResetPasswordRequest, conn: asyncpg.Connection = 
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=INVALID_LINK_DETAIL)
         await conn.execute(
             "UPDATE users SET hashed_password = $1, updated_at = NOW() WHERE id = $2",
-            get_password_hash(body.password),
+            await hashPassword(body.password),
             link["user_id"],
         )
         await revokeUserSessions(conn, link["user_id"])
@@ -440,7 +449,7 @@ async def login(
 
     user_row = await conn.fetchrow("SELECT * FROM users WHERE username = $1", form_data.username)
 
-    if not user_row or not verify_password(form_data.password, user_row["hashed_password"]):
+    if not user_row or not await checkPassword(form_data.password, user_row["hashed_password"]):
         await recordFailure(passwordCounters)
         await requireNotLocked(passwordCounters)
         raise HTTPException(
@@ -982,6 +991,7 @@ async def oidc_authorize(
 
 async def optionalCurrentUser(
     token: Optional[str] = Depends(optional_oauth2_scheme),
+    request: HTTPConnection = None,
 ) -> Optional[UserWithPermissions]:
     """
     The signed-in user when a valid bearer token is sent, otherwise None. A database connection
@@ -990,11 +1000,10 @@ async def optionalCurrentUser(
     """
     if not token:
         return None
-    async with getConnection() as conn:
-        try:
-            return await get_current_user(token, conn)
-        except HTTPException:
-            return None
+    try:
+        return await currentUserFrom(token, await requestDb(request))
+    except HTTPException:
+        return None
 
 
 @router.post("/oidc/callback", response_model=OIDCCallbackResult)
@@ -1213,13 +1222,13 @@ async def change_password(
             detail="Cannot change password for SSO-only accounts. Set a password first.",
         )
 
-    if not verify_password(password_data.currentPassword, user_row["hashed_password"]):
+    if not await checkPassword(password_data.currentPassword, user_row["hashed_password"]):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Current password is incorrect",
         )
 
-    new_hashed_password = get_password_hash(password_data.newPassword)
+    new_hashed_password = await hashPassword(password_data.newPassword)
 
     await conn.execute(
         "UPDATE users SET hashed_password = $1, updated_at = NOW() WHERE id = $2",

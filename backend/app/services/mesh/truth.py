@@ -197,7 +197,7 @@ async def noteImport(
         body = truthBody(meta, title, infoHash, key, season, episode, sidecarLanguages)
         if body is None:
             return 0
-        identity = identity or await insight.loadIdentity()
+        identity = identity or await insight.loadIdentity(conn)
         return await insight.publish(conn, identity, KIND, body)
     except Exception as e:
         logger.warning(f"Could not share the measured attributes of torrent {(infoHash or '')[:8]}. {e}")

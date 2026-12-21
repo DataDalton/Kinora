@@ -675,7 +675,7 @@ async def test_celery_pass_and_node_cleanup_run_on_the_partitioned_tables(partit
         result = await mesh_partitions._run()
         assert [t.get("table") for t in result["tables"]] == list(partitions.TABLES), result
         assert not any("error" in t for t in result["tables"]), result
-        fake = types.SimpleNamespace(pool=pool, meshIndexes={1: object()})
+        fake = types.SimpleNamespace(pool=pool, meshIndexes={1: object()}, factsHeld={})
         fake.trimActivity = lambda: nodeModule.MeshNode.trimActivity(fake)
         await nodeModule.MeshNode.cleanupTick(fake)
         assert fake.meshIndexes == {}

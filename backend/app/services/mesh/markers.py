@@ -84,7 +84,7 @@ async def noteAnalyzed(conn: asyncpg.Connection, fileId: int, identity: Any = No
         body = markersBody(release["info_hash"], release.get("file_size"), await store.markersFor(conn, fileId))
         if body is None:
             return 0
-        identity = identity or await insight.loadIdentity()
+        identity = identity or await insight.loadIdentity(conn)
         return await insight.publish(conn, identity, KIND, body)
     except Exception as e:
         logger.warning(f"Could not share the markers of file {fileId}. {e}")

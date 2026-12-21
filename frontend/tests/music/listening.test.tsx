@@ -190,7 +190,7 @@ describe("likes and ratings", () => {
 describe("music item menu", () => {
 	test("adds an album to a playlist the profile may change", async () => {
 		client.post.mockResolvedValue({ data: { added: 10, skipped: 2 } });
-		renderWithClient(
+		const { container } = renderWithClient(
 			<MusicItemMenu
 				item={{ kind: "album", id: 9, title: "Record", artistId: 4 }}
 			/>,
@@ -207,6 +207,8 @@ describe("music item menu", () => {
 		const dialog = await screen.findByRole("dialog", {
 			name: "Add Record to a playlist",
 		});
+		// A list row clips what it holds, so the dialog opens outside it.
+		expect(container.contains(dialog)).toBe(false);
 		const list = await within(dialog).findByRole("list", {
 			name: "Playlists",
 		});

@@ -169,11 +169,10 @@ async def _malwareGate(conn, release, candidates, score, mediaType, mediaId, pre
         return convergence.rankKey(candidate)
 
     try:
-        if conn is not None:
-            return await holds.gate(conn, release, candidates, score, rank, mediaType, mediaId, prepare)
-        pool = await get_pool()
-        async with pool.acquire() as poolConn:
-            return await holds.gate(poolConn, release, candidates, score, rank, mediaType, mediaId, prepare)
+        # Without a caller's connection the gate runs on the pool, so none is held while it waits for
+        # a lookup or while prepare resolves a magnet.
+        db = conn if conn is not None else await get_pool()
+        return await holds.gate(db, release, candidates, score, rank, mediaType, mediaId, prepare)
     except Exception as e:
         print(f"Could not check fresh malware reports for {release.title}: {e}")
         return release
@@ -1142,6 +1141,8 @@ class SearchEngine:
         library episode it holds would get a better file. Without one, only releases of
         that single episode are accepted. With wanted set the library holds every episode
         of the series and the search is for missing episodes, see _episodeWantedCheck.
+        history_conn may be the pool, which background searches pass so that no connection is
+        held while indexers are searched.
         """
         if search_stats is None:
             search_stats = {}
@@ -1622,7 +1623,8 @@ class SearchEngine:
         """
         Search for music across the profile's quality tiers, select the best release,
         and download. Returns torrent hash if successful. When history_conn and
-        history_media_id are provided, records a download_history row.
+        history_media_id are provided, records a download_history row. history_conn may be
+        the pool, so that no connection is held while indexers are searched.
 
         For an upgrade (download_mode 'upgrade' with current_quality set as the album's
         current tier), the search only considers tiers above the current one and only

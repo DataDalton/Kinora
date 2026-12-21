@@ -32,13 +32,14 @@ REACH_TIMEOUT_SECONDS = 5
 REACH_AFTER_SAVE_SECONDS = 10
 
 
-async def _load_gluetun_config() -> Optional[Dict[str, Any]]:
-    """Load gluetun url + decrypted api key from the enabled download client, or None without one."""
+async def _load_gluetun_config(conn=None) -> Optional[Dict[str, Any]]:
+    """
+    Load gluetun url + decrypted api key from the enabled download client, or None without one.
+    The row is read through conn when the caller holds one.
+    """
     from app.services.automation_settings import enabledClientRow, mergeAutomation
 
-    pool = await get_pool()
-    async with pool.acquire() as conn:
-        row = await enabledClientRow(conn)
+    row = await enabledClientRow(conn if conn is not None else await get_pool())
     if not row:
         return None
 
@@ -182,8 +183,8 @@ class GluetunClient:
             return False
 
 
-async def get_gluetun_client() -> Optional[GluetunClient]:
-    config = await _load_gluetun_config()
+async def get_gluetun_client(conn=None) -> Optional[GluetunClient]:
+    config = await _load_gluetun_config(conn)
     if not config:
         return None
     return GluetunClient(config["url"], config.get("api_key"))

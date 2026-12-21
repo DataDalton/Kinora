@@ -70,13 +70,13 @@ async def sharePreview(conn: asyncpg.Connection, meshId: Optional[int] = None) -
     perKind: Dict[str, Dict[str, Any]] = {
         kind: {"share": [], "kept": [], "shareSubjects": set(), "keptSubjects": set()} for kind in kinds
     }
-    for row in own:
-        body = json.loads(row["payload"]).get("body") or {}
+    bodies = [json.loads(row["payload"]).get("body") or {} for row in own]
+    releases = await privacy.outgoingReleases(conn, [body.get("info_hash") for body in bodies])
+    for row, body in zip(own, bodies):
         infoHash, site = body.get("info_hash"), body.get("site")
         if infoHash:
-            release = await privacy.outgoingRelease(conn, infoHash, policy, row["mesh_id"])
-            site = release["site"] if release else None
-            allowed = release is not None
+            allowed = privacy.releaseSharesIn(releases, infoHash, policy, row["mesh_id"])
+            site = releases[infoHash.lower()]["site"] if allowed else None
         else:
             allowed = privacy.indexerStatusShares(policy, site, row["mesh_id"])
         allowed = allowed and reports.shareSwitchIn(settings, overrides, row["kind"], row["mesh_id"])

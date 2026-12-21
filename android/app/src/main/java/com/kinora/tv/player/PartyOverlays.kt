@@ -26,11 +26,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -239,8 +239,11 @@ private fun RisingReaction(entry: FloatingReaction) {
     val look = reactionLook(entry.reaction.kind)
     Column(
         Modifier
-            .offset(x = (entry.id % REACTION_LANES * 64).toInt().dp, y = (-260 * progress.value).dp)
-            .alpha(1f - progress.value * progress.value),
+            .offset(x = (entry.id % REACTION_LANES * 64).toInt().dp)
+            .graphicsLayer {
+                translationY = (-260 * progress.value).dp.toPx()
+                alpha = 1f - progress.value * progress.value
+            },
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(

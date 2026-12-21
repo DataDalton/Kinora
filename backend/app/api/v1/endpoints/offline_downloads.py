@@ -25,7 +25,7 @@ from app.api.v1.endpoints.auth import get_current_user, require_permission
 from app.api.v1.endpoints.playback import DeviceCapabilitiesBody, chooseAudio, mediaInfo, numberedSubtitles
 from app.core.cache import getCacheClient
 from app.core.sessions import listSessions
-from app.db import get_db
+from app.db import get_db, get_statement_db
 from app.schemas.user import UserWithPermissions
 from app.services import media_files, profiles, watch_progress
 from app.services.offline import licences, plan, store
@@ -202,7 +202,7 @@ def qualityChoices(item: Dict[str, Any], caps, hdrMode: str) -> List[Dict[str, A
 async def downloadOptions(
     body: OptionsBody,
     currentUser: UserWithPermissions = Depends(get_current_user),
-    conn: asyncpg.Connection = Depends(get_db),
+    conn: asyncpg.Pool = Depends(get_statement_db),
 ) -> Dict[str, Any]:
     """The qualities an item downloads at on this device, with their estimated sizes."""
     profile = await profiles.activeProfile(conn, currentUser)
@@ -218,7 +218,7 @@ async def downloadOptions(
 async def createDownloads(
     body: DownloadBody,
     currentUser: UserWithPermissions = Depends(get_current_user),
-    conn: asyncpg.Connection = Depends(get_db),
+    conn: asyncpg.Pool = Depends(get_statement_db),
 ) -> Dict[str, Any]:
     """
     Download a target to this device. In a season or album an item this device can't play as
@@ -358,7 +358,7 @@ async def readyLinks(conn: asyncpg.Connection, row: Dict[str, Any]) -> Dict[str,
 async def getDownload(
     downloadId: int,
     currentUser: UserWithPermissions = Depends(get_current_user),
-    conn: asyncpg.Connection = Depends(get_db),
+    conn: asyncpg.Pool = Depends(get_statement_db),
 ) -> Dict[str, Any]:
     """One download. On its own device a ready download also carries fileUrl, subtitles and a licence."""
     row = await store.loadDownload(conn, downloadId, currentUser.id)

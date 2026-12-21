@@ -170,6 +170,7 @@ async def _notifyFlagged(conn, fileId: int, sessions: int) -> None:
             "Open Folder health to download a replacement or dismiss the warning.",
             SEVERITY_WARNING,
             {"file_id": fileId},
+            conn=conn,
         )
     except Exception as e:
         logger.warning(f"Could not send the file health notification for file {fileId}. {e}")

@@ -114,8 +114,11 @@ async def _closeLater(instances: List[CustomIndexer]) -> None:
                 pass
 
 
-async def ensureLoaded(force: bool = False) -> None:
-    """Load or refresh the indexers when the shared version changed or the copy is old."""
+async def ensureLoaded(force: bool = False, conn=None) -> None:
+    """
+    Load or refresh the indexers when the shared version changed or the copy is old. A caller that
+    holds a connection passes it as conn, so the read takes no second one.
+    """
     now = time.monotonic()
     if not force and _state["loaded"] and now - _state["checkedAt"] < RELOAD_CHECK_SECONDS:
         return
@@ -126,9 +129,9 @@ async def ensureLoaded(force: bool = False) -> None:
     try:
         from app.db import get_pool
 
-        pool = await get_pool()
-        async with pool.acquire() as conn:
-            rows = await conn.fetch("SELECT * FROM custom_indexers ORDER BY lower(name)")
+        rows = await (conn if conn is not None else await get_pool()).fetch(
+            "SELECT * FROM custom_indexers ORDER BY lower(name)"
+        )
     except Exception as e:
         # The table is missing before the migration runs. Keep what is loaded.
         if not _state["loaded"]:
@@ -171,10 +174,10 @@ async def ensureLoaded(force: bool = False) -> None:
     )
 
 
-async def notifyChanged() -> None:
-    """Tell every process the indexers changed, and reload this one now."""
+async def notifyChanged(conn=None) -> None:
+    """Tell every process the indexers changed, and reload this one now, through conn when given."""
     await cacheIncr(_VERSION_KEY)
-    await ensureLoaded(force=True)
+    await ensureLoaded(force=True, conn=conn)
 
 
 def allIndexers() -> List[CustomIndexer]:

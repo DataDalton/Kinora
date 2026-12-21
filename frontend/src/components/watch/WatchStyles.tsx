@@ -24,6 +24,16 @@ const WATCH_CSS = String.raw`
 	position: relative;
 	z-index: 1;
 }
+/* Tiles of a grid that are off screen are neither laid out nor painted. They stay in the
+   page, so focus movement and scroll positions work as if they were. Each tile keeps its last
+   height, and a tile that was never shown counts with the height of its picture and caption. */
+.watch-grid > * {
+	content-visibility: auto;
+	contain-intrinsic-height: auto calc(1.5 * clamp(124px, 13vw, 220px) + 48px);
+}
+.watch-grid-square > * {
+	contain-intrinsic-height: auto calc(clamp(124px, 13vw, 220px) + 56px);
+}
 .watch-row {
 	scrollbar-width: none;
 	scroll-snap-type: x proximity;

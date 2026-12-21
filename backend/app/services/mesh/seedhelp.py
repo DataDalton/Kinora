@@ -50,6 +50,7 @@ Safety rules:
   and turning it on again resumes those within the caps
 """
 
+import asyncio
 import datetime
 import json
 import logging
@@ -662,7 +663,10 @@ async def _finishFetching(conn: asyncpg.Connection, client: Any, row: Any, torre
         if history is None:
             raise LayoutError("the download is no longer in the history")
         files = await client.get_torrent_files(torrent.hash)
-        layout = planLayout(files, candidateFiles(await libraryPaths(conn, history)), history["save_path"])
+        paths = await libraryPaths(conn, history)
+        # Reading the library files touches the disk once per file, so it runs in a worker thread.
+        candidates = await asyncio.to_thread(candidateFiles, paths)
+        layout = planLayout(files, candidates, history["save_path"])
     except LayoutError as e:
         await _remove(client, torrent)
         await _setState(conn, infoHash, "failed", f"The library layout does not match, {e}")

@@ -210,6 +210,91 @@ def test_provider_store_export_and_load_survive_a_restart(rng):
     assert keyspace.ProviderStore(clock=lambda: clock[0]).load(exported) == 0
 
 
+class ScanCounter(dict):
+    """A dict that counts how often it is walked."""
+
+    walks = 0
+
+    def __iter__(self):
+        self.walks += 1
+        return super().__iter__()
+
+    def items(self):
+        self.walks += 1
+        return super().items()
+
+
+def test_a_full_store_refuses_entries_without_walking_what_it_holds(rng):
+    clock = [0.0]
+    store = keyspace.ProviderStore(maxEntries=200, clock=lambda: clock[0])
+    for i in range(200):
+        assert store.add(randomHash(rng), f"{i:064x}", "5.5.5.5", 4000, ttl=100)
+    store.entries = ScanCounter(store.entries)
+    for i in range(50):
+        assert not store.add(randomHash(rng), "f" * 64, "6.6.6.6", 4000, ttl=100)
+    assert store.entries.walks == 0
+    assert len(store.entries) == 200, "a refused entry leaves nothing behind"
+    clock[0] += 101
+    assert store.add(randomHash(rng), "f" * 64, "6.6.6.6", 4000, ttl=100), "expired entries make room"
+    assert store.total == 1
+
+
+def test_an_entry_that_replaces_the_last_expired_one_of_its_hash_is_held():
+    clock = [0.0]
+    store = keyspace.ProviderStore(maxEntries=1, clock=lambda: clock[0])
+    store.add("a" * 40, "1" * 64, "5.5.5.5", 4000, ttl=5)
+    clock[0] += 10
+    assert store.add("a" * 40, "2" * 64, "6.6.6.6", 4001, ttl=5)
+    assert [p["key"] for p in store.get("a" * 40, 5)] == ["2" * 64] and store.total == 1
+
+
+def test_a_refreshed_entry_outlives_its_first_expiry_time():
+    clock = [0.0]
+    store = keyspace.ProviderStore(clock=lambda: clock[0])
+    store.add("a" * 40, "1" * 64, "5.5.5.5", 4000, ttl=10)
+    clock[0] = 8.0
+    store.add("a" * 40, "1" * 64, "5.5.5.5", 4000, ttl=10)
+    clock[0] = 12.0
+    assert store.expire() == 0 and store.total == 1
+    clock[0] = 18.0
+    assert store.expire() == 1 and not store.entries and not store.expiries
+
+
+def test_expiry_times_of_dropped_entries_do_not_pile_up(rng):
+    store = keyspace.ProviderStore(perHash=1, clock=lambda: 0.0)
+    for i in range(3 * keyspace.EXPIRY_SPARE):
+        assert store.add("a" * 40, f"{i:064x}", "5.5.5.5", 4000, ttl=100, weight=float(i))
+    assert store.total == 1 and len(store.expiries) <= keyspace.EXPIRY_SPARE + 2
+
+
+def test_lookup_times_and_hashes_kept_are_bounded(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(keyspace, "POPULAR_TRACKED", 10)
+    store = keyspace.ProviderStore(clock=lambda: clock[0])
+    for _ in range(100):
+        store.noteLookup("a" * 40)
+    assert len(store.lookups["a" * 40]) == keyspace.POPULAR_LOOKUPS
+    for i in range(20):
+        store.noteLookup(f"{i:040x}")
+        store.noteLookup("a" * 40)
+    assert len(store.lookups) == 10 and "a" * 40 in store.lookups, "the hash asked about longest ago goes first"
+
+
+def test_changes_list_only_what_changed_since_the_last_call():
+    clock = [0.0]
+    store = keyspace.ProviderStore(clock=lambda: clock[0])
+    store.add("a" * 40, "1" * 64, "5.5.5.5", 4000, ttl=10)
+    store.add("b" * 40, "1" * 64, "5.5.5.5", 4000, ttl=100)
+    everything, written, gone = store.takeChanges()
+    assert everything and sorted(written) == sorted(store.export()) and not gone
+    assert store.takeChanges() == (False, [], [])
+    store.add("c" * 40, "2" * 64, "6.6.6.6", 4001, ttl=100)
+    clock[0] = 11.0
+    store.expire()
+    everything, written, gone = store.takeChanges()
+    assert not everything and [w[0] for w in written] == ["c" * 40] and gone == [("a" * 40, "1" * 64)]
+
+
 # Lookups over a fake network
 
 

@@ -1,7 +1,11 @@
 "use client";
 
 import { useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+	keepPreviousData,
+	useQuery,
+	useQueryClient,
+} from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { Search, Plus, Upload, Check } from "lucide-react";
 import Link from "next/link";
@@ -14,6 +18,7 @@ import { MediaStatusBadge } from "@/components/StatusBadge";
 import { pageWidthClass, posterGridStyle } from "@/lib/pageLayout";
 import GenreFilter, { useGenreFilter } from "@/components/GenreFilter";
 import { REPEATED_PARAMS } from "@/lib/genres";
+import { useDebouncedSearch } from "@/hooks/useDebouncedSearch";
 
 interface Tag {
 	id: number;
@@ -41,7 +46,9 @@ interface Anime {
 export default function AnimePage() {
 	const [page, setPage] = useState(1);
 	const [statusFilter, setStatusFilter] = useState<string>("all");
-	const [searchQuery, setSearchQuery] = useState("");
+	const { searchText, searchTerm, changeSearchText } = useDebouncedSearch(
+		() => setPage(1),
+	);
 	// Chosen genres, all of which must match. A genre link from a detail page fills them.
 	const [genreFilter, changeGenreFilter] = useGenreFilter(() => setPage(1));
 	const [showImportModal, setShowImportModal] = useState(false);
@@ -53,14 +60,14 @@ export default function AnimePage() {
 	const queryClient = useQueryClient();
 
 	const { data, isLoading } = useQuery({
-		queryKey: ["anime", page, statusFilter, searchQuery, genreFilter],
-		queryFn: async () => {
+		queryKey: ["anime", page, statusFilter, searchTerm, genreFilter],
+		queryFn: async ({ signal }) => {
 			const params: any = { page, limit: 20 };
 			if (statusFilter !== "all") {
 				params.status = statusFilter;
 			}
-			if (searchQuery.trim()) {
-				params.search = searchQuery.trim();
+			if (searchTerm) {
+				params.search = searchTerm;
 			}
 			if (genreFilter.length > 0) {
 				params.genre = genreFilter;
@@ -68,9 +75,12 @@ export default function AnimePage() {
 			const response = await api.get("/anime", {
 				params,
 				paramsSerializer: REPEATED_PARAMS,
+				signal,
 			});
 			return response.data;
 		},
+		// The rows on screen stay while the next search, filter or page loads.
+		placeholderData: keepPreviousData,
 	});
 
 	const getPosterUrl = (path: string | null) => {
@@ -86,14 +96,10 @@ export default function AnimePage() {
 	const limit = 20;
 	const totalPages = totalItems > 0 ? Math.ceil(totalItems / limit) : 1;
 
-	// A filter or search change starts again from the first page, so the new results
-	// never open on a page past their end.
+	// A filter change starts again from the first page, as a new search does, so the new
+	// results never open on a page past their end.
 	const changeStatusFilter = (nextFilter: string) => {
 		setStatusFilter(nextFilter);
-		setPage(1);
-	};
-	const changeSearchQuery = (nextQuery: string) => {
-		setSearchQuery(nextQuery);
 		setPage(1);
 	};
 	// Items removed elsewhere can leave the current page past the last one.
@@ -152,8 +158,8 @@ export default function AnimePage() {
 						<input
 							type="text"
 							placeholder="Search your anime library..."
-							value={searchQuery}
-							onChange={(e) => changeSearchQuery(e.target.value)}
+							value={searchText}
+							onChange={(e) => changeSearchText(e.target.value)}
 							className="w-full pl-12 pr-4 py-3 bg-card border-2 border-border rounded-lg focus:outline-none focus:border-primary transition-colors"
 						/>
 					</div>

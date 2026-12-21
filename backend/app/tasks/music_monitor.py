@@ -55,89 +55,89 @@ async def async_search_wanted_music():
 
         pool = await get_pool()
 
-        async with pool.acquire() as conn:
-            # Wanted albums due for another search under the age-based backoff.
-            wanted_albums = await conn.fetch(f"""
-                SELECT a.*, ar.name as artist_name
-                FROM albums a
-                LEFT JOIN artists ar ON a.artist_id = ar.id
-                WHERE a.monitored = TRUE
-                AND a.status = 'wanted'
-                AND {eligibilityClause("a", "release_date")}
-                ORDER BY a.last_search_at ASC NULLS FIRST, a.release_date DESC NULLS LAST
-                LIMIT 50
-                """)
+        # Single statements on the pool, so no connection is held while indexers are searched.
+        conn = pool
+        wanted_albums = await conn.fetch(f"""
+            SELECT a.*, ar.name as artist_name
+            FROM albums a
+            LEFT JOIN artists ar ON a.artist_id = ar.id
+            WHERE a.monitored = TRUE
+            AND a.status = 'wanted'
+            AND {eligibilityClause("a", "release_date")}
+            ORDER BY a.last_search_at ASC NULLS FIRST, a.release_date DESC NULLS LAST
+            LIMIT 50
+            """)
 
-            for album_row in wanted_albums:
-                album = dict(album_row)
-                searched_count += 1
+        for album_row in wanted_albums:
+            album = dict(album_row)
+            searched_count += 1
 
-                # Build search query
-                artist_name = album.get("artist_name") or ""
-                album_title = album["title"]
-                query = f"{artist_name} {album_title}"
+            # Build search query
+            artist_name = album.get("artist_name") or ""
+            album_title = album["title"]
+            query = f"{artist_name} {album_title}"
 
-                # Get media profile
-                profile = None
-                if album["media_profile_id"]:
-                    profile_row = await conn.fetchrow(
-                        "SELECT * FROM media_profiles WHERE id = $1", album["media_profile_id"]
-                    )
-                    if profile_row:
-                        profile = MediaProfile.from_row(dict(profile_row))
+            # Get media profile
+            profile = None
+            if album["media_profile_id"]:
+                profile_row = await conn.fetchrow(
+                    "SELECT * FROM media_profiles WHERE id = $1", album["media_profile_id"]
+                )
+                if profile_row:
+                    profile = MediaProfile.from_row(dict(profile_row))
 
-                if not profile:
-                    # Use default music profile settings
-                    profile = MediaProfile(
-                        id=0,
-                        name="Default Music",
-                        music_quality_tiers=music_quality.DEFAULT_TIERS,
-                    )
+            if not profile:
+                # Use default music profile settings
+                profile = MediaProfile(
+                    id=0,
+                    name="Default Music",
+                    music_quality_tiers=music_quality.DEFAULT_TIERS,
+                )
 
-                # Search and download. The paired folder (hardlink target + organize path)
-                # is resolved from the album's assigned root folder inside the engine.
-                searchStats = {}
-                try:
-                    torrent_hash = await search_engine.search_music_and_download(
-                        query=query,
-                        profile=profile,
-                        tags=["kinora", "music", f"album-{album['id']}"],
-                        history_conn=conn,
-                        history_media_id=album["id"],
-                        search_stats=searchStats,
-                    )
+            # Search and download. The paired folder (hardlink target + organize path)
+            # is resolved from the album's assigned root folder inside the engine.
+            searchStats = {}
+            try:
+                torrent_hash = await search_engine.search_music_and_download(
+                    query=query,
+                    profile=profile,
+                    tags=["kinora", "music", f"album-{album['id']}"],
+                    history_conn=conn,
+                    history_media_id=album["id"],
+                    search_stats=searchStats,
+                )
 
-                    await recordSearchAttempt(
-                        conn,
-                        "albums",
+                await recordSearchAttempt(
+                    conn,
+                    "albums",
+                    album["id"],
+                    found=bool(torrent_hash),
+                    indexer_outage=searchStats.get("all_indexers_failed", False),
+                )
+
+                if torrent_hash:
+                    # The engine records download_history (with re-addable source).
+                    # Update album status
+                    await conn.execute(
+                        """
+                        UPDATE albums
+                        SET status = 'downloading', updated_at = NOW()
+                        WHERE id = $1
+                        """,
                         album["id"],
-                        found=bool(torrent_hash),
-                        indexer_outage=searchStats.get("all_indexers_failed", False),
                     )
 
-                    if torrent_hash:
-                        # The engine records download_history (with re-addable source).
-                        # Update album status
-                        await conn.execute(
-                            """
-                            UPDATE albums
-                            SET status = 'downloading', updated_at = NOW()
-                            WHERE id = $1
-                            """,
-                            album["id"],
-                        )
+                    downloaded_count += 1
+                    print(f"Music: Downloading {album_title} by {artist_name}")
 
-                        downloaded_count += 1
-                        print(f"Music: Downloading {album_title} by {artist_name}")
+            except Exception as e:
+                print(f"Error searching for music {query}: {e}")
+                continue
 
-                except Exception as e:
-                    print(f"Error searching for music {query}: {e}")
-                    continue
-
-                # Pause only when live indexer queries actually ran. Items answered
-                # from the local index or the short-lived search cache cost nothing.
-                if searchStats.get("live_queries"):
-                    await asyncio.sleep(2)
+            # Pause only when live indexer queries actually ran. Items answered
+            # from the local index or the short-lived search cache cost nothing.
+            if searchStats.get("live_queries"):
+                await asyncio.sleep(2)
 
         return {
             "status": "success",
@@ -171,67 +171,67 @@ async def async_check_new_releases():
 
         pool = await get_pool()
 
-        async with pool.acquire() as conn:
-            # The artists read longest ago, monitored or not
-            artists = await conn.fetch("""
-                SELECT * FROM artists
-                WHERE deezer_id IS NOT NULL
-                ORDER BY updated_at ASC
-                LIMIT 20
-                """)
+        # Single statements on the pool, so no connection is held while Deezer is read.
+        conn = pool
+        artists = await conn.fetch("""
+            SELECT * FROM artists
+            WHERE deezer_id IS NOT NULL
+            ORDER BY updated_at ASC
+            LIMIT 20
+            """)
 
-            for artist_row in artists:
-                artist = dict(artist_row)
-                artists_checked += 1
+        for artist_row in artists:
+            artist = dict(artist_row)
+            artists_checked += 1
 
-                try:
-                    # Fetch latest albums from Deezer
-                    albums_data = await deezer_service.get_artist_albums(artist["deezer_id"], limit=10)
+            try:
+                # Fetch latest albums from Deezer
+                albums_data = await deezer_service.get_artist_albums(artist["deezer_id"], limit=10)
 
-                    for album_info in albums_data:
-                        # Check if album already exists
-                        existing = await conn.fetchrow("SELECT id FROM albums WHERE deezer_id = $1", album_info["id"])
+                for album_info in albums_data:
+                    # Check if album already exists
+                    existing = await conn.fetchrow("SELECT id FROM albums WHERE deezer_id = $1", album_info["id"])
 
-                        if existing:
-                            continue
+                    if existing:
+                        continue
 
-                        # Add new album to library
-                        await conn.execute(
-                            """
-                            INSERT INTO albums (
-                                title, cover, cover_medium, cover_big, cover_xl, release_date,
-                                deezer_id, artist_id, monitored, root_folder_id,
-                                nb_tracks, record_type, artist_name, status, has_file
-                            )
-                            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $13, $9, $10, $11, $12, 'wanted', FALSE)
-                            """,
-                            album_info.get("title"),
-                            album_info.get("cover"),
-                            album_info.get("cover_medium"),
-                            album_info.get("cover_big"),
-                            album_info.get("cover_xl"),
-                            parse_release_date(album_info.get("release_date")),
-                            album_info.get("id"),
-                            artist["id"],
-                            artist.get("root_folder_id"),
-                            album_info.get("nb_tracks"),
-                            album_info.get("record_type"),
-                            artist["name"],
-                            bool(artist["monitored"]),
+                    # Add new album to library
+                    await conn.execute(
+                        """
+                        INSERT INTO albums (
+                            title, cover, cover_medium, cover_big, cover_xl, release_date,
+                            deezer_id, artist_id, monitored, root_folder_id,
+                            nb_tracks, record_type, artist_name, status, has_file
                         )
+                        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $13, $9, $10, $11, $12, 'wanted', FALSE)
+                        """,
+                        album_info.get("title"),
+                        album_info.get("cover"),
+                        album_info.get("cover_medium"),
+                        album_info.get("cover_big"),
+                        album_info.get("cover_xl"),
+                        parse_release_date(album_info.get("release_date")),
+                        album_info.get("id"),
+                        artist["id"],
+                        artist.get("root_folder_id"),
+                        album_info.get("nb_tracks"),
+                        album_info.get("record_type"),
+                        artist["name"],
+                        bool(artist["monitored"]),
+                    )
 
-                        new_albums_added += 1
-                        print(f"Music: New album found: {album_info.get('title')} by {artist['name']}")
+                    new_albums_added += 1
+                    print(f"Music: New album found: {album_info.get('title')} by {artist['name']}")
 
-                    # Update artist's last check time
-                    await conn.execute("UPDATE artists SET updated_at = NOW() WHERE id = $1", artist["id"])
+                # Update artist's last check time
+                await conn.execute("UPDATE artists SET updated_at = NOW() WHERE id = $1", artist["id"])
 
-                except Exception as e:
-                    print(f"Error checking new releases for {artist['name']}: {e}")
-                    continue
+            except Exception as e:
+                print(f"Error checking new releases for {artist['name']}: {e}")
+                continue
 
-                # Small delay between artist checks
-                await asyncio.sleep(1)
+            # Small delay between artist checks
+            await asyncio.sleep(1)
 
         return {
             "status": "success",
@@ -268,75 +268,75 @@ async def async_search_discography(artist_id: int):
 
         pool = await get_pool()
 
-        async with pool.acquire() as conn:
-            # Get artist
-            artist = await conn.fetchrow("SELECT * FROM artists WHERE id = $1", artist_id)
+        # Single statements on the pool, so no connection is held while indexers are searched.
+        conn = pool
+        artist = await conn.fetchrow("SELECT * FROM artists WHERE id = $1", artist_id)
 
-            if not artist:
-                return {"status": "error", "message": "Artist not found"}
+        if not artist:
+            return {"status": "error", "message": "Artist not found"}
 
-            artist = dict(artist)
+        artist = dict(artist)
 
-            # Get all wanted albums for this artist
-            wanted_albums = await conn.fetch(
-                """
-                SELECT * FROM albums
-                WHERE artist_id = $1
-                AND status = 'wanted'
-                AND monitored = TRUE
-                ORDER BY release_date DESC
-                """,
-                artist_id,
+        # Get all wanted albums for this artist
+        wanted_albums = await conn.fetch(
+            """
+            SELECT * FROM albums
+            WHERE artist_id = $1
+            AND status = 'wanted'
+            AND monitored = TRUE
+            ORDER BY release_date DESC
+            """,
+            artist_id,
+        )
+
+        for album_row in wanted_albums:
+            album = dict(album_row)
+            searched_count += 1
+
+            query = f"{artist['name']} {album['title']}"
+
+            # Get or create default profile
+            profile = MediaProfile(
+                id=0,
+                name="Default Music",
+                music_quality_tiers=music_quality.DEFAULT_TIERS,
             )
 
-            for album_row in wanted_albums:
-                album = dict(album_row)
-                searched_count += 1
+            if album["media_profile_id"]:
+                profile_row = await conn.fetchrow(
+                    "SELECT * FROM media_profiles WHERE id = $1", album["media_profile_id"]
+                )
+                if profile_row:
+                    profile = MediaProfile.from_row(dict(profile_row))
 
-                query = f"{artist['name']} {album['title']}"
-
-                # Get or create default profile
-                profile = MediaProfile(
-                    id=0,
-                    name="Default Music",
-                    music_quality_tiers=music_quality.DEFAULT_TIERS,
+            searchStats = {}
+            try:
+                torrent_hash = await search_engine.search_music_and_download(
+                    query=query,
+                    profile=profile,
+                    tags=["kinora", "music", "discography", f"album-{album['id']}"],
+                    history_conn=conn,
+                    history_media_id=album["id"],
+                    search_stats=searchStats,
                 )
 
-                if album["media_profile_id"]:
-                    profile_row = await conn.fetchrow(
-                        "SELECT * FROM media_profiles WHERE id = $1", album["media_profile_id"]
+                if torrent_hash:
+                    await conn.execute(
+                        """
+                        UPDATE albums
+                        SET status = 'downloading', updated_at = NOW()
+                        WHERE id = $1
+                        """,
+                        album["id"],
                     )
-                    if profile_row:
-                        profile = MediaProfile.from_row(dict(profile_row))
+                    downloaded_count += 1
 
-                searchStats = {}
-                try:
-                    torrent_hash = await search_engine.search_music_and_download(
-                        query=query,
-                        profile=profile,
-                        tags=["kinora", "music", "discography", f"album-{album['id']}"],
-                        history_conn=conn,
-                        history_media_id=album["id"],
-                        search_stats=searchStats,
-                    )
+            except Exception as e:
+                print(f"Error searching for {query}: {e}")
+                continue
 
-                    if torrent_hash:
-                        await conn.execute(
-                            """
-                            UPDATE albums
-                            SET status = 'downloading', updated_at = NOW()
-                            WHERE id = $1
-                            """,
-                            album["id"],
-                        )
-                        downloaded_count += 1
-
-                except Exception as e:
-                    print(f"Error searching for {query}: {e}")
-                    continue
-
-                if searchStats.get("live_queries"):
-                    await asyncio.sleep(2)
+            if searchStats.get("live_queries"):
+                await asyncio.sleep(2)
 
         return {
             "status": "success",

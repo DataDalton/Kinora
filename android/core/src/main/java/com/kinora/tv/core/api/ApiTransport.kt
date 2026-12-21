@@ -2,6 +2,7 @@ package com.kinora.tv.core.api
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.SerializationStrategy
@@ -72,7 +73,11 @@ class ApiTransport(private val client: OkHttpClient, private val serverProvider:
         return text
     }
 
-    fun <T> decode(text: String, deserializer: DeserializationStrategy<T>): T = try {
+    /** Reads an answer into its model on a background thread, since a long list takes several frames to read. */
+    suspend fun <T> decode(text: String, deserializer: DeserializationStrategy<T>): T =
+        withContext(Dispatchers.Default) { decodeNow(text, deserializer) }
+
+    private fun <T> decodeNow(text: String, deserializer: DeserializationStrategy<T>): T = try {
         KinoraJson.decodeFromString(deserializer, text)
     } catch (error: SerializationException) {
         throw UnexpectedResponseException("The server sent an answer this app does not understand", error)

@@ -15,7 +15,7 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from app.api.v1.endpoints.auth import require_permission
-from app.db import get_db
+from app.db import get_db, get_statement_db
 from app.schemas.user import UserWithPermissions
 from app.services import jellyfin_import
 
@@ -109,12 +109,12 @@ async def list_jellyfin_users(
 @router.post("/preview", status_code=status.HTTP_202_ACCEPTED)
 async def start_preview(
     body: PreviewRequest,
-    conn: asyncpg.Connection = Depends(get_db),
+    db: asyncpg.Pool = Depends(get_statement_db),
     current_user: UserWithPermissions = Depends(require_permission(ADMIN)),
 ) -> Dict[str, Any]:
     """Start reading and matching the history of the mapped Jellyfin users. Nothing is written yet."""
     profileIds = sorted({mapping.profileId for mapping in body.mappings})
-    rows = await conn.fetch(
+    rows = await db.fetch(
         "SELECT vp.id, vp.name, u.username FROM viewer_profiles vp JOIN users u ON u.id = vp.user_id "
         "WHERE vp.id = ANY($1::int[])",
         profileIds,

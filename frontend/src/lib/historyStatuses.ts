@@ -1,6 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 
+// The downloads listed in the history of the Activity page.
+export const DOWNLOAD_HISTORY_KEY = ["activity-download-history"];
+
 // The download history statuses that count as active, completed and failed, from GET /history/statuses.
 export interface HistoryStatusGroups {
 	active: string[];

@@ -16,7 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 
 from app.api.v1.endpoints.auth import get_current_user
 from app.core.cache import getCacheClient
-from app.db import get_db
+from app.db import ConnectionLease, get_db, get_lease
 from app.schemas.user import UserWithPermissions
 from app.services import profiles
 from app.services.ffmpeg_hardware import TONE_MAP_METHOD_LABELS, resolveToneMapMethod, toneMapMethods
@@ -137,13 +137,14 @@ async def hdrPreview(
     position: float = Query(0, ge=0),
     toneMapping: ToneMapping = "auto",
     currentUser: UserWithPermissions = Depends(get_current_user),
-    conn: asyncpg.Connection = Depends(get_db),
+    lease: ConnectionLease = Depends(get_lease),
 ) -> Response:
     """
     One frame of an HDR file at position seconds as a PNG, plain on the left and tone mapped
     with toneMapping on the right. auto uses the default curve of the stream service's tone
     mapper. 404 for a file the profile can't play, 422 for a file without HDR.
     """
+    conn = lease.conn
     profile = await profiles.activeProfile(conn, currentUser)
     row = await conn.fetchrow(
         "SELECT id, media_type, media_id, file_path, hdr_type, dv_profile, dv_bl_compat_id, duration_seconds "
@@ -157,6 +158,8 @@ async def hdrPreview(
         raise HTTPException(status_code=422, detail="That file has no HDR to tone map.")
     if not hdr_preview.fileExists(row["file_path"]):
         raise HTTPException(status_code=404, detail="The file is missing on disk.")
+    # Rendering runs ffmpeg and reads no more rows, so the connection goes back first.
+    await lease.release()
     client = await getCacheClient()
     _codecs, _toneMapAvailable, hardware = await limits.streamHardware(client)
     if toneMapping != "auto":

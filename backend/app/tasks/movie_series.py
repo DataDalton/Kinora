@@ -41,19 +41,19 @@ async def syncMovieSeries(
     synced = 0
     failed = 0
     added = 0
+    # Single statements on the pool, so no connection is held while TMDB is read or between series.
+    # syncSeries writes each series in its own transaction.
     pool = await get_pool()
-    async with pool.acquire() as conn:
-        await movie_series.trackSeries(conn)
-        for tmdbCollectionId in await movie_series.dueSeries(conn, batchSize, RESYNC_SECONDS):
-            if time.time() - startTime > budgetSeconds:
-                break
-            try:
-                async with conn.transaction():
-                    added += await movie_series.syncSeries(conn, tmdbCollectionId)
-                synced += 1
-            except Exception as error:
-                failed += 1
-                logger.warning("Movie series %s was not synced. %s", tmdbCollectionId, error)
-                await movie_series.markSynced(conn, tmdbCollectionId)
-            await asyncio.sleep(pauseSeconds)
+    await movie_series.trackSeries(pool)
+    for tmdbCollectionId in await movie_series.dueSeries(pool, batchSize, RESYNC_SECONDS):
+        if time.time() - startTime > budgetSeconds:
+            break
+        try:
+            added += await movie_series.syncSeries(pool, tmdbCollectionId)
+            synced += 1
+        except Exception as error:
+            failed += 1
+            logger.warning("Movie series %s was not synced. %s", tmdbCollectionId, error)
+            await movie_series.markSynced(pool, tmdbCollectionId)
+        await asyncio.sleep(pauseSeconds)
     return {"status": "success", "series_synced": synced, "series_failed": failed, "movies_added": added}

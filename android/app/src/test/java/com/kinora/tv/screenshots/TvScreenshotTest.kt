@@ -57,6 +57,7 @@ import com.kinora.tv.core.playback.SleepTimer
 import com.kinora.tv.player.ControlsBar
 import com.kinora.tv.player.MenuPage
 import com.kinora.tv.player.PlayQueue
+import com.kinora.tv.player.PlaybackTime
 import com.kinora.tv.player.PlayerMenuActions
 import com.kinora.tv.player.PlayerMenuPanel
 import com.kinora.tv.player.PlayerUiState
@@ -944,18 +945,16 @@ class TvScreenshotTest {
             session = session,
             playing = false,
             paused = true,
-            position = 812.0,
-            duration = 2100.0,
-            buffered = 1100.0,
             textSubtitleIndex = 4,
             nextItem = session.next,
             speed = 1.25f,
             sleepTimer = SleepTimer.Minutes(30, 0L),
-            sleepSecondsLeft = 1500.0,
             bookmarks = emptyList(),
             clipMaxSeconds = 60,
         )
     }
+
+    private val playerTime = PlaybackTime(position = 812.0, duration = 2100.0, buffered = 1100.0, sleepSecondsLeft = 1500.0)
 
     private val noActions = object : PlayerMenuActions {
         override fun selectAudio(index: Int) = Unit
@@ -1013,9 +1012,9 @@ class TvScreenshotTest {
         show {
             Box(Modifier.fillMaxSize()) {
                 RemoteImage(state.session?.media?.backdropUrl, contentDescription = null, modifier = Modifier.fillMaxSize())
-                ControlsBar(state, preview = null, server = null, modifier = Modifier.align(Alignment.BottomCenter))
+                ControlsBar(state, { playerTime }, server = null, modifier = Modifier.align(Alignment.BottomCenter))
                 page?.let {
-                    PlayerMenuPanel(it, menuItems(it, state, noActions) {}, refocusKey = null, modifier = Modifier.align(Alignment.CenterEnd))
+                    PlayerMenuPanel(it, menuItems(it, state, noActions, playerTime) {}, refocusKey = null, modifier = Modifier.align(Alignment.CenterEnd))
                 }
             }
         }

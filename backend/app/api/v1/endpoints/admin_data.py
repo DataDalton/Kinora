@@ -20,7 +20,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from starlette.background import BackgroundTask
 from pydantic import BaseModel
 
-from app.db import get_db
+from app.db import get_db, get_statement_db
 from app.db.listing import MAX_OFFSET, containsPattern
 from app.core.config import settings
 from app.api.v1.endpoints.auth import require_admin
@@ -341,11 +341,12 @@ async def export_settings(
 @router.get("/export/full")
 async def export_full(
     current_user: UserWithPermissions = Depends(require_admin),
-    conn: asyncpg.Connection = Depends(get_db),
+    conn: asyncpg.Pool = Depends(get_statement_db),
 ):
     """
     Full backup: a zip containing the database dump, the settings JSON, and a manifest.
-    Built in a temp directory and streamed, then cleaned up.
+    Built in a temp directory and streamed, then cleaned up. No connection is held while
+    pg_dump runs.
     """
     tmp_dir = tempfile.mkdtemp(prefix="kinora-export-")
     zip_path = os.path.join(tmp_dir, "backup.zip")
@@ -506,9 +507,9 @@ async def update_backup_settings(
 @router.post("/backups", status_code=status.HTTP_201_CREATED)
 async def create_backup(
     current_user: UserWithPermissions = Depends(require_admin),
-    conn: asyncpg.Connection = Depends(get_db),
+    conn: asyncpg.Pool = Depends(get_statement_db),
 ):
-    """Write a backup now into the backup folder."""
+    """Write a backup now into the backup folder. No connection is held while pg_dump runs."""
     try:
         created = await database_backup.createBackup(conn)
     except database_backup.BackupError as e:

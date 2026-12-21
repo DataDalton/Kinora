@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response, st
 from pydantic import BaseModel, Field
 
 from app.api.v1.endpoints.watch import watchViewer
-from app.db import get_db
+from app.db import ConnectionLease, get_db, get_lease, get_pool
 from app.services.discovery import catchup, people, picker, quotes, recommend, review, watchlist
 from app.services.watch.cards import Viewer
 
@@ -52,11 +52,16 @@ async def getPerson(
     source: Literal["tmdb", "anilist"],
     personId: int = Path(ge=1),
     viewer: Viewer = Depends(watchViewer),
-    conn: asyncpg.Connection = Depends(get_db),
+    lease: ConnectionLease = Depends(get_lease),
 ):
-    """A cast member or director with their titles in the library and the rest of their filmography."""
+    """
+    A cast member or director with their titles in the library and the rest of their filmography.
+    The request's connection goes back to the pool first, and the page reads through single pool
+    statements, so none is held while TMDB or AniList answers.
+    """
+    await lease.release()
     try:
-        return await people.personPage(conn, viewer, source, personId)
+        return await people.personPage(await get_pool(), viewer, source, personId)
     except people.PersonNotFound:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Person not found")
 

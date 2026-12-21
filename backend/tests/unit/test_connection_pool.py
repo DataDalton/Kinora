@@ -1,5 +1,7 @@
 """The pools register their JSON codecs once per connection, never on every checkout."""
 
+import asyncpg
+
 from app.db import connection
 
 
@@ -8,13 +10,14 @@ async def test_codecs_register_when_a_connection_opens(monkeypatch):
 
     async def fakeCreatePool(dsn, **options):
         calls.append(options)
-        return object()
+        return asyncpg.Pool.__new__(asyncpg.Pool)
 
     monkeypatch.setattr(connection.asyncpg, "create_pool", fakeCreatePool)
     monkeypatch.setattr(connection, "getDsn", lambda: "postgresql://test")
     monkeypatch.setattr(connection, "getDirectDsn", lambda: "postgresql://test")
     try:
-        await connection.initPool()
+        assert type(await connection.initPool()) is connection.BoundedPool
+        assert type(await connection.initPool(connection.ApiPool)) is connection.ApiPool
         await connection.initDirectPool(maxSize=2, statementTimeoutSeconds=5, applicationName="test")
     finally:
         connection._pool = None

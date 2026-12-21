@@ -41,7 +41,7 @@ import datetime
 import hashlib
 import json
 import secrets
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import asyncpg
 
@@ -248,29 +248,51 @@ async def ownerPowers(conn: asyncpg.Connection, meshId: int, key: str) -> Dict[s
     return {"owner": bool(row and row["is_owner"]), "coowner": bool(row and row["is_coowner"])}
 
 
-async def _withinDailyLimit(conn: asyncpg.Connection, record: Record) -> bool:
+class StoreCounts:
+    """
+    What storeRecord counted for its limits, kept across the records of one transaction so an
+    author's records are counted once per batch. factsHeld may outlive it, see facts.applyBundle.
+    """
+
+    def __init__(self, factsHeld: Optional[Dict[Tuple[int, str], int]] = None) -> None:
+        # By author and kind, the records written shortly before they arrived, the older ones,
+        # and the time a record must have been written after to count as the first.
+        self.daily: Dict[Tuple[str, str], List[Any]] = {}
+        self.factsHeld: Dict[Tuple[int, str], int] = {} if factsHeld is None else factsHeld
+
+    def stored(self, record: Record) -> None:
+        entry = self.daily.get((record.author, record.kind))
+        if entry is not None:
+            entry[1 if _utc(record.created) < entry[2] else 0] += 1
+
+
+async def _withinDailyLimit(conn: asyncpg.Connection, record: Record, counts: Optional[StoreCounts] = None) -> bool:
     """
     Counts the author's records of this kind that arrived in the last day, by arrival time,
     since the created time is the author's own claim. A record written in the day before it
     arrives counts against the kind's daily limit. An older one, which a member catching up on
     a mesh's history receives, counts against the kind's history limit, see KindRule.
     """
-    row = await conn.fetchrow(
-        """
-        SELECT COUNT(*) FILTER (WHERE created_at >= received_at - INTERVAL '1 day') AS fresh,
-               COUNT(*) FILTER (WHERE created_at < received_at - INTERVAL '1 day') AS history,
-               $3::timestamp < (NOW() AT TIME ZONE 'UTC') - INTERVAL '1 day' AS old
-        FROM mesh_records
-        WHERE author_key = $1 AND kind = $2 AND received_at > (NOW() AT TIME ZONE 'UTC') - INTERVAL '1 day'
-        """,
-        record.author,
-        record.kind,
-        _utc(record.created),
-    )
+    counts = counts or StoreCounts()
+    entry = counts.daily.get((record.author, record.kind))
+    if entry is None:
+        row = await conn.fetchrow(
+            """
+            SELECT COUNT(*) FILTER (WHERE created_at >= received_at - INTERVAL '1 day') AS fresh,
+                   COUNT(*) FILTER (WHERE created_at < received_at - INTERVAL '1 day') AS history,
+                   (NOW() AT TIME ZONE 'UTC') - INTERVAL '1 day' AS since
+            FROM mesh_records
+            WHERE author_key = $1 AND kind = $2 AND received_at > (NOW() AT TIME ZONE 'UTC') - INTERVAL '1 day'
+            """,
+            record.author,
+            record.kind,
+        )
+        entry = counts.daily[(record.author, record.kind)] = [row["fresh"], row["history"], row["since"]]
+    fresh, history, since = entry
     rule = records.KINDS[record.kind]
-    if row["old"]:
-        return row["history"] < rule.historyLimit
-    return row["fresh"] < rule.dailyLimit
+    if _utc(record.created) < since:
+        return history < rule.historyLimit
+    return fresh < rule.dailyLimit
 
 
 async def _withinByteLimit(conn: asyncpg.Connection, record: Record) -> bool:
@@ -366,12 +388,14 @@ async def storeRecord(
     record: Record,
     peerKey: Optional[str] = None,
     events: Optional[List[Dict[str, Any]]] = None,
+    counts: Optional[StoreCounts] = None,
 ) -> bool:
     """
     Check a parsed record against the mesh's membership and apply it. Returns True when it
     was new and accepted, False when it was already stored. Raises RecordError when refused.
     Runs inside the caller's transaction. Membership changes it caused are appended to
-    events when given, for notifications.
+    events when given, for notifications. A caller storing many records in one transaction
+    passes the same counts for each.
     """
     mesh = await conn.fetchrow("SELECT id, mesh_uid, owner_key FROM meshes WHERE id = $1", meshId)
     if not mesh or record.meshUid != mesh["mesh_uid"]:
@@ -407,7 +431,7 @@ async def storeRecord(
 
     if not record.known:
         await _checkUnknownKindLimits(conn, record)
-    elif not await _withinDailyLimit(conn, record):
+    elif not await _withinDailyLimit(conn, record, counts):
         raise RecordError(f"author passed the daily limit for {record.kind}")
     elif record.kind not in records.MEMBERSHIP_KINDS and not await _withinByteLimit(conn, record):
         raise RecordError("author passed the storage limit for its records")
@@ -439,7 +463,13 @@ async def storeRecord(
                 peerKey,
             )
         return True
-    await _apply(conn, mesh, record, row, events if events is not None else [])
+    await _apply(conn, mesh, record, row, events if events is not None else [], counts)
+    if counts is not None:
+        if record.kind in records.MEMBERSHIP_KINDS:
+            # A membership record may have deleted records of its author or another member.
+            counts.daily.clear()
+        else:
+            counts.stored(record)
     if peerKey and record.kind not in records.QUIET_KINDS:
         detail = (
             reports.describe(record, received=True)
@@ -476,6 +506,7 @@ async def _apply(
     record: Record,
     authorRow: Optional[asyncpg.Record],
     events: List[Dict[str, Any]],
+    counts: Optional[StoreCounts] = None,
 ) -> None:
     meshId = mesh["id"]
     body = record.body
@@ -613,7 +644,7 @@ async def _apply(
             record.seq,
         )
     elif record.kind == "release.bundle":
-        await facts.applyBundle(conn, meshId, record)
+        await facts.applyBundle(conn, meshId, record, counts.factsHeld if counts is not None else None)
     elif record.kind == "release.seeders":
         await facts.applySeeders(conn, meshId, record)
     elif record.kind in reports.FEATURES:

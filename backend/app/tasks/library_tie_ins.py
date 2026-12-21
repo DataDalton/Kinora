@@ -57,55 +57,56 @@ def search_replacement(fileId: int):
 
 async def async_search_replacement(fileId: int) -> dict:
     pool = await get_pool()
-    async with pool.acquire() as conn:
-        file = await conn.fetchrow("SELECT media_type, media_id, file_path FROM media_files WHERE id = $1", fileId)
-        if file is None or file["media_type"] not in _ITEM_SQL:
-            return {"status": "skipped", "reason": "The file is no longer in the library"}
-        mediaType, mediaId = file["media_type"], file["media_id"]
-        item = await conn.fetchrow(_ITEM_SQL[mediaType], mediaId)
-        if item is None or not item["media_profile_id"]:
-            return {"status": "skipped", "reason": "Item or profile not found"}
-        profileRow = await conn.fetchrow("SELECT * FROM media_profiles WHERE id = $1", item["media_profile_id"])
-        if profileRow is None:
-            return {"status": "skipped", "reason": "Profile not found"}
-        profile = MediaProfile.from_row(dict(profileRow))
+    # Single statements on the pool, so no connection is held while indexers are searched.
+    conn = pool
+    file = await conn.fetchrow("SELECT media_type, media_id, file_path FROM media_files WHERE id = $1", fileId)
+    if file is None or file["media_type"] not in _ITEM_SQL:
+        return {"status": "skipped", "reason": "The file is no longer in the library"}
+    mediaType, mediaId = file["media_type"], file["media_id"]
+    item = await conn.fetchrow(_ITEM_SQL[mediaType], mediaId)
+    if item is None or not item["media_profile_id"]:
+        return {"status": "skipped", "reason": "Item or profile not found"}
+    profileRow = await conn.fetchrow("SELECT * FROM media_profiles WHERE id = $1", item["media_profile_id"])
+    if profileRow is None:
+        return {"status": "skipped", "reason": "Profile not found"}
+    profile = MediaProfile.from_row(dict(profileRow))
 
-        episodeTarget = None
-        if mediaType == "movie":
-            year = item["year_src"].year if item["year_src"] else None
-            query = f"{item['title']} {year}" if year else item["title"]
-            tags = ["kinora", f"movie-{mediaId}"]
-        else:
-            episode = await conn.fetchrow(_EPISODE_SQL[mediaType], file["file_path"])
-            if episode is None:
-                return {"status": "skipped", "reason": "The file is not linked to an episode"}
-            target = {**dict(episode), "title": item["title"], "series_id": mediaId}
-            if mediaType == "anime" and target["absolute_episode"] is None:
-                return {"status": "skipped", "reason": "The episode has no number"}
-            query = _episodeQuery(mediaType, target)
-            tags = _episodeTags(mediaType, target)
-            episodeTarget = {
-                "season": target["season"],
-                "episode": target["episode"],
-                "absolute_episode": target["absolute_episode"],
-            }
+    episodeTarget = None
+    if mediaType == "movie":
+        year = item["year_src"].year if item["year_src"] else None
+        query = f"{item['title']} {year}" if year else item["title"]
+        tags = ["kinora", f"movie-{mediaId}"]
+    else:
+        episode = await conn.fetchrow(_EPISODE_SQL[mediaType], file["file_path"])
+        if episode is None:
+            return {"status": "skipped", "reason": "The file is not linked to an episode"}
+        target = {**dict(episode), "title": item["title"], "series_id": mediaId}
+        if mediaType == "anime" and target["absolute_episode"] is None:
+            return {"status": "skipped", "reason": "The episode has no number"}
+        query = _episodeQuery(mediaType, target)
+        tags = _episodeTags(mediaType, target)
+        episodeTarget = {
+            "season": target["season"],
+            "episode": target["episode"],
+            "absolute_episode": target["absolute_episode"],
+        }
 
-        torrentHash = await search_engine.search_and_download(
-            query=query,
-            profile=profile,
-            tags=tags,
-            media_type=mediaType,
-            history_conn=conn,
-            history_media_id=mediaId,
-            download_mode="upgrade",
-            episode_target=episodeTarget,
+    torrentHash = await search_engine.search_and_download(
+        query=query,
+        profile=profile,
+        tags=tags,
+        media_type=mediaType,
+        history_conn=conn,
+        history_media_id=mediaId,
+        download_mode="upgrade",
+        episode_target=episodeTarget,
+    )
+    if torrentHash:
+        await conn.execute(
+            f"UPDATE {_TABLES[mediaType]} SET status = 'downloading', updated_at = NOW() WHERE id = $1", mediaId
         )
-        if torrentHash:
-            await conn.execute(
-                f"UPDATE {_TABLES[mediaType]} SET status = 'downloading', updated_at = NOW() WHERE id = $1", mediaId
-            )
-            return {"status": "success", "torrent_hash": torrentHash}
-        return {"status": "success", "reason": "No acceptable release found"}
+        return {"status": "success", "torrent_hash": torrentHash}
+    return {"status": "success", "reason": "No acceptable release found"}
 
 
 @celery_app.task(
@@ -136,8 +137,8 @@ async def backfillReleaseFiles(budgetSeconds: float = RELEASE_BACKFILL_BUDGET_SE
             return {"status": "skipped", "reason": "another backfill is running"}
     try:
         pool = await get_pool()
-        async with pool.acquire() as conn:
-            result = await release_backfill.runPass(conn, budgetSeconds)
+        # The pool, so no connection is held while library folders are read.
+        result = await release_backfill.runPass(pool, budgetSeconds)
         if result.get("visited"):
             print(
                 f"Release link backfill visited {result['visited']} file(s). Linked {result['linked']}, "

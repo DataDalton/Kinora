@@ -11,7 +11,7 @@ import asyncpg
 import os
 from pathlib import Path
 
-from app.db import get_db
+from app.db import get_db, get_statement_db
 from app.api.v1.endpoints.auth import get_current_user, require_permission
 from app.schemas.user import UserWithPermissions
 from app.services.download_clients.qbittorrent import QBittorrentClient
@@ -370,11 +370,11 @@ async def get_setup_status(
 async def setup_qbittorrent(
     config: QBittorrentSetupRequest,
     current_user: UserWithPermissions = Depends(require_permission("system.admin")),
-    conn: asyncpg.Connection = Depends(get_db),
+    db: asyncpg.Pool = Depends(get_statement_db),
 ):
     """
     Configure qBittorrent download client.
-    Only administrators can configure setup.
+    Only administrators can configure setup. No connection is held while qBittorrent answers.
     """
 
     # Test connection first
@@ -424,7 +424,8 @@ async def setup_qbittorrent(
     # Encrypt password
     encrypted_password = encrypt_value(config.password)
 
-    await saveQbittorrentClient(conn, config, encrypted_password)
+    async with db.acquire() as conn:
+        await saveQbittorrentClient(conn, config, encrypted_password)
     return {"status": "success", "message": "qBittorrent configured successfully"}
 
 
@@ -484,7 +485,7 @@ async def saveQbittorrentClient(
 async def setup_tmdb(
     config: TMDBSetupRequest,
     current_user: UserWithPermissions = Depends(require_permission("system.admin")),
-    conn: asyncpg.Connection = Depends(get_db),
+    db: asyncpg.Pool = Depends(get_statement_db),
 ):
     """
     Configure TMDB API key.
@@ -511,7 +512,7 @@ async def setup_tmdb(
     encrypted_key = encrypt_value(config.api_key)
 
     # Upsert setting
-    await conn.execute(
+    await db.execute(
         """
         INSERT INTO app_settings (key, value, value_type, is_encrypted, category, description)
         VALUES ($1, $2, $3, $4, $5, $6)

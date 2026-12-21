@@ -309,12 +309,12 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
 		slotsRef.current[slot] = emptySlot(++slotSeqRef.current);
 	}, []);
 
-	const clearHandoffTimer = () => {
+	const clearHandoffTimer = useCallback(() => {
 		if (handoffTimerRef.current !== null) {
 			window.clearTimeout(handoffTimerRef.current);
 			handoffTimerRef.current = null;
 		}
-	};
+	}, []);
 
 	// A new queue. With shuffle on it plays in shuffled order from the chosen track.
 	const playQueue = useCallback((tracks: MusicTrack[], startIndex = 0) => {
@@ -484,7 +484,13 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
 			setIndex(nextPosition);
 			return true;
 		},
-		[elementOf, applyVolume, followingIndex, startCrossfade],
+		[
+			clearHandoffTimer,
+			elementOf,
+			applyVolume,
+			followingIndex,
+			startCrossfade,
+		],
 	);
 
 	// Loads the next track of the queue into the element that is not playing.
@@ -699,6 +705,7 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
 		playToken,
 		sessionOpen,
 		elementOf,
+		clearHandoffTimer,
 		releaseSlot,
 		applyVolume,
 		loadGain,
@@ -713,7 +720,7 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
 			if (slots.current[0].trackId !== null) releaseSlot(0);
 			if (slots.current[1].trackId !== null) releaseSlot(1);
 		};
-	}, [releaseSlot]);
+	}, [clearHandoffTimer, releaseSlot]);
 
 	useEffect(() => {
 		applyVolume(0);
@@ -744,7 +751,7 @@ export function MusicPlayerProvider({ children }: { children: ReactNode }) {
 		sleepStoppedRef.current = true;
 		clearHandoffTimer();
 		pauseAll();
-	}, [pauseAll]);
+	}, [clearHandoffTimer, pauseAll]);
 	const sleep = useSleepTimer({
 		position,
 		endPosition: duration > 0 ? duration : null,

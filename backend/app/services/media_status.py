@@ -7,9 +7,15 @@ keeps showing it as in progress. Episode imports record their files on the episo
 and the series row only takes the status that follows.
 """
 
+from contextvars import ContextVar
+
 import asyncpg
 
 from app.services import media_types
+
+# Set while an import records files whose series it synced before any file's transaction opened.
+# ensureEpisodeRows then reads no provider, so no transaction waits on TMDB or AniList.
+seriesSyncedAhead: ContextVar[bool] = ContextVar("seriesSyncedAhead", default=False)
 
 # Download history statuses. A download is in the client while pending or downloading, and
 # importing while processing. All three count as active.
@@ -131,12 +137,13 @@ async def ensureEpisodeRows(conn: asyncpg.Connection, episodeTable, seriesId: in
     """
     Sync a show from TMDB, or an anime from AniList, when any (season, episode) pair has no
     episode row, so a file for an episode the library has not listed yet, such as a new
-    episode or a special, lands on its row. A series synced moments ago is not synced again.
+    episode or a special, lands on its row. A series synced moments ago is not synced again,
+    and neither is one whose import synced it ahead, see seriesSyncedAhead.
     """
     from app.services import anime_sync, show_sync
 
     pairs = list(pairs)
-    if not pairs:
+    if not pairs or seriesSyncedAhead.get():
         return
     if episodeTable[0] == "episodes":
         await show_sync.ensureEpisodeRows(conn, seriesId, pairs)

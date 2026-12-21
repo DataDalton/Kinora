@@ -17,7 +17,12 @@ import com.kinora.tv.core.playback.SupFile
 import com.kinora.tv.core.playback.TimedCues
 import com.kinora.tv.core.playback.resolveServerLink
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
@@ -62,18 +67,69 @@ enum class SubtitleKind {
 sealed class LoadedSubtitle {
     abstract val trackIndex: Int
 
+    /** Called from a background thread once cues that were still being made can be drawn. */
+    @Volatile
+    var onReady: (() -> Unit)? = null
+
     /** Cues from one of Media3's parsers, drawn by a SubtitleView. */
     class Cues(override val trackIndex: Int, val timeline: CueTimeline<Cue>) : LoadedSubtitle()
 
-    /** An ASS track drawn by libass, with Media3's cues of the same file for when libass fails. */
-    class Styled(override val trackIndex: Int, val track: LibassTrack, private val fallbackSource: ByteArray) : LoadedSubtitle() {
-        val fallback: CueTimeline<Cue> by lazy { SubtitleParsing.ssa(fallbackSource) }
+    /** PGS pictures, decoded as they come up, see [PictureCues]. */
+    class Pictures(override val trackIndex: Int, val cues: PictureCues<Cue>) : LoadedSubtitle() {
+        init {
+            cues.onReady = { onReady?.invoke() }
+        }
 
-        override fun release() = track.release()
+        override fun release() = cues.release()
+    }
+
+    /** An ASS track drawn by libass, with Media3's cues of the same file for when libass fails. */
+    class Styled(override val trackIndex: Int, val track: StyledTrack, parseFallback: () -> CueTimeline<Cue>) : LoadedSubtitle() {
+        val fallback = FallbackCues(parseFallback) { onReady?.invoke() }
+
+        override fun release() {
+            fallback.release()
+            track.release()
+        }
     }
 
     /** Frees the native objects behind the track. */
     open fun release() = Unit
+}
+
+/**
+ * The cues of a file that is parsed only when they are first needed, away from the main thread.
+ * onReady runs on the parsing thread once [timeline] has them.
+ */
+class FallbackCues(
+    private val parse: () -> CueTimeline<Cue>,
+    dispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val onReady: () -> Unit,
+) {
+    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
+    private var requested = false
+
+    @Volatile
+    private var parsed: CueTimeline<Cue>? = null
+
+    /** The cues, or null while they are parsed. The first call starts that. Call on the main thread. */
+    fun timeline(): CueTimeline<Cue>? {
+        if (!requested) {
+            requested = true
+            scope.launch {
+                parsed = try {
+                    parse()
+                } catch (error: RuntimeException) {
+                    Log.w("KinoraSubtitles", "The fallback cues could not be parsed", error)
+                    CueTimeline(emptyList())
+                }
+                onReady()
+            }
+        }
+        return parsed
+    }
+
+    fun release() = scope.cancel()
 }
 
 /** Turns subtitle files into cue timelines with Media3's parsers. */
@@ -84,14 +140,14 @@ object SubtitleParsing {
     fun ssa(bytes: ByteArray): CueTimeline<Cue> = CueTimeline(timed(SsaParser(), bytes))
 
     /** Each PGS display set shows until the next one, which clears or replaces it. */
-    fun pgs(bytes: ByteArray): CueTimeline<Cue> {
+    fun pgs(bytes: ByteArray): PictureCues<Cue> {
         val parser = PgsParser()
-        val sets = SupFile.parse(bytes).map { set ->
+        val sets = SupFile.parse(bytes).map { set -> set.timeUs to (if (set.hasPictures) listOf(set) else emptyList()) }
+        return PictureCues(CueTimeline.sequential(sets)) { set ->
             val cues = mutableListOf<Cue>()
             parser.parse(set.data, 0, set.data.size, SubtitleParser.OutputOptions.allCues()) { cues += it.cues }
-            set.timeUs to cues.toList()
+            cues
         }
-        return CueTimeline.sequential(sets)
     }
 
     private fun timed(parser: SubtitleParser, bytes: ByteArray): List<TimedCues<Cue>> {
@@ -166,12 +222,12 @@ class SubtitleLoader(private val client: OkHttpClient) {
         when (kind) {
             SubtitleKind.TEXT -> LoadedSubtitle.Cues(index, SubtitleParsing.webvtt(bytes))
 
-            SubtitleKind.PICTURE -> LoadedSubtitle.Cues(index, SubtitleParsing.pgs(bytes))
+            SubtitleKind.PICTURE -> LoadedSubtitle.Pictures(index, SubtitleParsing.pgs(bytes))
 
             SubtitleKind.STYLED -> {
                 val native = LibassTrack.open(bytes, fontFiles)
                 if (native != null) {
-                    LoadedSubtitle.Styled(index, native, bytes)
+                    LoadedSubtitle.Styled(index, native) { SubtitleParsing.ssa(bytes) }
                 } else {
                     LoadedSubtitle.Cues(index, SubtitleParsing.ssa(bytes))
                 }

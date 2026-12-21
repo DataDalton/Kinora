@@ -41,7 +41,7 @@ from app.api.v1.endpoints.watch import watchViewer
 from app.core.cache import getCacheClient
 from app.core.login_limits import clientAddress
 from app.core.stream_tokens import signStreamToken
-from app.db import get_db
+from app.db import ConnectionLease, get_db, get_lease, get_pool, get_statement_db
 from app.schemas.user import UserWithPermissions
 from app.services import media_files, profiles, watch_progress
 from app.services.download_clients.qbittorrent import get_qbittorrent_client
@@ -155,10 +155,12 @@ async def listArriving(
     mediaType: Optional[ArrivingType] = Query(None),
     mediaId: Optional[int] = Query(None),
     viewer: Viewer = Depends(watchViewer),
-    conn: asyncpg.Connection = Depends(get_db),
+    lease: ConnectionLease = Depends(get_lease),
 ) -> Dict[str, Any]:
-    client = await get_qbittorrent_client()
-    entries = await arriving.arrivingEntries(conn, client, mediaType, mediaId)
+    async with lease.released() as pool:
+        client = await get_qbittorrent_client()
+        entries = await arriving.arrivingEntries(pool, client, mediaType, mediaId)
+    conn = lease.conn
     visible = await arriving.visibleEntries(conn, viewer.profile, entries, viewer.canView)
     return {
         "entries": visible,
@@ -220,11 +222,12 @@ def _readiness(state: Dict[str, Any]) -> Dict[str, Any]:
 async def preparePartial(
     body: PartialTarget,
     currentUser: UserWithPermissions = Depends(get_current_user),
-    conn: asyncpg.Connection = Depends(get_db),
+    lease: ConnectionLease = Depends(get_lease),
 ) -> Dict[str, Any]:
-    await _partialAllowed(conn, currentUser, body)
+    await _partialAllowed(lease.conn, currentUser, body)
+    await lease.release()
     try:
-        state = await partial.prepare(conn, await get_qbittorrent_client(), body.mediaType, body.mediaId)
+        state = await partial.prepare(await get_pool(), await get_qbittorrent_client(), body.mediaType, body.mediaId)
     except partial.PartialError as error:
         raise _partialError(error)
     return _readiness(state)
@@ -274,17 +277,19 @@ async def createPartialSession(
     body: PartialSessionRequest,
     request: Request,
     currentUser: UserWithPermissions = Depends(get_current_user),
-    conn: asyncpg.Connection = Depends(get_db),
+    lease: ConnectionLease = Depends(get_lease),
 ) -> Dict[str, Any]:
     """
     Start a play session on the file of a release that is still downloading, in the shape of
     POST /playback/sessions with partial added. Text subtitles inside the file are read from
     the part that has arrived, see partialSubtitleLinks. 409 while not enough of the file is present.
     """
-    profile = await _partialAllowed(conn, currentUser, body)
+    profile = await _partialAllowed(lease.conn, currentUser, body)
+    # The download client and the probe answer in their own time, so neither holds a connection.
+    await lease.release()
     client = await get_qbittorrent_client()
     try:
-        state = await partial.prepare(conn, client, body.mediaType, body.mediaId)
+        state = await partial.prepare(await get_pool(), client, body.mediaType, body.mediaId)
     except partial.PartialError as error:
         raise _partialError(error)
     if not state["ready"]:
@@ -306,6 +311,7 @@ async def createPartialSession(
 
     audio = playbackRoutes.chooseAudio(streams, body.audioStreamIndex, profile.get("audio_language"))
     subtitles = await partialSubtitles(client, state, streams, path)
+    conn = await lease.acquire()
     subtitle = playbackRoutes.chooseSubtitle(
         subtitles,
         body.subtitleStreamIndex,
@@ -473,7 +479,7 @@ async def partialStatus(
     playSessionId: str,
     request: Request,
     currentUser: Optional[UserWithPermissions] = Depends(optionalCurrentUser),
-    conn: asyncpg.Connection = Depends(get_db),
+    conn: asyncpg.Pool = Depends(get_statement_db),
 ) -> Dict[str, Any]:
     """
     How far the release of a partial session is, keeping the stream service's view of the file
@@ -514,7 +520,7 @@ async def subtitleOffsetHints(
     request: Request,
     playSessionId: str = Query(..., min_length=36, max_length=36),
     currentUser: Optional[UserWithPermissions] = Depends(optionalCurrentUser),
-    conn: asyncpg.Connection = Depends(get_db),
+    conn: asyncpg.Pool = Depends(get_statement_db),
 ) -> Dict[str, Any]:
     """The delay mesh members agree on for each subtitle track of the session's file, by track key."""
     record = await playbackRoutes.authorizedRecord(request, playSessionId, currentUser)

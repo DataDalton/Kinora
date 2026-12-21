@@ -90,43 +90,44 @@ async def create_notification(
     severity: str = SEVERITY_INFO,
     data: Optional[Dict[str, Any]] = None,
     dedup_window_seconds: Optional[int] = None,
+    conn=None,
 ) -> Optional[Dict[str, Any]]:
     """
     Create a notification (persist + push). When dedup_window_seconds is set, a
     notification of the same type created within that window is skipped so a
-    recurring condition does not spam the list.
+    recurring condition does not spam the list. A caller that holds a connection passes
+    it as conn, so storing the notification takes no second one.
     """
     try:
-        pool = await get_pool()
-        async with pool.acquire() as conn:
-            if dedup_window_seconds:
-                existing = await conn.fetchval(
-                    """
-                    SELECT 1 FROM notifications
-                    WHERE type = $1 AND created_at > NOW() - ($2 * INTERVAL '1 second')
-                    LIMIT 1
-                    """,
-                    type,
-                    dedup_window_seconds,
-                )
-                if existing:
-                    return None
-
-            row = await conn.fetchrow(
+        db = conn if conn is not None else await get_pool()
+        if dedup_window_seconds:
+            existing = await db.fetchval(
                 """
-                INSERT INTO notifications (type, severity, title, message, data, url)
-                VALUES ($1, $2, $3, $4, $5::jsonb, $6)
-                RETURNING *
+                SELECT 1 FROM notifications
+                WHERE type = $1 AND created_at > NOW() - ($2 * INTERVAL '1 second')
+                LIMIT 1
                 """,
                 type,
-                severity,
-                title,
-                message,
-                # The pool registers a jsonb codec, so the dict is passed directly.
-                # json.dumps here would double-encode it into a JSON string scalar.
-                data,
-                notificationUrl(type, data),
+                dedup_window_seconds,
             )
+            if existing:
+                return None
+
+        row = await db.fetchrow(
+            """
+            INSERT INTO notifications (type, severity, title, message, data, url)
+            VALUES ($1, $2, $3, $4, $5::jsonb, $6)
+            RETURNING *
+            """,
+            type,
+            severity,
+            title,
+            message,
+            # The pool registers a jsonb codec, so the dict is passed directly.
+            # json.dumps here would double-encode it into a JSON string scalar.
+            data,
+            notificationUrl(type, data),
+        )
     except Exception as e:
         logger.warning(f"Failed to create notification '{title}': {e}")
         return None
@@ -140,7 +141,7 @@ async def create_notification(
     except Exception as e:
         logger.debug(f"Failed to push notification: {e}")
 
-    await _queueWebPush(notification)
+    await _queueWebPush(notification, conn)
 
     return notification
 
@@ -153,6 +154,7 @@ async def notifyUser(
     message: Optional[str] = None,
     severity: str = SEVERITY_INFO,
     data: Optional[Dict[str, Any]] = None,
+    conn=None,
 ) -> Dict[str, Any]:
     """
     Send a notice to one user. The stored list is shared by everyone who manages
@@ -182,7 +184,7 @@ async def notifyUser(
         )
     except Exception as e:
         logger.debug(f"Failed to push the notice to user {userId}. {e}")
-    await _queueWebPush(notification)
+    await _queueWebPush(notification, conn)
     return notification
 
 
@@ -211,23 +213,23 @@ async def announceDownload(conn, mediaType: str, mediaId: int, torrentHash: str,
             message=release,
             severity=SEVERITY_INFO,
             data={"media_type": mediaType, "media_id": mediaId, "poster": item["poster"]},
+            conn=conn,
         )
     except Exception as e:
         logger.warning(f"Could not announce the download of {mediaType} {mediaId}. {e}")
 
 
-async def _queueWebPush(notification: Dict[str, Any]) -> None:
+async def _queueWebPush(notification: Dict[str, Any], conn=None) -> None:
     """
     Hand the notification to the Web Push worker task. Skipped when no device has push
-    enabled, so instances without subscriptions never enqueue anything.
+    enabled, so instances without subscriptions never enqueue anything. The check reads
+    through conn when the caller holds one.
     """
     try:
         from app.services.web_push import hasEnabledSubscriptions
 
-        pool = await get_pool()
-        async with pool.acquire() as conn:
-            if not await hasEnabledSubscriptions(conn):
-                return
+        if not await hasEnabledSubscriptions(conn if conn is not None else await get_pool()):
+            return
 
         from app.tasks.push_delivery import deliverPushNotification
 

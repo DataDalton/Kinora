@@ -14,6 +14,7 @@ import {
 import type { ImportQueueItem, ImportSuggestion } from "@/types/downloads";
 import { formatBytes } from "@/lib/format";
 import { pageWidthClass } from "@/lib/pageLayout";
+import { withCleanup } from "@/lib/withCleanup";
 
 function ImportRow({
 	item,
@@ -41,33 +42,43 @@ function ImportRow({
 		failureTitle: string,
 	) => {
 		setBusy(true);
-		try {
-			await fn();
-			onChanged();
-			toast.success(successTitle, { description: fileName });
-		} catch (err: unknown) {
-			toast.error(failureTitle, {
-				description: [
-					fileName,
-					err instanceof Error ? err.message : undefined,
-				]
-					.filter(Boolean)
-					.join(". "),
-			});
-		} finally {
-			setBusy(false);
-		}
+		await withCleanup(
+			async () => {
+				try {
+					await fn();
+					onChanged();
+					toast.success(successTitle, { description: fileName });
+				} catch (err: unknown) {
+					toast.error(failureTitle, {
+						description: [
+							fileName,
+							err instanceof Error ? err.message : undefined,
+						]
+							.filter(Boolean)
+							.join(". "),
+					});
+				}
+			},
+			() => {
+				setBusy(false);
+			},
+		);
 	};
 
 	const loadSuggestions = async () => {
 		setLoadingSuggest(true);
-		try {
-			setSuggestions(await suggestImportMatches(item.id));
-		} catch {
-			setSuggestions([]);
-		} finally {
-			setLoadingSuggest(false);
-		}
+		await withCleanup(
+			async () => {
+				try {
+					setSuggestions(await suggestImportMatches(item.id));
+				} catch {
+					setSuggestions([]);
+				}
+			},
+			() => {
+				setLoadingSuggest(false);
+			},
+		);
 	};
 
 	return (

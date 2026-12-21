@@ -73,6 +73,7 @@ async def noteImport(
                 None,
                 SEVERITY_SUCCESS,
                 {"media_type": mediaType, "media_id": mediaId},
+                conn=conn,
             )
     except Exception as e:
         logger.warning(f"Could not send the ready to play notification for {mediaType} {mediaId}. {e}")

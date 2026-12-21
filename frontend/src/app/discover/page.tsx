@@ -48,6 +48,19 @@ const SEARCH_DELAY_MS = 500;
 const SEARCH_FIELD_CLASS =
 	"w-full flex items-center justify-between gap-2 px-4 py-3 bg-card border-2 border-border rounded-lg hover:border-primary/50 focus:outline-none focus:border-primary transition-colors font-medium cursor-pointer";
 
+// Every row is gated on its own tab, so opening the page loads only what is visible
+// instead of every row for every media type at once.
+function useDiscoverQuery(key: string[], url: string, enabled: boolean) {
+	return useQuery({
+		queryKey: ["discover", ...key],
+		queryFn: async () => {
+			const response = await api.get(url);
+			return response.data;
+		},
+		enabled,
+	});
+}
+
 function DiscoverPageContent() {
 	const router = useRouter();
 	const searchParams = useSearchParams();
@@ -132,18 +145,6 @@ function DiscoverPageContent() {
 			{ scroll: false },
 		);
 	};
-
-	// Every row is gated on its own tab, so opening the page loads only what is visible
-	// instead of every row for every media type at once.
-	const useDiscoverQuery = (key: string[], url: string, enabled: boolean) =>
-		useQuery({
-			queryKey: ["discover", ...key],
-			queryFn: async () => {
-				const response = await api.get(url);
-				return response.data;
-			},
-			enabled,
-		});
 
 	const onDiscover = !searching && activeTab === "discover";
 	const onAnime = !searching && activeTab === "anime";

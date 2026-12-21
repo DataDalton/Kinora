@@ -18,6 +18,7 @@ import { listSources, reAddSource } from "@/lib/api/downloads";
 import type { SourceItem } from "@/types/downloads";
 import { pageWidthClass } from "@/lib/pageLayout";
 import { parseUtc } from "@/lib/format";
+import { withCleanup } from "@/lib/withCleanup";
 
 export default function SourceArchivePage() {
 	const { hasPermission } = usePermissions();
@@ -39,24 +40,29 @@ export default function SourceArchivePage() {
 	const handleReAdd = async (source: SourceItem) => {
 		setBusyId(source.id);
 		const releaseTitle = source.torrent_title ?? undefined;
-		try {
-			await reAddSource(source.id);
-			toast.success("Re-added to download client", {
-				description: releaseTitle,
-			});
-			refetch();
-		} catch (err: unknown) {
-			toast.error("Couldn't re-add to download client", {
-				description: [
-					releaseTitle,
-					err instanceof Error ? err.message : undefined,
-				]
-					.filter(Boolean)
-					.join(". "),
-			});
-		} finally {
-			setBusyId(null);
-		}
+		await withCleanup(
+			async () => {
+				try {
+					await reAddSource(source.id);
+					toast.success("Re-added to download client", {
+						description: releaseTitle,
+					});
+					refetch();
+				} catch (err: unknown) {
+					toast.error("Couldn't re-add to download client", {
+						description: [
+							releaseTitle,
+							err instanceof Error ? err.message : undefined,
+						]
+							.filter(Boolean)
+							.join(". "),
+					});
+				}
+			},
+			() => {
+				setBusyId(null);
+			},
+		);
 	};
 
 	return (

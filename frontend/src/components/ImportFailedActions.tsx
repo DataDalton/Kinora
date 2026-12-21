@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ExternalLink, Loader2, RotateCcw } from "lucide-react";
 import { api } from "@/lib/api";
+import { DOWNLOAD_HISTORY_KEY } from "@/lib/historyStatuses";
 import { useToast } from "@/components/toast/ToastProvider";
 import { usePermissions } from "@/contexts/PermissionContext";
 import { apiErrorMessage } from "@/lib/apiError";
@@ -44,6 +45,7 @@ export default function ImportFailedActions({
 			});
 			queryClient.invalidateQueries({ queryKey: ["download-history"] });
 			queryClient.invalidateQueries({ queryKey: ["history"] });
+			queryClient.invalidateQueries({ queryKey: DOWNLOAD_HISTORY_KEY });
 		},
 		onError: (error: any) => {
 			toast.error("Couldn't retry import", {

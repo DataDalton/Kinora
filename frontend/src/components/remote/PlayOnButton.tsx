@@ -30,6 +30,7 @@ import {
 import { useRemotePresence } from "@/lib/remote/RemotePresenceContext";
 import type { RemoteDevice } from "@/lib/remote/types";
 import { useRemoteDevices } from "@/lib/remote/useRemoteDevices";
+import { withCleanup } from "@/lib/withCleanup";
 // The menu and the remote show only after the button is pressed, so their code loads then.
 const PlayOnMenu = dynamic(() => import("./PlayOnMenu"), { ssr: false });
 const RemoteControlView = dynamic(() => import("./RemoteControlView"), {
@@ -134,20 +135,26 @@ export default function PlayOnButton({
 		setError(null);
 		if (item) {
 			setBusy(true);
-			try {
-				await sendRemoteCommand(device.deviceId, {
-					command: "load",
-					mediaType: item.mediaType,
-					mediaId: item.mediaId,
-					position: Math.max(0, item.getPosition()),
-					fromDeviceId: remote.presence.deviceId,
-				});
-			} catch (failure) {
-				setError(describeRemoteError(failure));
-				return;
-			} finally {
-				setBusy(false);
-			}
+			const { presence } = remote;
+			const sent = await withCleanup(
+				async () => {
+					try {
+						await sendRemoteCommand(device.deviceId, {
+							command: "load",
+							mediaType: item.mediaType,
+							mediaId: item.mediaId,
+							position: Math.max(0, item.getPosition()),
+							fromDeviceId: presence.deviceId,
+						});
+						return true;
+					} catch (failure) {
+						setError(describeRemoteError(failure));
+						return false;
+					}
+				},
+				() => setBusy(false),
+			);
+			if (!sent) return;
 			onHandoff?.();
 		}
 		setMenuOpen(false);
@@ -158,27 +165,33 @@ export default function PlayOnButton({
 		if (!item) return;
 		setError(null);
 		setBusy(true);
-		try {
-			const started = await startCasting({
-				mediaType: item.mediaType,
-				mediaId: item.mediaId,
-				position: Math.max(0, item.getPosition()),
-				audioIndex: item.audioIndex,
-				subtitleIndex: item.subtitleIndex,
-			});
-			onHandoff?.();
-			setMenuOpen(false);
-			setController(started);
-		} catch (failure) {
-			if (failure instanceof CastError && failure.cancelled) return;
-			setError(
-				failure instanceof Error
-					? failure.message
-					: "Casting could not start.",
-			);
-		} finally {
-			setBusy(false);
-		}
+		await withCleanup(
+			async () => {
+				try {
+					const started = await startCasting({
+						mediaType: item.mediaType,
+						mediaId: item.mediaId,
+						position: Math.max(0, item.getPosition()),
+						audioIndex: item.audioIndex,
+						subtitleIndex: item.subtitleIndex,
+					});
+					onHandoff?.();
+					setMenuOpen(false);
+					setController(started);
+				} catch (failure) {
+					if (failure instanceof CastError && failure.cancelled)
+						return;
+					setError(
+						failure instanceof Error
+							? failure.message
+							: "Casting could not start.",
+					);
+				}
+			},
+			() => {
+				setBusy(false);
+			},
+		);
 	};
 
 	const airPlay = () => {

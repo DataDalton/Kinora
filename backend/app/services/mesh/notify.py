@@ -34,9 +34,17 @@ def _who(name: Optional[str], key: str) -> str:
     return name or f"Instance {key[:8]}"
 
 
-async def _notify(type: str, title: str, message: str, severity: str, window: int, data: Dict[str, Any]) -> bool:
+async def _notify(
+    conn: asyncpg.Connection, type: str, title: str, message: str, severity: str, window: int, data: Dict[str, Any]
+) -> bool:
     created = await create_notification(
-        type=type[:50], title=title, message=message, severity=severity, data=data, dedup_window_seconds=window
+        type=type[:50],
+        title=title,
+        message=message,
+        severity=severity,
+        data=data,
+        dedup_window_seconds=window,
+        conn=conn,
     )
     return created is not None
 
@@ -67,6 +75,7 @@ async def memberEvents(conn: asyncpg.Connection, meshId: int, selfKey: str, even
             if key == selfKey or joinedAt is None or event.get("created", 0) < joinedAt:
                 continue
             sent += await _notify(
+                conn,
                 f"mesh_joined_{meshId}_{key[:12]}",
                 f"{_who(event.get('name'), key)} joined {mesh['name']}",
                 "A new instance joined the mesh with an invite.",
@@ -77,6 +86,7 @@ async def memberEvents(conn: asyncpg.Connection, meshId: int, selfKey: str, even
         elif event["event"] in ("removed", "revoked_self"):
             if key == selfKey:
                 sent += await _notify(
+                    conn,
                     f"mesh_self_removed_{meshId}",
                     f"This instance was removed from {mesh['name']}",
                     "It no longer shares with that mesh. Joining again needs a new invite.",
@@ -87,6 +97,7 @@ async def memberEvents(conn: asyncpg.Connection, meshId: int, selfKey: str, even
                 continue
             ended = event["event"] == "revoked_self"
             sent += await _notify(
+                conn,
                 f"mesh_removed_{meshId}_{key[:12]}",
                 f"{_who(event.get('name'), key)} {'ended its key in' if ended else 'was removed from'} {mesh['name']}",
                 (
@@ -106,6 +117,7 @@ async def joinFailed(conn: asyncpg.Connection, meshId: int, reason: str) -> bool
     if name is None:
         return False
     return await _notify(
+        conn,
         f"mesh_join_failed_{meshId}",
         f"Could not join {name}",
         f"Kinora keeps trying. {reason}"[:500],
@@ -120,6 +132,7 @@ async def inviteUsedUp(conn: asyncpg.Connection, meshId: int, inviteId: int) -> 
     if name is None:
         return False
     return await _notify(
+        conn,
         f"mesh_invite_used_{inviteId}",
         f"An invite to {name} was used up",
         "Every use of the invite was taken. Create a new one to invite more instances.",

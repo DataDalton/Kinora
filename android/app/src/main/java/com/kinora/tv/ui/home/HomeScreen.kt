@@ -26,6 +26,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -61,6 +62,8 @@ import com.kinora.tv.ui.components.restore
 import com.kinora.tv.ui.icons.LucideIcons
 import com.kinora.tv.ui.theme.KinoraColors
 import com.kinora.tv.ui.theme.Overscan
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
 /** The Watch home, with a backdrop of the focused title, Play something, and the rows. */
@@ -75,7 +78,7 @@ fun HomeScreen(viewModel: HomeViewModel, onNavigate: (NavTarget) -> Unit) {
     WatchScaffold(
         TopSection.Home,
         listState.pageScroll(),
-        background = { Backdrop(ImageUrls.watchImage(focused?.backdropPath ?: focused?.posterPath, ImageUrls.BACKDROP)) },
+        background = { FocusedBackdrop { focused } },
     ) {
         when (val rows = state.rows) {
             LoadState.Loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { LoadingIndicator() }
@@ -87,7 +90,7 @@ fun HomeScreen(viewModel: HomeViewModel, onNavigate: (NavTarget) -> Unit) {
                 state = state,
                 profile = profile,
                 listState = listState,
-                focused = focused,
+                focused = { focused },
                 onFocused = { focused = it },
                 viewModel = viewModel,
             )
@@ -95,13 +98,29 @@ fun HomeScreen(viewModel: HomeViewModel, onNavigate: (NavTarget) -> Unit) {
     }
 }
 
+/** The backdrop of the focused title. It changes once the focus rests, so moving along a row loads none on the way. */
+@Composable
+private fun FocusedBackdrop(focused: () -> WatchCard?) {
+    var rested by remember { mutableStateOf<WatchCard?>(null) }
+    LaunchedEffect(Unit) {
+        snapshotFlow(focused).collectLatest { card ->
+            if (rested != null) delay(BACKDROP_REST_MILLIS)
+            rested = card
+        }
+    }
+    Backdrop(ImageUrls.watchImage(rested?.backdropPath ?: rested?.posterPath, ImageUrls.BACKDROP))
+}
+
+private const val BACKDROP_REST_MILLIS = 250L
+
+/** The home's rows. focused is read only by the line naming the focused title, so a focus move leaves the rows alone. */
 @Composable
 private fun HomeRows(
     rows: List<HomeRow>,
     state: HomeState,
     profile: ViewerProfile?,
     listState: LazyListState,
-    focused: WatchCard?,
+    focused: () -> WatchCard?,
     onFocused: (WatchCard) -> Unit,
     viewModel: HomeViewModel,
 ) {
@@ -115,15 +134,16 @@ private fun HomeRows(
         verticalArrangement = Arrangement.spacedBy(28.dp),
     ) {
         item(key = "hero") {
+            val card = focused()
             Column(Modifier.padding(horizontal = Overscan.horizontal).fillMaxWidth(0.55f)) {
                 Text(
-                    focused?.title ?: "Watch",
+                    card?.title ?: "Watch",
                     style = MaterialTheme.typography.displaySmall,
                     color = KinoraColors.Text,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                val detailLine = listOfNotNull(focused?.show?.title, focused?.subtitle, focused?.year?.toString()).joinToString("  ")
+                val detailLine = listOfNotNull(card?.show?.title, card?.subtitle, card?.year?.toString()).joinToString("  ")
                 if (detailLine.isNotEmpty()) {
                     Text(detailLine, style = MaterialTheme.typography.titleMedium, color = KinoraColors.Muted, maxLines = 1)
                 }

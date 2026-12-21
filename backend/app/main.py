@@ -1,12 +1,12 @@
 import asyncio
 from contextlib import asynccontextmanager
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 
 from app.core.config import settings
-from app.db import init_pool, close_pool
+from app.db import ApiPool, PoolTimeout, init_pool, close_pool
 from app.core.http_client import close_http_client
 from app.api.v1.router import api_router
 from app.core.integer_range import installIntegerRangeHandlers
@@ -41,7 +41,7 @@ class ForwardedProtoMiddleware:
 async def lifespan(app: FastAPI):
     """Application lifespan handler for startup and shutdown events."""
     # Initialize database connection pool (connects to PgBouncer)
-    await init_pool()
+    await init_pool(ApiPool)
     # The system groups take their names, colors and descriptions from app.core.permissions.
     from app.core.permissions import syncSystemGroups
     from app.db import get_pool
@@ -140,6 +140,16 @@ app.include_router(api_router, prefix="/api/v1")
 
 # Oversized integer ids answer 404 or 422 instead of failing in asyncpg with a 500.
 installIntegerRangeHandlers(app)
+
+
+@app.exception_handler(PoolTimeout)
+async def databaseBusy(request: Request, error: PoolTimeout):
+    """Every database connection stayed in use for the whole wait."""
+    return JSONResponse(
+        status_code=503,
+        content={"detail": "The server is busy. Try again in a moment."},
+        headers={"Retry-After": "5"},
+    )
 
 
 @app.get("/health")

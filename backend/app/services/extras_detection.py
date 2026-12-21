@@ -168,6 +168,16 @@ def isExtraUnder(path: str, root: str) -> bool:
     return kindOf(parts[:-1], parts[-1]) is not None
 
 
+def countVideos(folder: str) -> int:
+    """How many videos a title's folder holds, extras left out. Walks the disk, so handlers run it in a thread."""
+    return sum(
+        1
+        for root, _, files in os.walk(folder)
+        for name in files
+        if isVideo(name) and not isExtraUnder(os.path.join(root, name), folder)
+    )
+
+
 def isExcludedVersion(fileName: str) -> bool:
     """True for a video in an item or season folder that is never a version of the main file, an extra or a sample."""
     return isExtraName(fileName) or isSample(fileName)

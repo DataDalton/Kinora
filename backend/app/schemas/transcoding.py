@@ -163,6 +163,13 @@ class TranscodingJobResponse(CamelModel):
     updated_at: datetime
 
 
+class TranscodingJobPage(CamelModel):
+    """Part of the transcoding jobs and how many there are in all"""
+
+    items: List[TranscodingJobResponse]
+    total: int
+
+
 class TranscodingRuleCreate(CamelModel):
     """Create transcoding rule"""
 

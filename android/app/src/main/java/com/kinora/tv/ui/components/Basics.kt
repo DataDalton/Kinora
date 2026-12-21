@@ -30,10 +30,10 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextAlign
@@ -85,7 +85,7 @@ private const val FOCUS_FRAME_ATTEMPTS = 10
 @Composable
 fun LoadingIndicator(modifier: Modifier = Modifier, size: Dp = 48.dp) {
     val transition = rememberInfiniteTransition(label = "spinner")
-    val angle by transition.animateFloat(
+    val angle = transition.animateFloat(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(tween(durationMillis = 900, easing = LinearEasing), RepeatMode.Restart),
@@ -95,7 +95,7 @@ fun LoadingIndicator(modifier: Modifier = Modifier, size: Dp = 48.dp) {
         imageVector = LucideIcons.LoaderCircle,
         contentDescription = "Loading",
         tint = KinoraColors.Muted,
-        modifier = modifier.size(size).rotate(angle),
+        modifier = modifier.size(size).graphicsLayer { rotationZ = angle.value },
     )
 }
 

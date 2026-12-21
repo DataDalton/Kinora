@@ -113,7 +113,7 @@ async def test_publishing_markers_and_delays_keeps_private_releases_out(txConn, 
 
     from app.services.mesh import identity as identityModule
 
-    async def ownerIdentity(create=False):
+    async def ownerIdentity(create=False, conn=None):
         return owner
 
     original = identityModule.loadIdentity

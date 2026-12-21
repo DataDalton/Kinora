@@ -247,10 +247,10 @@ fun pictureItems(state: PlayerUiState, viewModel: PlayerMenuActions): List<MenuI
 }
 
 /** Frame step. OK on a row steps once, and left and right step back and forward on either row. */
-fun frameStepItems(state: PlayerUiState, viewModel: PlayerMenuActions): List<MenuItem> = buildList {
+fun frameStepItems(state: PlayerUiState, time: PlaybackTime, viewModel: PlayerMenuActions): List<MenuItem> = buildList {
     val fps = FrameStep.fps(state.session?.video?.frameRate)
-    val frame = FrameStep.frameAt((state.position * 1000).toLong(), fps)
-    val where = if (state.playing) "Steps pause playback" else "Paused at ${formatTimecode(state.position)} · frame $frame"
+    val frame = FrameStep.frameAt((time.position * 1000).toLong(), fps)
+    val where = if (state.playing) "Steps pause playback" else "Paused at ${formatTimecode(time.position)} · frame $frame"
     add(MenuItem(where, "Left and right step one frame at ${"%.3f".format(fps).trimEnd('0').trimEnd('.')} frames a second", heading = true))
     add(MenuItem("Next frame", icon = LucideIcons.ChevronRight, adjust = viewModel::stepFrame) { viewModel.stepFrame(1) })
     add(MenuItem("Previous frame", icon = PlayerIcons.ChevronLeft, adjust = viewModel::stepFrame) { viewModel.stepFrame(-1) })

@@ -42,6 +42,7 @@ import {
 import Link from "next/link";
 import { formatClock } from "@/lib/format";
 import { ListeningPanel } from "@/components/music/ItemListening";
+import { withCleanup } from "@/lib/withCleanup";
 
 interface Track {
 	id: number;
@@ -230,39 +231,46 @@ export default function TrackDetailPage() {
 		};
 		preview.stop();
 		setQueueLoading(true);
-		try {
-			const response = await api.get(
-				`/music/albums/${track.album_id}/tracks`,
-			);
-			const albumTracks = (response.data ?? []) as Array<{
-				id: number;
-				title: string;
-				duration: number;
-				has_file: boolean;
-				artist_name: string;
-			}>;
-			const owned = albumTracks.filter((item) => item.has_file);
-			const start = owned.findIndex((item) => item.id === track.id);
-			if (start < 0) {
-				musicPlayer.playQueue([single]);
-				return;
-			}
-			musicPlayer.playQueue(
-				owned.map((item) => ({
-					id: item.id,
-					title: item.title,
-					artist: item.artist_name || track.artist_name,
-					album: track.album_title,
-					artworkUrl,
-					duration: item.duration,
-				})),
-				start,
-			);
-		} catch {
-			musicPlayer.playQueue([single]);
-		} finally {
-			setQueueLoading(false);
-		}
+		await withCleanup(
+			async () => {
+				try {
+					const response = await api.get(
+						`/music/albums/${track.album_id}/tracks`,
+					);
+					const albumTracks = (response.data ?? []) as Array<{
+						id: number;
+						title: string;
+						duration: number;
+						has_file: boolean;
+						artist_name: string;
+					}>;
+					const owned = albumTracks.filter((item) => item.has_file);
+					const start = owned.findIndex(
+						(item) => item.id === track.id,
+					);
+					if (start < 0) {
+						musicPlayer.playQueue([single]);
+						return;
+					}
+					musicPlayer.playQueue(
+						owned.map((item) => ({
+							id: item.id,
+							title: item.title,
+							artist: item.artist_name || track.artist_name,
+							album: track.album_title,
+							artworkUrl,
+							duration: item.duration,
+						})),
+						start,
+					);
+				} catch {
+					musicPlayer.playQueue([single]);
+				}
+			},
+			() => {
+				setQueueLoading(false);
+			},
+		);
 	};
 
 	const handleDeleteConfirm = (deleteFiles: boolean) => {

@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Ban, Loader2 } from "lucide-react";
 import { api } from "@/lib/api";
+import { DOWNLOAD_HISTORY_KEY } from "@/lib/historyStatuses";
 import { useToast } from "@/components/toast/ToastProvider";
 import { usePermissions } from "@/contexts/PermissionContext";
 import { apiErrorMessage } from "@/lib/apiError";
@@ -51,6 +52,7 @@ export default function BlocklistActions({
 			queryClient.invalidateQueries({ queryKey: ["blocklist"] });
 			queryClient.invalidateQueries({ queryKey: ["download-history"] });
 			queryClient.invalidateQueries({ queryKey: ["history"] });
+			queryClient.invalidateQueries({ queryKey: DOWNLOAD_HISTORY_KEY });
 		},
 		onError: (error: any, searchAgain) => {
 			toast.error("Couldn't blocklist release", {

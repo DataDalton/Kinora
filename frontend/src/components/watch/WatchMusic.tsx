@@ -1,9 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import {
 	Disc3,
 	ListMusic,
@@ -12,6 +12,7 @@ import {
 	X,
 	type LucideIcon,
 } from "lucide-react";
+import { useCardPages } from "@/hooks/useCardPages";
 import SelectDropdown, { type SelectOption } from "@/components/SelectDropdown";
 import {
 	BROWSE_QUERY_KEY,
@@ -166,17 +167,17 @@ function AlbumsTab({
 	);
 }
 
-function ArtistTile({
+const ArtistTile = memo(function ArtistTile({
 	artist,
 	onOpen,
 }: {
 	artist: BrowseArtist;
-	onOpen: () => void;
+	onOpen: (id: number) => void;
 }) {
 	return (
 		<button
 			type="button"
-			onClick={onOpen}
+			onClick={() => onOpen(artist.id)}
 			className="watch-focus group flex-shrink-0 text-center rounded-xl p-2 transition cursor-pointer hover:bg-white/5"
 			style={{ width: POSTER_CARD_WIDTH }}
 			aria-label={`${artist.name}, ${artist.albumCount} ${artist.albumCount === 1 ? "album" : "albums"}`}
@@ -208,7 +209,7 @@ function ArtistTile({
 			</span>
 		</button>
 	);
-}
+});
 
 function ArtistsTab({
 	onOpenArtist,
@@ -227,17 +228,10 @@ function ArtistsTab({
 		queryFn: () => getBrowseOptions("albums"),
 		staleTime: 60_000,
 	});
-	const query = useInfiniteQuery({
-		queryKey: [BROWSE_QUERY_KEY, "artists", settings.sort, settings.genres],
-		queryFn: ({ pageParam }) =>
-			getBrowseArtists(settings.sort, settings.genres, pageParam),
-		initialPageParam: 0,
-		getNextPageParam: (lastPage, pages) =>
-			lastPage.more
-				? pages.reduce((count, page) => count + page.items.length, 0)
-				: undefined,
-		staleTime: 30_000,
-	});
+	const query = useCardPages(
+		[BROWSE_QUERY_KEY, "artists", settings.sort, settings.genres],
+		(offset) => getBrowseArtists(settings.sort, settings.genres, offset),
+	);
 	const { hasNextPage, isFetchingNextPage, fetchNextPage } = query;
 	const sentinelRef = useLoadMore(Boolean(hasNextPage), () => {
 		if (!isFetchingNextPage) void fetchNextPage();
@@ -284,12 +278,12 @@ function ArtistsTab({
 	} else {
 		body = (
 			<>
-				<div className="flex flex-wrap gap-4">
+				<div className="flex flex-wrap gap-4 watch-grid watch-grid-square">
 					{artists.map((artist) => (
 						<ArtistTile
 							key={artist.id}
 							artist={artist}
-							onOpen={() => onOpenArtist(artist.id)}
+							onOpen={onOpenArtist}
 						/>
 					))}
 				</div>

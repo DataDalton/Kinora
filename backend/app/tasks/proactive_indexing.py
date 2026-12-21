@@ -19,8 +19,8 @@ async def async_run_proactive_indexing():
     status = "success"
     try:
         pool = await get_pool()
-        async with pool.acquire() as conn:
-            summary = await proactive.runOnce(conn)
+        # The pool, so no connection is held while lists are read or titles are searched.
+        summary = await proactive.runOnce(pool)
         if summary.get("status") == "ok" and (summary["searched"] or summary["recent"]):
             print(
                 f"Proactive indexing searched {summary['searched']} title(s) and found {summary['recent']} "

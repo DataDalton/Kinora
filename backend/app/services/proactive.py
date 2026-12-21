@@ -39,7 +39,7 @@ import datetime
 import logging
 import math
 import random
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, Union
 
 import asyncpg
 
@@ -47,6 +47,7 @@ from app.services import media_types
 from app.services.mesh.records import PROACTIVE_TYPES
 from app.services.release_index import normalizeTitle
 from app.core.clock import utcNowNaive
+from app.db.connection import oneConnection
 
 logger = logging.getLogger("kinora.proactive")
 
@@ -337,7 +338,7 @@ async def recentlySearched(conn: asyncpg.Connection, query: str, mediaType: str)
 
 
 async def runOnce(
-    conn: asyncpg.Connection,
+    conn: Union[asyncpg.Connection, asyncpg.Pool],
     now: Optional[datetime.datetime] = None,
     sources: Any = None,
     searcher: Optional[Searcher] = None,
@@ -351,6 +352,8 @@ async def runOnce(
     One step of proactive indexing. Builds the month's list when needed and searches the
     titles this instance owns that the part of the month gone by calls for. Returns a summary.
     sitesFor names the built-in indexers a media type is searched on, defaultIndexers unless given.
+    conn is a connection or the pool. With the pool no connection is held while lists are read from
+    the providers, between searches or during a search.
     """
     from app.services.mesh import globaluse, work
 
@@ -464,7 +467,9 @@ async def runOnce(
                 for name, count in checked.items():
                     summary["spot_checks"][name] += count
             if cache["share"]:
-                shared = await globaluse.publishSearch(conn, None, digest, collect)
+                # Publishing writes in transactions, so it runs on one connection.
+                async with oneConnection(conn) as publishConn:
+                    shared = await globaluse.publishSearch(publishConn, None, digest, collect)
                 summary["global_shared"] += shared["searches"]
         await _mark(conn, month, title["title_key"], "searched", results)
         summary["searched"] += 1

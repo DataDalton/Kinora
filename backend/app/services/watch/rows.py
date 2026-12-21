@@ -13,7 +13,7 @@ largest genres of the library.
 import asyncio
 import time
 from datetime import timedelta
-from typing import Any, Awaitable, Callable, Dict, List, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from app.api.v1.endpoints import calendar as calendarEndpoint
 from app.services import watch_progress
@@ -31,6 +31,9 @@ MAX_GENRE_ROWS = 6
 MAX_GENRE_TRIES = 12
 # Queries one Watch home runs at once, each on its own pool connection.
 HOME_PARALLEL_QUERIES = 4
+# Queries every Watch home of this process runs at once together, fewer than its pool has
+# connections, so other requests still get one while many homes load.
+HOME_PROCESS_QUERIES = 10
 # Unfinished items Continue Watching pages through at most.
 MAX_CONTINUE = 100
 # Series with progress Next Up looks at, most recently played first.
@@ -53,6 +56,8 @@ Page = Tuple[List[Dict[str, Any]], bool]
 
 # Genre names of each set of library tables, largest first, with the monotonic time they were read.
 _libraryGenreCache: Dict[Tuple[str, ...], Tuple[float, List[str]]] = {}
+# The limit HOME_PROCESS_QUERIES sets, with the event loop it belongs to.
+_processLimit: Optional[Tuple[asyncio.AbstractEventLoop, asyncio.Semaphore]] = None
 
 
 class RowNotFound(LookupError):
@@ -118,32 +123,6 @@ async def _startedSeries(conn, viewer: Viewer) -> List[Tuple[str, int]]:
     return [(row["series_type"], row["series_id"]) for row in rows]
 
 
-async def _episodesOf(conn, series: List[Tuple[str, int]]) -> Dict[Tuple[str, int], List[Dict[str, Any]]]:
-    """The episodes of each series in play order, read in one query per series type."""
-    episodes: Dict[Tuple[str, int], List[Dict[str, Any]]] = {key: [] for key in series}
-    showIds = [seriesId for seriesType, seriesId in series if seriesType == "show"]
-    animeIds = [seriesId for seriesType, seriesId in series if seriesType == "anime"]
-    if showIds:
-        for row in await conn.fetch(
-            "SELECT id, show_id AS series_id, season_number AS season, episode_number AS number, title, has_file, "
-            "FALSE AS absolute_numbering, episode_number AS absolute_number FROM episodes WHERE show_id = ANY($1::int[])",
-            showIds,
-        ):
-            episodes[("show", row["series_id"])].append(dict(row))
-    if animeIds:
-        for row in await conn.fetch(
-            "SELECT e.id, e.anime_id AS series_id, COALESCE(e.season_number, 1) AS season, "
-            "COALESCE(e.season_episode, e.episode_number) AS number, e.title, e.has_file, "
-            "COALESCE(a.absolute_numbering, FALSE) AS absolute_numbering, e.episode_number AS absolute_number "
-            "FROM anime_episodes e JOIN anime a ON a.id = e.anime_id WHERE e.anime_id = ANY($1::int[])",
-            animeIds,
-        ):
-            episodes[("anime", row["series_id"])].append(dict(row))
-    for key in episodes:
-        episodes[key].sort(key=watch_progress._episodeOrder)
-    return episodes
-
-
 async def nextUpRow(conn, viewer: Viewer, offset: int, limit: int) -> Page:
     """
     The next episode of each series the profile started and has not finished, most recently
@@ -152,27 +131,15 @@ async def nextUpRow(conn, viewer: Viewer, offset: int, limit: int) -> Page:
     series = await _startedSeries(conn, viewer)
     if not series:
         return [], False
-    episodesBySeries = await _episodesOf(conn, series)
-    refs = [
-        (watch_progress.SERIES_TYPES[seriesType][1], episode["id"])
-        for (seriesType, _seriesId), episodes in episodesBySeries.items()
-        for episode in episodes
+    upcoming: Dict[str, Dict[int, int]] = {}
+    for seriesType in ("show", "anime"):
+        ids = [seriesId for startedType, seriesId in series if startedType == seriesType]
+        upcoming[seriesType] = await watch_progress.nextUnstartedEpisodes(conn, viewer.profileId, seriesType, ids)
+    picked: List[Tuple[str, int]] = [
+        (watch_progress.SERIES_TYPES[seriesType][1], upcoming[seriesType][seriesId])
+        for seriesType, seriesId in series
+        if seriesId in upcoming[seriesType]
     ]
-    merged = await watch_progress._progressRows(conn, viewer.profileId, refs)
-    progressByType: Dict[str, Dict[int, Dict[str, Any]]] = {"episode": {}, "anime_episode": {}}
-    for (mediaType, mediaId), value in merged.items():
-        progressByType[mediaType][mediaId] = value
-    picked: List[Tuple[str, int]] = []
-    for seriesType, seriesId in series:
-        episodeType = watch_progress.SERIES_TYPES[seriesType][1]
-        progress = progressByType[episodeType]
-        chosen = watch_progress.pickNextEpisode(episodesBySeries[(seriesType, seriesId)], progress)
-        if chosen is None:
-            continue
-        entry = progress.get(chosen["id"])
-        if entry and watch_progress.resumeFrom(entry["position"], entry["duration"], entry["watched"]) > 0:
-            continue
-        picked.append((episodeType, chosen["id"]))
     cards = await watchCards.playableCards(conn, viewer, picked)
     ordered = [cards[ref] for ref in picked if ref in cards and cards[ref]["playable"]]
     page, more = _slice(ordered, offset, limit)
@@ -304,7 +271,14 @@ def genreSource(name: str):
 
 
 async def profileGenres(conn, viewer: Viewer, limit: int = MAX_GENRE_TRIES) -> List[str]:
-    """The genres of the titles the profile played, most played titles first."""
+    """
+    The genres of the titles the profile played, most played titles first, at most MAX_GENRE_TRIES.
+    They are read once per request, since the genre rows and the quick picks both follow them.
+    """
+    return (await viewer.once("profileGenres", lambda: _readProfileGenres(conn, viewer)))[:limit]
+
+
+async def _readProfileGenres(conn, viewer: Viewer) -> List[str]:
     types = viewer.viewTypes()
     if not types:
         return []
@@ -333,7 +307,7 @@ async def profileGenres(conn, viewer: Viewer, limit: int = MAX_GENRE_TRIES) -> L
         GROUP BY lower(name) ORDER BY count(*) DESC, lower(name) LIMIT $2
         """,
         viewer.profileId,
-        limit,
+        MAX_GENRE_TRIES,
     )
     return [row["name"] for row in rows]
 
@@ -415,23 +389,36 @@ async def rowPage(conn, viewer: Viewer, rowId: str, offset: int, limit: int) -> 
     return await source(conn, viewer, offset, min(limit, MAX_PAGE))
 
 
+def _homeProcessLimit() -> asyncio.Semaphore:
+    """The semaphore all homes of this process share. A semaphore belongs to one event loop."""
+    global _processLimit
+    loop = asyncio.get_running_loop()
+    if _processLimit is None or _processLimit[0] is not loop:
+        _processLimit = (loop, asyncio.Semaphore(HOME_PROCESS_QUERIES))
+    return _processLimit[1]
+
+
 async def _onOwnConnection(work: Callable[[Any], Awaitable[Any]], limit: asyncio.Semaphore) -> Any:
-    """Run work on a pool connection of its own, at most HOME_PARALLEL_QUERIES at once per home."""
+    """
+    Run work on a pool connection of its own, at most HOME_PARALLEL_QUERIES at once per home and
+    HOME_PROCESS_QUERIES in the process.
+    """
     from app.db import get_pool
 
-    async with limit:
+    async with limit, _homeProcessLimit():
         pool = await get_pool()
         async with pool.acquire() as own:
             return await work(own)
 
 
-async def homeRows(conn, viewer: Viewer) -> List[Dict[str, Any]]:
+async def homeRows(viewer: Viewer) -> List[Dict[str, Any]]:
     """
     Every non-empty row of the Watch home in order, each with its first page. The rows do not
     depend on each other, so their queries run side by side on separate pool connections and
     the home answers in about the time of its slowest rows rather than the sum of all of them.
     Genre rows are tried in batches, so a genre past the first MAX_GENRE_ROWS is read only when
-    an earlier one turned out empty.
+    an earlier one turned out empty. The caller holds no connection of its own while this runs,
+    since homes that each held one and waited for more would leave none for any of them.
     """
     from app.services.discovery import homeRows as discoveryRows
 
@@ -440,8 +427,8 @@ async def homeRows(conn, viewer: Viewer) -> List[Dict[str, Any]]:
     def onOwn(work):
         return _onOwnConnection(work, limit)
 
-    leading, trailing, pinned, seasonal, genres = await asyncio.gather(
-        discoveryRows.leadingRows(conn, viewer),
+    leading = discoveryRows.leadingRows()
+    trailing, pinned, seasonal, genres = await asyncio.gather(
         onOwn(lambda own: discoveryRows.trailingRows(own, viewer)),
         onOwn(lambda own: watchCollections.pinnedCollections(own, viewer)),
         onOwn(lambda own: watchCollections.seasonalCollections(own, viewer)),

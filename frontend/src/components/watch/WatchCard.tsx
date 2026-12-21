@@ -1,6 +1,12 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import {
+	memo,
+	useEffect,
+	useRef,
+	type CSSProperties,
+	type ReactNode,
+} from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Film, Music2, Play, Sparkles, Tv } from "lucide-react";
@@ -136,7 +142,8 @@ export function ProgressLine({ percent }: { percent: number | null }) {
 interface WatchCardProps {
 	card: Card;
 	variant: CardVariant;
-	// The other cards of the row, so a track card queues its neighbours.
+	// The other cards of the row, so a track card queues its neighbours. Other cards ignore
+	// it.
 	siblings?: Card[];
 }
 
@@ -178,8 +185,40 @@ function usePrefetchOnFocus(card: Card, enabled: boolean) {
 	};
 }
 
-export default function WatchCard({ card, variant, siblings }: WatchCardProps) {
+// The button of a card that plays instead of opening a page. Only these cards read the music
+// player, so a playing track leaves the others alone.
+function PlayCardButton({
+	card,
+	siblings,
+	label,
+	className,
+	style,
+	children,
+}: {
+	card: Card;
+	siblings?: Card[];
+	label: string;
+	className: string;
+	style: CSSProperties;
+	children: ReactNode;
+}) {
 	const playCard = usePlayCard();
+	const cards = siblings ?? [card];
+	return (
+		<button
+			type="button"
+			onClick={() => playCard(cards, Math.max(cards.indexOf(card), 0))}
+			className={className}
+			style={style}
+			aria-label={`Play ${label}`}
+			data-card-id={`${card.mediaType}:${card.id}`}
+		>
+			{children}
+		</button>
+	);
+}
+
+function WatchCard({ card, variant, siblings }: WatchCardProps) {
 	const spoilerFree = useSpoilerFree();
 	const wide = variant === "wide";
 	const image = wide
@@ -284,21 +323,17 @@ export default function WatchCard({ card, variant, siblings }: WatchCardProps) {
 		"watch-card block flex-shrink-0 rounded-xl p-1 cursor-pointer";
 
 	if (card.mediaType === "track" || (!target && card.playable)) {
-		const cards = siblings ?? [card];
 		return (
-			<button
-				type="button"
-				onClick={() =>
-					playCard(cards, Math.max(cards.indexOf(card), 0))
-				}
+			<PlayCardButton
+				card={card}
+				siblings={siblings}
+				label={label}
 				className={className}
 				style={style}
-				aria-label={`Play ${label}`}
-				data-card-id={`${card.mediaType}:${card.id}`}
 			>
 				{artwork}
 				{caption}
-			</button>
+			</PlayCardButton>
 		);
 	}
 	if (!target) {
@@ -332,3 +367,6 @@ export default function WatchCard({ card, variant, siblings }: WatchCardProps) {
 		</Link>
 	);
 }
+
+// A grid that grows renders only its new cards.
+export default memo(WatchCard);

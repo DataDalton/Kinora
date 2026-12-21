@@ -16,7 +16,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SnapshotMutationPolicy
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -55,6 +57,7 @@ import com.kinora.tv.ui.icons.LucideIcons
 import com.kinora.tv.ui.theme.KinoraColors
 import com.kinora.tv.ui.theme.Overscan
 import kotlinx.serialization.json.JsonObject
+import kotlin.math.floor
 
 /** The pages of the player menu. Back goes to the page that opened a page, see [parentPage], and from the main page out of the menu. */
 enum class MenuPage {
@@ -260,8 +263,34 @@ private val HDR_OPTIONS = listOf(
     "preferHdr" to ("Prefer HDR" to "HDR whenever this TV decodes it"),
 )
 
-/** The rows of a menu page for the player's current state. */
-fun menuItems(page: MenuPage, state: PlayerUiState, viewModel: PlayerMenuActions, open: (MenuPage?) -> Unit): List<MenuItem> {
+/**
+ * Treats two times as the same while the page's rows read the same at both, so the rows are made
+ * again only when one of them has something new to show.
+ */
+fun menuTimePolicy(page: MenuPage, state: PlayerUiState) = object : SnapshotMutationPolicy<PlaybackTime> {
+    private val chapters = state.session?.chapters.orEmpty()
+
+    override fun equivalent(a: PlaybackTime, b: PlaybackTime): Boolean = when (page) {
+        MenuPage.MAIN ->
+            chapterAt(chapters, a.position) == chapterAt(chapters, b.position) &&
+                SleepTimer.label(a.sleepSecondsLeft) == SleepTimer.label(b.sleepSecondsLeft)
+        MenuPage.CHAPTERS -> chapterAt(chapters, a.position) == chapterAt(chapters, b.position)
+        // Times on these pages show whole seconds.
+        MenuPage.BOOKMARKS, MenuPage.CLIP -> floor(a.position) == floor(b.position) && a.duration == b.duration
+        // The frame number shows only while paused.
+        MenuPage.FRAME_STEP -> state.playing || a.position == b.position
+        else -> true
+    }
+}
+
+/** The rows of a menu page for the player's current state and time. */
+fun menuItems(
+    page: MenuPage,
+    state: PlayerUiState,
+    viewModel: PlayerMenuActions,
+    time: PlaybackTime = PlaybackTime(),
+    open: (MenuPage?) -> Unit,
+): List<MenuItem> {
     val session = state.session ?: return emptyList()
     return when (page) {
         MenuPage.MAIN -> buildList {
@@ -296,7 +325,7 @@ fun menuItems(page: MenuPage, state: PlayerUiState, viewModel: PlayerMenuActions
                 add(MenuItem("Speed", PlayerViewModel.speedLabel(state.speed), LucideIcons.Gauge, chevron = true) { open(MenuPage.SPEED) })
             }
             if (session.chapters.isNotEmpty()) {
-                val chapter = chapterAt(session.chapters, state.position)
+                val chapter = chapterAt(session.chapters, time.position)
                 add(MenuItem("Chapters", chapter?.title, PlayerIcons.ListVideo, chevron = true) { open(MenuPage.CHAPTERS) })
             }
             if (state.isVideo && !session.listen) {
@@ -364,7 +393,7 @@ fun menuItems(page: MenuPage, state: PlayerUiState, viewModel: PlayerMenuActions
             if (state.isMusic) {
                 add(MenuItem("Lyrics", null, LucideIcons.MicVocal, chevron = true) { open(MenuPage.LYRICS) })
             }
-            add(MenuItem("Sleep timer", sleepSummary(state), LucideIcons.Moon, chevron = true) { open(MenuPage.SLEEP) })
+            add(MenuItem("Sleep timer", sleepSummary(state, time.sleepSecondsLeft), LucideIcons.Moon, chevron = true) { open(MenuPage.SLEEP) })
             state.party?.let { party ->
                 add(
                     MenuItem("Watch party", party.ended ?: "Hosted by ${party.party.hostName}", LucideIcons.PartyPopper, chevron = true) {
@@ -452,7 +481,7 @@ fun menuItems(page: MenuPage, state: PlayerUiState, viewModel: PlayerMenuActions
 
         MenuPage.PICTURE -> pictureItems(state, viewModel)
 
-        MenuPage.FRAME_STEP -> frameStepItems(state, viewModel)
+        MenuPage.FRAME_STEP -> frameStepItems(state, time, viewModel)
 
         MenuPage.SCREENSHOT -> screenshotItems(state, viewModel)
 
@@ -465,7 +494,7 @@ fun menuItems(page: MenuPage, state: PlayerUiState, viewModel: PlayerMenuActions
             }
         }
 
-        MenuPage.BOOKMARKS -> bookmarkItems(state, viewModel)
+        MenuPage.BOOKMARKS -> bookmarkItems(state, time, viewModel)
 
         MenuPage.CLIP -> clipItems(state, viewModel)
 
@@ -491,7 +520,7 @@ fun menuItems(page: MenuPage, state: PlayerUiState, viewModel: PlayerMenuActions
         MenuPage.QUALITY -> qualityItems(state, viewModel) { open(null) }
 
         MenuPage.CHAPTERS -> {
-            val current = chapterAt(session.chapters, state.position)
+            val current = chapterAt(session.chapters, time.position)
             session.chapters.mapIndexed { position, chapter ->
                 MenuItem(
                     chapter.title ?: "Chapter ${position + 1}",
@@ -568,10 +597,10 @@ private fun itemEndLabel(state: PlayerUiState): String = when (state.session?.me
     else -> "At the end of this episode"
 }
 
-fun sleepSummary(state: PlayerUiState): String = when (val timer = state.sleepTimer) {
+fun sleepSummary(state: PlayerUiState, secondsLeft: Double?): String = when (val timer = state.sleepTimer) {
     null -> "Off"
-    SleepTimer.ItemEnd -> SleepTimer.label(state.sleepSecondsLeft) ?: itemEndLabel(state)
-    is SleepTimer.Minutes -> SleepTimer.label(state.sleepSecondsLeft) ?: "In ${timer.minutes} minutes"
+    SleepTimer.ItemEnd -> SleepTimer.label(secondsLeft) ?: itemEndLabel(state)
+    is SleepTimer.Minutes -> SleepTimer.label(secondsLeft) ?: "In ${timer.minutes} minutes"
 }
 
 private fun minutesLabel(minutes: Int): String = when {
@@ -732,8 +761,8 @@ private fun styleSummary(state: PlayerUiState): String {
 }
 
 /** Bookmark this moment, then the item's bookmarks to jump to, then the same list to remove from. */
-private fun bookmarkItems(state: PlayerUiState, viewModel: PlayerMenuActions): List<MenuItem> = buildList {
-    add(MenuItem("Bookmark this moment", formatTimecode(state.position), LucideIcons.BookMarked) { viewModel.addBookmark() })
+private fun bookmarkItems(state: PlayerUiState, time: PlaybackTime, viewModel: PlayerMenuActions): List<MenuItem> = buildList {
+    add(MenuItem("Bookmark this moment", formatTimecode(time.position), LucideIcons.BookMarked) { viewModel.addBookmark() })
     val bookmarks = state.bookmarks
     when {
         bookmarks == null -> add(MenuItem("Loading bookmarks", heading = true))
@@ -1001,7 +1030,7 @@ fun PlayerMenuPanel(page: MenuPage, items: List<MenuItem>, refocusKey: Any?, mod
                 if (item.heading) {
                     MenuHeading(item)
                 } else {
-                    MenuRow(item, if (index == focusIndex) Modifier.focusRequester(focus) else Modifier)
+                    MenuItemRow(item, if (index == focusIndex) Modifier.focusRequester(focus) else Modifier)
                 }
             }
         }
@@ -1069,10 +1098,44 @@ private fun MenuHeading(item: MenuItem) {
     }
 }
 
+/**
+ * One row of the list. An item brings new lambdas each time the rows are made, so they are called
+ * through its latest version and [MenuRow] sees only what it draws.
+ */
 @Composable
-private fun MenuRow(item: MenuItem, modifier: Modifier = Modifier) {
+private fun MenuItemRow(item: MenuItem, modifier: Modifier) {
+    val latest = rememberUpdatedState(item)
+    val adjust = remember<(Int) -> Unit> { { step -> latest.value.adjust?.invoke(step) } }
+    MenuRow(
+        title = item.title,
+        description = item.description,
+        icon = item.icon,
+        selected = item.selected,
+        chevron = item.chevron,
+        value = item.value,
+        onClick = remember { { latest.value.onClick() } },
+        adjust = adjust.takeIf { item.adjust != null },
+        modifier = modifier,
+    )
+}
+
+/** A row as drawn. It composes again only when one of the values it shows changes. */
+@Composable
+internal fun MenuRow(
+    title: String,
+    description: String?,
+    icon: ImageVector?,
+    selected: Boolean,
+    chevron: Boolean,
+    value: String?,
+    onClick: () -> Unit,
+    adjust: ((Int) -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
     // Left and right change the value of an adjustable row in place of moving the focus.
-    val adjustKeys = item.adjust?.let { adjust ->
+    val adjustKeys = if (adjust == null) {
+        Modifier
+    } else {
         Modifier.onPreviewKeyEvent { event ->
             val step = when (event.key) {
                 Key.DirectionLeft -> -1
@@ -1082,9 +1145,9 @@ private fun MenuRow(item: MenuItem, modifier: Modifier = Modifier) {
             if (event.type == KeyEventType.KeyDown) adjust(step)
             true
         }
-    } ?: Modifier
+    }
     Surface(
-        onClick = item.onClick,
+        onClick = onClick,
         shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(8.dp)),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1f),
         colors = ClickableSurfaceDefaults.colors(
@@ -1096,7 +1159,7 @@ private fun MenuRow(item: MenuItem, modifier: Modifier = Modifier) {
         modifier = modifier.then(adjustKeys).fillMaxWidth(),
     ) {
         Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            val leading = item.icon ?: if (item.selected) LucideIcons.Check else null
+            val leading = icon ?: if (selected) LucideIcons.Check else null
             if (leading != null) {
                 Icon(leading, contentDescription = null, modifier = Modifier.size(22.dp))
             } else {
@@ -1104,18 +1167,18 @@ private fun MenuRow(item: MenuItem, modifier: Modifier = Modifier) {
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(item.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                item.description?.let {
+                Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                description?.let {
                     Text(it, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
             }
-            item.value?.let { value ->
+            value?.let {
                 Icon(PlayerIcons.ChevronLeft, contentDescription = null, modifier = Modifier.size(18.dp))
-                Text(value, style = MaterialTheme.typography.titleSmall, maxLines = 1, modifier = Modifier.padding(horizontal = 4.dp))
+                Text(it, style = MaterialTheme.typography.titleSmall, maxLines = 1, modifier = Modifier.padding(horizontal = 4.dp))
                 Icon(LucideIcons.ChevronRight, contentDescription = "Left and right change it", modifier = Modifier.size(18.dp))
             }
-            if (item.icon != null && item.selected) Icon(LucideIcons.Check, contentDescription = null, modifier = Modifier.size(20.dp))
-            if (item.chevron) Icon(LucideIcons.ChevronRight, contentDescription = null, modifier = Modifier.size(20.dp))
+            if (icon != null && selected) Icon(LucideIcons.Check, contentDescription = null, modifier = Modifier.size(20.dp))
+            if (chevron) Icon(LucideIcons.ChevronRight, contentDescription = null, modifier = Modifier.size(20.dp))
         }
     }
 }

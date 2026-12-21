@@ -17,6 +17,27 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.sqrt
 
+/** A styled track that renders whole pictures on a thread of its own, see [LibassTrack]. */
+interface StyledTrack {
+    /** True once rendering failed for good, so the track draws from its fallback cues. */
+    val failed: Boolean
+
+    /** Sets the size of the subtitle area in pixels and the video's own size, which the renderer scales by. */
+    fun setSizes(areaWidth: Int, areaHeight: Int, videoWidth: Int, videoHeight: Int)
+
+    /**
+     * Renders the subtitle at timeMs of the file's clock and calls onReady on the render thread
+     * when the picture changed or rendering failed. Returns false while the previous frame is
+     * still rendering.
+     */
+    fun requestFrame(timeMs: Long, onReady: () -> Unit): Boolean
+
+    /** The picture to draw now, null when no subtitle shows. Marks it as on screen. */
+    fun currentPicture(): Bitmap?
+
+    fun release()
+}
+
 /**
  * One ASS track in libass, with the file's fonts. Frames render on a thread of their own and
  * are composed into one picture the size of the subtitle area, which [AssOverlayView] draws
@@ -24,7 +45,7 @@ import kotlin.math.sqrt
  * shows. When libass fails while rendering, [failed] turns true and the player draws the
  * track with Media3's SSA parser instead.
  */
-class LibassTrack private constructor(private val ass: Ass, private val track: AssTrack, private val render: AssRender) {
+class LibassTrack private constructor(private val ass: Ass, private val track: AssTrack, private val render: AssRender) : StyledTrack {
     private val thread: ExecutorService = Executors.newSingleThreadExecutor { task ->
         Thread(task, "kinora-libass").apply { isDaemon = true }
     }
@@ -46,20 +67,15 @@ class LibassTrack private constructor(private val ass: Ass, private val track: A
     private var appliedStorage = 0 to 0
 
     @Volatile
-    var failed = false
+    override var failed = false
         private set
 
-    /** Sets the size of the subtitle area in pixels and the video's own size, which libass scales by. */
-    fun setSizes(areaWidth: Int, areaHeight: Int, videoWidth: Int, videoHeight: Int) {
+    override fun setSizes(areaWidth: Int, areaHeight: Int, videoWidth: Int, videoHeight: Int) {
         wantedFrame = renderSize(areaWidth, areaHeight)
         wantedStorage = videoWidth to videoHeight
     }
 
-    /**
-     * Renders the subtitle at timeMs of the file's clock and calls onReady on the render thread
-     * when the picture changed. Returns false while the previous frame is still rendering.
-     */
-    fun requestFrame(timeMs: Long, onReady: () -> Unit): Boolean {
+    override fun requestFrame(timeMs: Long, onReady: () -> Unit): Boolean {
         if (failed || released.get() || !busy.compareAndSet(false, true)) return false
         thread.execute {
             try {
@@ -76,8 +92,7 @@ class LibassTrack private constructor(private val ass: Ass, private val track: A
         return true
     }
 
-    /** The picture to draw now, null when no subtitle shows. Marks it as on screen. */
-    fun currentPicture(): Bitmap? = synchronized(lock) {
+    override fun currentPicture(): Bitmap? = synchronized(lock) {
         shown = latest
         latest
     }
@@ -127,7 +142,7 @@ class LibassTrack private constructor(private val ass: Ass, private val track: A
         createBitmap(width, height).also { buffers[slot] = it }
     }
 
-    fun release() {
+    override fun release() {
         if (!released.compareAndSet(false, true)) return
         thread.execute {
             render.release()
@@ -203,12 +218,12 @@ class LibassTrack private constructor(private val ass: Ass, private val track: A
     }
 }
 
-/** Draws the pictures of a [LibassTrack] over the video, scaled to the view. */
+/** Draws the pictures of a [StyledTrack] over the video, scaled to the view. */
 class AssOverlayView(context: Context) : View(context) {
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val destination = Rect()
 
-    var track: LibassTrack? = null
+    var track: StyledTrack? = null
         set(value) {
             field = value
             invalidate()

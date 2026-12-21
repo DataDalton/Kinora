@@ -19,7 +19,7 @@ from app.api.v1.endpoints.auth import get_current_user
 from app.api.v1.endpoints.playback import DeviceCapabilitiesBody, requirePlay
 from app.core.cache import getCacheClient
 from app.core.login_limits import clientAddress
-from app.db import get_db
+from app.db import get_db, get_statement_db
 from app.schemas.user import UserWithPermissions
 from app.services import profiles, watch_progress
 from app.services.playback import bookmarks, cinema, clips, frame_links, frames, prepare
@@ -208,9 +208,12 @@ async def frameOfItem(
     mediaId: int,
     at: float = Query(..., ge=0),
     currentUser: UserWithPermissions = Depends(get_current_user),
-    conn: asyncpg.Connection = Depends(get_db),
+    conn: asyncpg.Pool = Depends(get_statement_db),
 ) -> Dict[str, Any]:
-    """The signed stream link of the picture at one second of an item, see app.services.playback.frames."""
+    """
+    The signed stream link of the picture at one second of an item, see app.services.playback.frames.
+    Finding the file can probe it, so the handler reads through single pool statements.
+    """
     await visibleItem(conn, currentUser, mediaType, mediaId)
     url = await frame_links.frameLinkFor(conn, await requireCache(), currentUser.id, mediaType, mediaId, at)
     if url is None:
@@ -222,7 +225,7 @@ async def frameOfItem(
 async def framesOfItems(
     body: FramesBody,
     currentUser: UserWithPermissions = Depends(get_current_user),
-    conn: asyncpg.Connection = Depends(get_db),
+    conn: asyncpg.Pool = Depends(get_statement_db),
 ) -> Dict[str, Any]:
     """
     Frame links of several moments in request order. A moment whose item the account may not
@@ -315,7 +318,7 @@ async def clipPeople(
 async def createClip(
     body: ClipBody,
     currentUser: UserWithPermissions = Depends(get_current_user),
-    conn: asyncpg.Connection = Depends(get_db),
+    conn: asyncpg.Pool = Depends(get_statement_db),
 ) -> Dict[str, Any]:
     requireClipPermission(currentUser)
     await visibleItem(conn, currentUser, body.mediaType, body.mediaId)

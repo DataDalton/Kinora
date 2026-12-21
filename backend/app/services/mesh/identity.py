@@ -20,6 +20,7 @@ import tempfile
 from dataclasses import dataclass
 from typing import Optional, Tuple
 
+import asyncpg
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -48,29 +49,51 @@ def publicKeyHex(key: Ed25519PublicKey) -> str:
     return key.public_bytes(_RAW, _RAW_PUBLIC).hex()
 
 
-async def loadIdentity(create: bool = True) -> Optional[Identity]:
-    """The instance identity, generated and stored on first use when create is true."""
-    from app.core.security import decrypt_value, encrypt_value
+_IDENTITY_SQL = "SELECT public_key, private_key, display_name FROM mesh_settings WHERE id = 1"
 
-    pool = await get_pool()
-    async with pool.acquire() as conn:
-        async with conn.transaction():
-            row = await conn.fetchrow(
-                "SELECT public_key, private_key, display_name FROM mesh_settings WHERE id = 1 FOR UPDATE"
-            )
-            if row and row["private_key"]:
-                privateKey = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(decrypt_value(row["private_key"])))
-                return Identity(publicKeyHex(privateKey.public_key()), privateKey, row["display_name"])
-            if not create:
-                return None
-            privateKey = Ed25519PrivateKey.generate()
-            publicKey = publicKeyHex(privateKey.public_key())
-            await conn.execute(
-                "UPDATE mesh_settings SET public_key = $1, private_key = $2, updated_at = (NOW() AT TIME ZONE 'UTC') WHERE id = 1",
-                publicKey,
-                encrypt_value(privateKey.private_bytes(_RAW, _RAW_PRIVATE, serialization.NoEncryption()).hex()),
-            )
-            return Identity(publicKey, privateKey, row["display_name"] if row else None)
+
+def _identityFrom(row: Optional[asyncpg.Record]) -> Optional[Identity]:
+    """The stored identity, or None when no key was made yet."""
+    from app.core.security import decrypt_value
+
+    if not row or not row["private_key"]:
+        return None
+    privateKey = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(decrypt_value(row["private_key"])))
+    return Identity(publicKeyHex(privateKey.public_key()), privateKey, row["display_name"])
+
+
+async def loadIdentity(create: bool = True, conn: Optional[asyncpg.Connection] = None) -> Optional[Identity]:
+    """
+    The instance identity, generated and stored on first use when create is true. A caller that
+    holds a connection passes it, so loading never takes a second one from the pool.
+    """
+    if conn is None:
+        pool = await get_pool()
+        async with pool.acquire() as own:
+            return await loadIdentity(create, own)
+    identity = _identityFrom(await conn.fetchrow(_IDENTITY_SQL))
+    if identity is not None or not create:
+        return identity
+    return await _createIdentity(conn)
+
+
+async def _createIdentity(conn: asyncpg.Connection) -> Identity:
+    """Generate and store the instance key, or return the one another caller stored first."""
+    from app.core.security import encrypt_value
+
+    async with conn.transaction():
+        row = await conn.fetchrow(f"{_IDENTITY_SQL} FOR UPDATE")
+        identity = _identityFrom(row)
+        if identity is not None:
+            return identity
+        privateKey = Ed25519PrivateKey.generate()
+        publicKey = publicKeyHex(privateKey.public_key())
+        await conn.execute(
+            "UPDATE mesh_settings SET public_key = $1, private_key = $2, updated_at = (NOW() AT TIME ZONE 'UTC') WHERE id = 1",
+            publicKey,
+            encrypt_value(privateKey.private_bytes(_RAW, _RAW_PRIVATE, serialization.NoEncryption()).hex()),
+        )
+        return Identity(publicKey, privateKey, row["display_name"] if row else None)
 
 
 # Validity of each certificate, and the most it is backdated by, in days. A year matches

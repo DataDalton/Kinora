@@ -764,7 +764,7 @@ async def test_unknown_indexer_name_never_shares(dbConn):
 def quietRegistry(monkeypatch):
     from app.services.indexers.custom import registry
 
-    async def quiet():
+    async def quiet(_conn=None):
         return None
 
     monkeypatch.setattr(registry, "notifyChanged", quiet)

@@ -124,13 +124,12 @@ async def finishEntry(
         logger.warning(f"Could not record the end of play session {playSessionId}. {error}")
 
 
-async def finishWithPool(playSessionId: str, position: Optional[float], reason: str, **extra) -> None:
-    """finishEntry on a connection of its own, for routes that hold none."""
+async def finishWithPool(playSessionId: str, position: Optional[float], reason: str, conn=None, **extra) -> None:
+    """finishEntry through conn when the caller holds one, or else through the pool for routes that hold none."""
     try:
         from app.db import get_pool
 
-        async with (await get_pool()).acquire() as conn:
-            await finishEntry(conn, playSessionId, position, reason, **extra)
+        await finishEntry(conn if conn is not None else await get_pool(), playSessionId, position, reason, **extra)
     except Exception as error:
         logger.warning(f"Could not record the end of play session {playSessionId}. {error}")
 
@@ -145,15 +144,16 @@ async def lastPosition(client, playSessionId: str) -> Optional[Dict[str, Any]]:
         return None
 
 
-async def sessionEnded(client, playSessionId: str, position: Optional[float], reason: str, **extra) -> None:
+async def sessionEnded(client, playSessionId: str, position: Optional[float], reason: str, conn=None, **extra) -> None:
     """
     Close the history row of a session whose record was just removed, with position or else
-    the last one its player reported, and tell open dashboards.
+    the last one its player reported, and tell open dashboards. The row is written through conn
+    when the caller holds one.
     """
     reported = await lastPosition(client, playSessionId) if client is not None else None
     if position is None and reported:
         position = reported.get("position")
-    await finishWithPool(playSessionId, position, reason, **extra)
+    await finishWithPool(playSessionId, position, reason, conn, **extra)
     await activity.publishChanged()
 
 

@@ -58,6 +58,7 @@ import {
 	vttUrlOf,
 	type SubtitleRenderMode,
 } from "@/lib/playback/subtitles/tracks";
+import { withCleanup } from "@/lib/withCleanup";
 
 // Time between sync status checks.
 const SYNC_POLL_MS = 1000;
@@ -92,6 +93,23 @@ interface SubtitleOptions {
 interface SessionScoped<T> {
 	sessionId: string | null;
 	value: T;
+}
+
+// The id of the profile this device plays as. Throws where there is none.
+async function activeProfileId(): Promise<number> {
+	const profile = await getActiveProfile();
+	if (!profile) throw new Error("No profile");
+	return profile.id;
+}
+
+// Starts a sync. Throws when the server names no task to follow.
+async function startSyncJob(
+	...request: Parameters<typeof startSubtitleSync>
+): Promise<SubtitleSyncJob> {
+	const job = await startSubtitleSync(...request);
+	if (job.state === "running" && !job.taskId)
+		throw new Error("The server gave no sync task.");
+	return job;
 }
 
 // The subtitle state of the video player: tracks added during playback, the delay per
@@ -274,29 +292,33 @@ export function useSubtitles({
 		async (next: SubtitleStyle) => {
 			setStyleSaving(true);
 			setStyleError(null);
-			try {
-				if (profileIdRef.current === null) {
-					const profile = await getActiveProfile();
-					if (!profile) throw new Error("No profile");
-					profileIdRef.current = profile.id;
-				}
-				await saveSubtitleStyle(profileIdRef.current, next);
-				void queryClient?.invalidateQueries({
-					queryKey: PROFILES_QUERY_KEY,
-				});
-				void queryClient?.invalidateQueries({
-					queryKey: ACTIVE_PROFILE_QUERY_KEY,
-				});
-			} catch (error) {
-				setStyleError(
-					apiErrorMessage(
-						error,
-						"The subtitle style could not be saved to the profile.",
-					),
-				);
-			} finally {
-				setStyleSaving(false);
-			}
+			await withCleanup(
+				async () => {
+					try {
+						if (profileIdRef.current === null)
+							profileIdRef.current = await activeProfileId();
+						await saveSubtitleStyle(profileIdRef.current, next);
+						if (queryClient) {
+							void queryClient.invalidateQueries({
+								queryKey: PROFILES_QUERY_KEY,
+							});
+							void queryClient.invalidateQueries({
+								queryKey: ACTIVE_PROFILE_QUERY_KEY,
+							});
+						}
+					} catch (error) {
+						setStyleError(
+							apiErrorMessage(
+								error,
+								"The subtitle style could not be saved to the profile.",
+							),
+						);
+					}
+				},
+				() => {
+					setStyleSaving(false);
+				},
+			);
 		},
 		[queryClient],
 	);
@@ -587,19 +609,14 @@ export function useSubtitles({
 				setSyncError("Sync is available for movies and episodes.");
 				return;
 			}
+			const target = {
+				mediaType,
+				mediaId,
+				...(fileId !== undefined ? { fileId } : {}),
+				playSessionId: sessionId,
+			};
 			try {
-				const job = await startSubtitleSync(
-					{
-						mediaType,
-						mediaId,
-						...(fileId !== undefined ? { fileId } : {}),
-						playSessionId: sessionId,
-					},
-					trackIndex,
-				);
-				if (job.state === "running" && !job.taskId)
-					throw new Error("The server gave no sync task.");
-				applySyncJob(job);
+				applySyncJob(await startSyncJob(target, trackIndex));
 			} catch (error) {
 				setSyncError(
 					apiErrorMessage(error, "The sync could not start."),

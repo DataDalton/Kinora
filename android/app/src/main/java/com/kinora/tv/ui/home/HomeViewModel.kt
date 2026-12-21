@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -128,7 +129,7 @@ class HomeViewModel(private val api: KinoraApi, private val playQueue: PlayQueue
         followArriving()
     }
 
-    /** Reads the downloads still on their way, again every ARRIVING_REFRESH_MILLIS as the web row does. */
+    /** Reads the downloads still on their way, again every ARRIVING_REFRESH_MILLIS while the home shows. */
     private fun followArriving() {
         val source = playback ?: return
         viewModelScope.launch {
@@ -140,6 +141,8 @@ class HomeViewModel(private val api: KinoraApi, private val playQueue: PlayQueue
                     // The row keeps the last answer and asks again on the next round.
                 }
                 delay(ARRIVING_REFRESH_MILLIS)
+                // Nothing reads the state behind the player or another page, so the next round waits for the home.
+                state.subscriptionCount.first { it > 0 }
             }
         }
     }

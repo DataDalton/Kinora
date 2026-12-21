@@ -41,5 +41,5 @@ async def _closeHistory():
     client = await getCacheClient()
     if client is None:
         return {"closed": 0, "positionsDropped": 0, "removed": 0}
-    async with (await get_pool()).acquire() as conn:
-        return await closeFinished(conn, client)
+    # The pool, so closing a session, which takes its own connection, never waits behind a held one.
+    return await closeFinished(await get_pool(), client)

@@ -20,6 +20,7 @@ import {
 	type WatchRow,
 } from "@/lib/api/watch";
 import { usePlayCard } from "./WatchCard";
+import { withCleanup } from "@/lib/withCleanup";
 
 // The card the hero features, the first continue watching item, else the first recent one.
 export function pickHeroCard(rows: WatchRow[]): {
@@ -51,15 +52,20 @@ export function PlaySomethingButton() {
 	const run = async () => {
 		setBusy(true);
 		setError(null);
-		try {
-			const card = await getRandomCard("library");
-			if (card) playCard([card]);
-			else setError("Nothing new to play right now.");
-		} catch {
-			setError("Nothing could be picked. Try again.");
-		} finally {
-			setBusy(false);
-		}
+		await withCleanup(
+			async () => {
+				try {
+					const card = await getRandomCard("library");
+					if (card) playCard([card]);
+					else setError("Nothing new to play right now.");
+				} catch {
+					setError("Nothing could be picked. Try again.");
+				}
+			},
+			() => {
+				setBusy(false);
+			},
+		);
 	};
 	return (
 		<>

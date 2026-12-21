@@ -26,6 +26,7 @@ EMPTY_READS = [
     "/settings/release-region/config",
     "/transcoding/profiles",
     "/transcoding/jobs",
+    "/transcoding/jobs/page",
     "/transcoding/rules",
     "/tags/",
     "/history/",

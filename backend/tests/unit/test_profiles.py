@@ -65,12 +65,12 @@ async def test_kids_music_filter_needs_no_ratings():
     assert "t.explicit" in condition and "t.explicit_lyrics" in condition
 
 
-def test_pins_hash_and_verify():
-    hashed = profiles.hashPin("2580")
+async def test_pins_hash_and_verify():
+    hashed = await profiles.hashPin("2580")
     assert hashed != "2580"
-    assert profiles.verifyPin("2580", hashed)
-    assert not profiles.verifyPin("2581", hashed)
-    assert not profiles.verifyPin(None, hashed)
+    assert await profiles.verifyPin("2580", hashed)
+    assert not await profiles.verifyPin("2581", hashed)
+    assert not await profiles.verifyPin(None, hashed)
     assert profiles.PIN_PATTERN.match("1234") and profiles.PIN_PATTERN.match("12345678")
     assert not profiles.PIN_PATTERN.match("123") and not profiles.PIN_PATTERN.match("12a4")
 

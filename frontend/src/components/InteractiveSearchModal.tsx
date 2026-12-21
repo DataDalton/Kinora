@@ -52,6 +52,7 @@ import {
 	reputationText,
 	useAddTrustedUploader,
 } from "@/components/settings/mesh/MeshSuggestionsCard";
+import { withCleanup } from "@/lib/withCleanup";
 
 interface TorrentResult {
 	title: string;
@@ -832,32 +833,37 @@ export default function InteractiveSearchModal({
 	const checkReleaseSites = async (result: TorrentResult) => {
 		const pageUrl = result.indexer_page_url;
 		setCheckingSitesFor(pageUrl);
-		try {
-			const response = await api.post("/search/check-sites", {
-				indexer: result.indexer,
-				indexer_page_url: pageUrl,
-				title: result.title,
-				uploader: result.uploader || null,
-				uploader_badge: result.uploader_badge ?? null,
-				origin_sites: result.origin_sites ?? [],
-				profile_id: profileId ?? null,
-				media_type: mediaType,
-				media_id: effectiveMediaId,
-			});
-			const update = response.data as Partial<TorrentResult>;
-			setSiteChecks((prev) => ({ ...prev, [pageUrl]: update }));
-			setPendingDownload((prev) =>
-				prev && prev.indexer_page_url === pageUrl
-					? { ...prev, ...update }
-					: prev,
-			);
-		} catch {
-			// The release keeps its search result details and the override stays available.
-		} finally {
-			setCheckingSitesFor((current) =>
-				current === pageUrl ? null : current,
-			);
-		}
+		await withCleanup(
+			async () => {
+				try {
+					const response = await api.post("/search/check-sites", {
+						indexer: result.indexer,
+						indexer_page_url: pageUrl,
+						title: result.title,
+						uploader: result.uploader || null,
+						uploader_badge: result.uploader_badge ?? null,
+						origin_sites: result.origin_sites ?? [],
+						profile_id: profileId ?? null,
+						media_type: mediaType,
+						media_id: effectiveMediaId,
+					});
+					const update = response.data as Partial<TorrentResult>;
+					setSiteChecks((prev) => ({ ...prev, [pageUrl]: update }));
+					setPendingDownload((prev) =>
+						prev && prev.indexer_page_url === pageUrl
+							? { ...prev, ...update }
+							: prev,
+					);
+				} catch {
+					// The release keeps its search result details and the override stays available.
+				}
+			},
+			() => {
+				setCheckingSitesFor((current) =>
+					current === pageUrl ? null : current,
+				);
+			},
+		);
 	};
 
 	// Start a download: confirm the satisfied/keep-monitoring choice first where it applies.

@@ -21,7 +21,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
 from app.api.v1.endpoints.auth import get_current_user, require_permission
-from app.db import get_db
+from app.db import ConnectionLease, get_db, get_lease, get_pool
 from app.services import indexer_health
 from app.services.mesh import privacy
 from app.services.indexers.custom import registry
@@ -427,11 +427,14 @@ async def list_indexer_names(media_type: Optional[str] = Query(None), current_us
 async def test_unsaved_indexer(
     body: UnsavedTestRequest,
     current_user=Depends(require_permission("system.settings")),
-    conn: asyncpg.Connection = Depends(get_db),
+    lease: ConnectionLease = Depends(get_lease),
 ):
     """Test a configuration before it is saved. Masked credentials are filled in from the saved indexer."""
+    conn = lease.conn
     existing = await _fetch(conn, body.id) if body.id else None
     values = await _prepare(conn, body, existing)
+    # The test reaches the indexer over the network, so the connection goes back first.
+    await lease.release()
     config = IndexerConfig(
         id=existing["id"] if existing else 0,
         name=values["name"],
@@ -504,7 +507,7 @@ async def create_indexer(
         await _syncProfileIndexers(conn, None, values["name"], [], values["media_types"])
         # A new indexer never takes over mesh sharing choices an older one of the same name left.
         await privacy.clearIndexerSharing(conn, values["name"])
-    await registry.notifyChanged()
+    await registry.notifyChanged(conn)
     return await _toOut(row)
 
 
@@ -555,7 +558,7 @@ async def update_indexer(
             await privacy.clearIndexerSharing(conn, values["name"])
         elif values["is_private"] and not existing["is_private"]:
             await privacy.clearIndexerSharing(conn, values["name"])
-    await registry.notifyChanged()
+    await registry.notifyChanged(conn)
     return await _toOut(row)
 
 
@@ -584,7 +587,7 @@ async def toggle_indexer(
         body.enable_search,
         body.enable_rss,
     )
-    await registry.notifyChanged()
+    await registry.notifyChanged(conn)
     return await _toOut(row)
 
 
@@ -603,7 +606,7 @@ async def delete_indexer(
         await conn.execute("DELETE FROM custom_indexers WHERE id = $1", indexer_id)
         await _syncProfileIndexers(conn, existing["name"], None, list(existing["media_types"] or []), [])
         await privacy.clearIndexerSharing(conn, existing["name"])
-    await registry.notifyChanged()
+    await registry.notifyChanged(conn)
     return {"success": True}
 
 
@@ -612,17 +615,19 @@ async def test_indexer(
     indexer_id: int,
     body: TestRequest,
     current_user=Depends(require_permission("system.settings")),
-    conn: asyncpg.Connection = Depends(get_db),
+    lease: ConnectionLease = Depends(get_lease),
 ):
     """Run the capability check and a sample search on a saved indexer, and record the outcome."""
-    row = await _fetch(conn, indexer_id)
-    await registry.ensureLoaded(force=True)
+    row = await _fetch(lease.conn, indexer_id)
+    await registry.ensureLoaded(force=True, conn=lease.conn)
     indexer = registry.byId(indexer_id)
     if indexer is None:
         raise _invalid("The indexer could not be loaded. Check its configuration and save it again")
+    # The test reaches the indexer over the network, and the outcome is one statement, so nothing is held after this.
+    await lease.release()
     result = await indexer.runTest(body.query, scopeFor(body.media_type) if body.media_type else None)
     message = None if result["ok"] else (result.get("error") or {}).get("message")
-    await conn.execute(
+    await (await get_pool()).execute(
         "UPDATE custom_indexers SET last_test_at = $2, last_test_ok = $3, last_test_message = $4 WHERE id = $1",
         indexer_id,
         utcNowNaive(),

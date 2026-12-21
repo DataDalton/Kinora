@@ -4,7 +4,7 @@ import asyncpg
 import os
 import shutil
 
-from app.db import get_db
+from app.db import get_db, get_statement_db
 from app.services import media_extras, media_types, rename_plan
 from app.services import jellyfin
 from app.db.repositories import MediaTagRepository, MediaProfileRepository
@@ -380,11 +380,11 @@ async def bulk_refresh_metadata(
     media_type: str,
     request: BulkRefreshMetadataRequest,
     current_user: User = Depends(require_media_permission("manage")),
-    conn: asyncpg.Connection = Depends(get_db),
+    db: asyncpg.Pool = Depends(get_statement_db),
 ):
     """Re-pull metadata from the source provider (TMDB/AniList/Deezer) for the given items."""
     tableName = validateFileType(media_type)
-    rows = await conn.fetch(f"SELECT * FROM {tableName} WHERE id = ANY($1)", request.ids)
+    rows = await db.fetch(f"SELECT * FROM {tableName} WHERE id = ANY($1)", request.ids)
     foundIds = {row["id"] for row in rows}
     notFound = [i for i in request.ids if i not in foundIds]
 
@@ -394,7 +394,7 @@ async def bulk_refresh_metadata(
 
     for row in rows:
         try:
-            if await _refresh_metadata_item(conn, media_type, dict(row)):
+            if await _refresh_metadata_item(db, media_type, dict(row)):
                 processed += 1
             else:
                 failed += 1

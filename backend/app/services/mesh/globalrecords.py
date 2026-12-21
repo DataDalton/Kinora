@@ -54,6 +54,7 @@ counters and moves the mark, so dropping a passed partition changes no counter. 
 expired and still wait for their partition to go are filtered out by every read.
 """
 
+import asyncio
 import datetime
 import hashlib
 import json
@@ -380,7 +381,7 @@ async def _queueOwn(conn: asyncpg.Connection, identity: Any, kind: str, body: Di
     if identity is None:
         from app.services.mesh.identity import loadIdentity
 
-        identity = await loadIdentity(create=False)
+        identity = await loadIdentity(create=False, conn=conn)
     if identity is None or identity.publicKey != settings.get("public_key"):
         return 0
     signer = await reportIdentity(conn)
@@ -472,10 +473,14 @@ async def outgoingRows(conn: asyncpg.Connection, rows: List[Any], selfKey: Optio
     """
     own = [r for r in rows if r["own"]]
     allowedOwn = {r["record_id"] for r in await ownRowsAllowed(conn, own)}
+    allowed = [r for r in rows if not r["own"] or r["record_id"] in allowedOwn]
+    return await asyncio.to_thread(_checkedItems, allowed) if allowed else []
+
+
+def _checkedItems(rows: List[Any]) -> List[Dict[str, str]]:
+    """The items of the rows that pass checkGlobal."""
     items = []
     for row in rows:
-        if row["own"] and row["record_id"] not in allowedOwn:
-            continue
         try:
             checkGlobal(records.parse(row["payload"], row["signature"]))
         except RecordError:

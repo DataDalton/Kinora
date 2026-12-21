@@ -15,7 +15,7 @@ from fastapi import APIRouter, Depends, HTTPException, status, Query
 from pydantic import BaseModel, Field
 import asyncpg
 
-from app.db import get_db
+from app.db import get_db, get_pool, get_statement_db
 from app.db.listing import containsPattern
 from app.services import download_episodes
 from app.services import media_types
@@ -149,7 +149,6 @@ def _group_for_state(state: str) -> str:
 async def list_torrents(
     fresh: bool = Query(False, description="Skip the cached snapshot and read qBittorrent directly"),
     current_user: User = Depends(get_current_user),
-    conn: asyncpg.Connection = Depends(get_db),
 ):
     """
     List all torrents in the download client, merged with Kinora download history
@@ -175,12 +174,17 @@ async def list_torrents(
     hashes = [t.hash for t in torrents]
 
     history_map: Dict[str, Dict[str, Any]] = {}
-    if hashes:
-        rows = await conn.fetch("SELECT * FROM download_history WHERE torrent_hash = ANY($1)", hashes)
-        history_map = {row["torrent_hash"]: dict(row) for row in rows}
+    async with (await get_pool()).acquire() as conn:
+        if hashes:
+            rows = await conn.fetch(
+                "SELECT torrent_hash, media_id, media_type, torrent_title, indexer, quality, status, "
+                "validation_step, validation_report FROM download_history WHERE torrent_hash = ANY($1)",
+                hashes,
+            )
+            history_map = {row["torrent_hash"]: dict(row) for row in rows}
 
-    # Kinora's global ratio limit, which a torrent following the global limit is held to.
-    clientRow = await enabledClientRow(conn)
+        # Kinora's global ratio limit, which a torrent following the global limit is held to.
+        clientRow = await enabledClientRow(conn)
     globalRatio = clientRow["seed_ratio_limit"] if clientRow else None
 
     result = []
@@ -332,7 +336,7 @@ async def validate_preview(
 async def get_torrent_detail(
     torrent_hash: str,
     current_user: User = Depends(get_current_user),
-    conn: asyncpg.Connection = Depends(get_db),
+    conn: asyncpg.Pool = Depends(get_statement_db),
 ):
     """Detailed view for one torrent: live info, files, trackers, and piece states."""
     client = await _get_client_or_503()
@@ -519,7 +523,7 @@ async def delete_torrent(
     torrent_hash: str,
     delete_files: bool = Query(False),
     current_user: UserWithPermissions = Depends(require_permission("system.downloads")),
-    conn: asyncpg.Connection = Depends(get_db),
+    conn: asyncpg.Pool = Depends(get_statement_db),
 ):
     client = await _get_client_or_503()
     await client.delete_torrent(torrent_hash, delete_files=delete_files)
@@ -538,7 +542,7 @@ async def delete_torrent(
 async def add_torrent(
     body: AddTorrentRequest,
     current_user: UserWithPermissions = Depends(require_permission("system.downloads")),
-    conn: asyncpg.Connection = Depends(get_db),
+    conn: asyncpg.Pool = Depends(get_statement_db),
 ):
     """
     Manually add a magnet or .torrent URL. Optionally maps it to a media item so
@@ -678,7 +682,7 @@ async def get_download_settings(
 async def update_download_settings(
     body: DownloadSettingsUpdate,
     current_user: UserWithPermissions = Depends(require_permission("system.downloads")),
-    conn: asyncpg.Connection = Depends(get_db),
+    conn: asyncpg.Pool = Depends(get_statement_db),
 ):
     """Update seeding defaults and automation configuration on the enabled client."""
     row = await enabledClientRow(conn)
@@ -754,7 +758,7 @@ class VpnPortUpdate(BaseModel):
 async def update_vpn_port(
     body: VpnPortUpdate,
     current_user: UserWithPermissions = Depends(require_permission("system.downloads")),
-    conn: asyncpg.Connection = Depends(get_db),
+    conn: asyncpg.Pool = Depends(get_statement_db),
 ):
     """Set or clear the static forwarded port alone, as first-run setup does."""
     row = await enabledClientRow(conn)
@@ -1044,7 +1048,7 @@ async def list_sources(
 async def re_add_source(
     history_id: int,
     current_user: UserWithPermissions = Depends(require_permission("system.downloads")),
-    conn: asyncpg.Connection = Depends(get_db),
+    conn: asyncpg.Pool = Depends(get_statement_db),
 ):
     """Re-add a previously downloaded release from its stored magnet or .torrent URL."""
     from app.services.folder_selector import folderSelector
@@ -1124,7 +1128,7 @@ def _is_private_host(host: str) -> bool:
 @router.get("/connection-safety")
 async def connection_safety(
     current_user: User = Depends(get_current_user),
-    conn: asyncpg.Connection = Depends(get_db),
+    conn: asyncpg.Pool = Depends(get_statement_db),
 ):
     """Report VPN connection safety, authoritatively via gluetun when configured."""
     from app.services.gluetun import get_gluetun_client, get_kinora_public_ip
@@ -1223,7 +1227,6 @@ async def gluetun_status(
     current_user: User = Depends(get_current_user),
 ):
     """Return gluetun tunnel status, public IP/location, forwarded port, and version."""
-    from app.db import get_pool
     from app.services.automation_settings import loadAutomation
     from app.services.gluetun import get_gluetun_client, portStatus
 

@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 import asyncpg
 from typing import List
 
-from app.db import get_db
+from app.db import get_statement_db
 from app.api.v1.endpoints.auth import get_current_user, require_permission
 from app.schemas.user import UserWithPermissions
 from app.schemas.system_status import SystemStatusResponse, CeleryTaskStatus
@@ -16,7 +16,7 @@ router = APIRouter()
 
 @router.get("/", response_model=SystemStatusResponse)
 async def getSystemStatus(
-    conn: asyncpg.Connection = Depends(get_db),
+    conn: asyncpg.Pool = Depends(get_statement_db),
     currentUser: UserWithPermissions = Depends(get_current_user),
 ):
     """Get comprehensive system health status."""
@@ -33,7 +33,7 @@ async def getCeleryTasksStatus(
 
 @router.get("/version")
 async def getVersion(
-    conn: asyncpg.Connection = Depends(get_db),
+    conn: asyncpg.Pool = Depends(get_statement_db),
     currentUser: UserWithPermissions = Depends(get_current_user),
 ):
     """The running version. Administrators also get the newest release and whether it is newer."""
@@ -46,7 +46,7 @@ async def getVersion(
 
 @router.post("/refresh")
 async def refreshSystemStatus(
-    conn: asyncpg.Connection = Depends(get_db),
+    conn: asyncpg.Pool = Depends(get_statement_db),
     currentUser: UserWithPermissions = Depends(require_permission("system.admin")),
 ):
     """Force refresh all health checks (bypasses cache)."""

@@ -736,6 +736,8 @@ PROVIDER_ENTRIES_MAX = 200_000
 POPULAR_LOOKUPS = 8
 POPULAR_WINDOW_SECONDS = 600
 POPULAR_TRACKED = 20_000
+# Expiry times that may be left behind by dropped entries before the list of them is made again.
+EXPIRY_SPARE = 1000
 
 
 class ProviderStore:
@@ -756,7 +758,13 @@ class ProviderStore:
         self.entries: Dict[str, Dict[str, Tuple[str, int, float, float, bool]]] = {}
         self.perProvider: Dict[str, int] = {}
         self.total = 0
+        # Every entry with a time it cannot expire before, earliest first. A refreshed entry goes
+        # back with its new time when its old one comes up.
+        self.expiries: List[Tuple[float, str, str]] = []
+        # The times of the latest lookups per hash, the hash asked about last at the end.
         self.lookups: Dict[str, List[float]] = {}
+        # The (hash, key) entries that changed since takeChanges, None when all of them count as changed.
+        self.changed: Optional[Set[Tuple[str, str]]] = None
 
     def add(
         self,
@@ -778,14 +786,16 @@ class ProviderStore:
             if cached and not old[4]:
                 return True
             holders[key] = (host, port, max(old[2], now + ttl), weight, cached and old[4])
+            self._noteChange(infoHash, key)
             return True
         limit = self.perKey if keyLimit is None else min(self.perKey, keyLimit)
         if self.perProvider.get(key, 0) >= limit or self.total >= self.maxEntries:
             self._expire(now)
             if self.perProvider.get(key, 0) >= limit or self.total >= self.maxEntries:
-                if not holders:
-                    del self.entries[infoHash]
+                if not self.entries.get(infoHash):
+                    self.entries.pop(infoHash, None)
                 return False
+            holders = self.entries.setdefault(infoHash, {})
         if len(holders) >= self.perHash:
             lightest = min(holders, key=lambda k: (holders[k][3], holders[k][2]))
             if holders[lightest][3] >= weight:
@@ -795,13 +805,26 @@ class ProviderStore:
         holders[key] = (host, port, now + ttl, weight, cached)
         self.perProvider[key] = self.perProvider.get(key, 0) + 1
         self.total += 1
+        self._noteChange(infoHash, key)
+        heapq.heappush(self.expiries, (now + ttl, infoHash, key))
+        if len(self.expiries) > 2 * self.total + EXPIRY_SPARE:
+            # Entries dropped before they expired left their times behind.
+            self.expiries = [(e[2], h, k) for h, held in self.entries.items() for k, e in held.items()]
+            heapq.heapify(self.expiries)
         return True
+
+    def _noteChange(self, infoHash: str, key: str) -> None:
+        if self.changed is not None:
+            self.changed.add((infoHash, key))
+            if len(self.changed) > self.maxEntries:
+                self.changed = None
 
     def _drop(self, infoHash: str, key: str) -> None:
         holders = self.entries.get(infoHash)
         if not holders or key not in holders:
             return
         del holders[key]
+        self._noteChange(infoHash, key)
         self.total -= 1
         left = self.perProvider.get(key, 1) - 1
         if left > 0:
@@ -813,11 +836,16 @@ class ProviderStore:
 
     def _expire(self, now: float) -> int:
         removed = 0
-        for infoHash in list(self.entries):
-            for key, entry in list(self.entries.get(infoHash, {}).items()):
-                if entry[2] <= now:
-                    self._drop(infoHash, key)
-                    removed += 1
+        while self.expiries and self.expiries[0][0] <= now:
+            _at, infoHash, key = heapq.heappop(self.expiries)
+            entry = self.entries.get(infoHash, {}).get(key)
+            if entry is None:
+                continue
+            if entry[2] <= now:
+                self._drop(infoHash, key)
+                removed += 1
+            else:
+                heapq.heappush(self.expiries, (entry[2], infoHash, key))
         return removed
 
     def expire(self) -> int:
@@ -836,14 +864,11 @@ class ProviderStore:
     def noteLookup(self, infoHash: str) -> bool:
         """Count a lookup of a hash and say whether the hash is popular now."""
         now = self.clock()
-        times = [t for t in self.lookups.get(infoHash, []) if now - t < POPULAR_WINDOW_SECONDS]
+        times = [t for t in self.lookups.pop(infoHash, []) if now - t < POPULAR_WINDOW_SECONDS]
         times.append(now)
-        self.lookups[infoHash] = times
-        if len(self.lookups) > POPULAR_TRACKED:
-            for stale in [h for h, ts in self.lookups.items() if not ts or now - ts[-1] >= POPULAR_WINDOW_SECONDS]:
-                del self.lookups[stale]
-            while len(self.lookups) > POPULAR_TRACKED:
-                self.lookups.pop(next(iter(self.lookups)))
+        self.lookups[infoHash] = times = times[-POPULAR_LOOKUPS:]
+        while len(self.lookups) > POPULAR_TRACKED:
+            self.lookups.pop(next(iter(self.lookups)))
         return len(times) >= POPULAR_LOOKUPS
 
     def hashes(self) -> List[str]:
@@ -858,6 +883,27 @@ class ProviderStore:
             for key, entry in holders.items()
             if entry[2] > now
         ]
+
+    def takeChanges(
+        self,
+    ) -> Tuple[bool, List[Tuple[str, str, str, int, float, float, bool]], List[Tuple[str, str]]]:
+        """
+        What changed since the last call, for keeping across restarts. Returns whether every
+        entry is listed, so anything else kept is gone, the entries to write as export lists
+        them, and the (hash, key) pairs no longer held.
+        """
+        changed, self.changed = self.changed, set()
+        if changed is None:
+            return True, self.export(), []
+        now = self.clock()
+        written, gone = [], []
+        for infoHash, key in changed:
+            entry = self.entries.get(infoHash, {}).get(key)
+            if entry is None or entry[2] <= now:
+                gone.append((infoHash, key))
+            else:
+                written.append((infoHash, key, *entry))
+        return False, written, gone
 
     def load(self, rows: Iterable[Tuple[str, str, str, int, float, float, bool]]) -> int:
         """Restore entries kept by export. Expired ones and ones past the limits are left out. Returns those held."""

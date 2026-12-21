@@ -3,7 +3,15 @@ package com.kinora.tv.core.playback
 import java.io.ByteArrayOutputStream
 
 /** One PGS display set, its segments without the per segment PG headers, shown at timeUs. */
-class SupDisplaySet(val timeUs: Long, val data: ByteArray)
+class SupDisplaySet(val timeUs: Long, val data: ByteArray) {
+    /** Whether the set places any picture. One without a picture clears the screen. */
+    val hasPictures: Boolean get() = data.size > OBJECT_COUNT_AT && data[OBJECT_COUNT_AT].toInt() != 0
+
+    private companion object {
+        /** The object count in the presentation segment, after the 3 byte type and length and 10 bytes of fields. */
+        const val OBJECT_COUNT_AT = 13
+    }
+}
 
 /**
  * Splits a .sup stream into display sets. Each segment in the file starts with a 13 byte

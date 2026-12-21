@@ -41,6 +41,8 @@ export function usePresence(
 	return { mounted: mounted || open, visible: open && entered };
 }
 
+const itself = (value: unknown): unknown => value;
+
 /**
  * The last non-null value, so content that is fading out keeps showing what it showed
  * while it was open. keyOf names what counts as a change, for values rebuilt on every
@@ -48,7 +50,7 @@ export function usePresence(
  */
 export function useHeldValue<T>(
 	value: T | null,
-	keyOf: (value: T) => unknown = (item) => item,
+	keyOf: (value: T) => unknown = itself,
 ): T | null {
 	const [held, setHeld] = useState<{ value: T; key: unknown } | null>(
 		value === null ? null : { value, key: keyOf(value) },

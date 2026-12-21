@@ -28,6 +28,7 @@ import {
 	type PlaylistSource,
 	type PlaylistSummary,
 } from "@/lib/api/musicLibrary";
+import { withCleanup } from "@/lib/withCleanup";
 
 // What a music menu acts on.
 export type MusicItem =
@@ -77,21 +78,30 @@ export function useStartRadio() {
 	): Promise<boolean> => {
 		setStarting(true);
 		setError(null);
-		try {
-			const radio = await getRadio(seed);
-			const queue = playableQueue(radio?.tracks ?? []);
-			if (queue.length === 0) {
-				setError("No songs in the library to play on this radio yet.");
-				return false;
-			}
-			player.playQueue(queue, 0);
-			return true;
-		} catch (cause) {
-			setError(apiErrorMessage(cause, "The radio could not start."));
-			return false;
-		} finally {
-			setStarting(false);
-		}
+		return withCleanup(
+			async () => {
+				try {
+					const radio = await getRadio(seed);
+					const queue = playableQueue(radio?.tracks ?? []);
+					if (queue.length === 0) {
+						setError(
+							"No songs in the library to play on this radio yet.",
+						);
+						return false;
+					}
+					player.playQueue(queue, 0);
+					return true;
+				} catch (cause) {
+					setError(
+						apiErrorMessage(cause, "The radio could not start."),
+					);
+					return false;
+				}
+			},
+			() => {
+				setStarting(false);
+			},
+		);
 	};
 	return { start, error, starting };
 }
@@ -331,17 +341,28 @@ export function AddToPlaylistDialog({
 	const addTo = async (playlist: PlaylistSummary) => {
 		setBusy(true);
 		setError(null);
-		try {
-			const answer = await addToPlaylist(
-				playlist.id,
-				playlistSourceOf(item),
-			);
-			finish(playlist.name, answer?.added ?? 0, answer?.skipped ?? 0);
-		} catch (cause) {
-			setError(apiErrorMessage(cause, "The songs could not be added."));
-		} finally {
-			setBusy(false);
-		}
+		await withCleanup(
+			async () => {
+				try {
+					const answer = await addToPlaylist(
+						playlist.id,
+						playlistSourceOf(item),
+					);
+					finish(
+						playlist.name,
+						answer?.added ?? 0,
+						answer?.skipped ?? 0,
+					);
+				} catch (cause) {
+					setError(
+						apiErrorMessage(cause, "The songs could not be added."),
+					);
+				}
+			},
+			() => {
+				setBusy(false);
+			},
+		);
 	};
 
 	const createAndAdd = async (event: FormEvent) => {
@@ -350,26 +371,37 @@ export function AddToPlaylistDialog({
 		if (!name) return;
 		setBusy(true);
 		setError(null);
-		try {
-			const created = await createPlaylist({
-				name,
-				kind: "manual",
-				visibility: "private",
-			});
-			const answer = await addToPlaylist(
-				created.id,
-				playlistSourceOf(item),
-			);
-			setNewName("");
-			finish(name, answer?.added ?? 0, answer?.skipped ?? 0);
-		} catch (cause) {
-			setError(apiErrorMessage(cause, "The playlist could not be made."));
-		} finally {
-			setBusy(false);
-		}
+		await withCleanup(
+			async () => {
+				try {
+					const created = await createPlaylist({
+						name,
+						kind: "manual",
+						visibility: "private",
+					});
+					const answer = await addToPlaylist(
+						created.id,
+						playlistSourceOf(item),
+					);
+					setNewName("");
+					finish(name, answer?.added ?? 0, answer?.skipped ?? 0);
+				} catch (cause) {
+					setError(
+						apiErrorMessage(
+							cause,
+							"The playlist could not be made.",
+						),
+					);
+				}
+			},
+			() => {
+				setBusy(false);
+			},
+		);
 	};
 
-	return (
+	// It renders outside the row that opened it, which would clip it.
+	return createPortal(
 		<div
 			className="fixed inset-0 backdrop-blur-sm bg-background/50 z-[60] flex items-center justify-center p-4"
 			{...backdrop}
@@ -462,6 +494,7 @@ export function AddToPlaylistDialog({
 					</p>
 				)}
 			</div>
-		</div>
+		</div>,
+		document.body,
 	);
 }

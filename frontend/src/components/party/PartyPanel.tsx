@@ -67,6 +67,7 @@ import PartyClosingBanner from "./PartyClosingBanner";
 import { REACTIONS } from "./reactions";
 import PartyMusicQueue from "./PartyMusicQueue";
 import PartyVideoQueue from "./PartyVideoQueue";
+import { withCleanup } from "@/lib/withCleanup";
 
 export type PartyPanelTab = "chat" | "people" | "party" | "queue";
 
@@ -606,13 +607,18 @@ function HostTab({ room }: { room: PartyRoom }) {
 	const save = async (update: PartyUpdate) => {
 		setError(null);
 		setSaving(true);
-		try {
-			await updateParty(room.partyId, update);
-		} catch (cause) {
-			setError(failure(cause));
-		} finally {
-			setSaving(false);
-		}
+		await withCleanup(
+			async () => {
+				try {
+					await updateParty(room.partyId, update);
+				} catch (cause) {
+					setError(failure(cause));
+				}
+			},
+			() => {
+				setSaving(false);
+			},
+		);
 	};
 
 	const rotate = async () => {

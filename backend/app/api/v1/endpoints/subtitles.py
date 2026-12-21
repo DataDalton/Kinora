@@ -35,7 +35,7 @@ from app.api.v1.endpoints.playback import (
 )
 from app.core.cache import getCacheClient
 from app.core.stream_tokens import signStreamToken
-from app.db import get_db
+from app.db import get_statement_db
 from app.schemas.user import UserWithPermissions
 from app.services import media_files, profiles, watch_progress
 from app.services.playback import records
@@ -207,7 +207,7 @@ async def searchSubtitles(
     language: str = Query(..., min_length=2, max_length=3),
     fileId: Optional[int] = Query(None),
     currentUser: UserWithPermissions = Depends(get_current_user),
-    conn: asyncpg.Connection = Depends(get_db),
+    conn: asyncpg.Pool = Depends(get_statement_db),
 ) -> Dict[str, List[Dict[str, Any]]]:
     """Subtitles the providers list for the item's file in one language, best match first, as {results}."""
     requireSubtitleDownload(currentUser, mediaType)
@@ -226,7 +226,7 @@ async def searchSubtitles(
 async def downloadSubtitle(
     body: DownloadBody,
     currentUser: UserWithPermissions = Depends(get_current_user),
-    conn: asyncpg.Connection = Depends(get_db),
+    conn: asyncpg.Pool = Depends(get_statement_db),
 ) -> Dict[str, Any]:
     """Save a search result next to the file and answer with its track."""
     requireSubtitleDownload(currentUser, body.mediaType)
@@ -258,7 +258,7 @@ async def downloadSubtitle(
 async def syncSubtitle(
     body: SyncBody,
     currentUser: UserWithPermissions = Depends(get_current_user),
-    conn: asyncpg.Connection = Depends(get_db),
+    conn: asyncpg.Pool = Depends(get_statement_db),
 ) -> Dict[str, Any]:
     """Queue an alignment of a text track to the audio. GET /sync/{taskId} reports it."""
     requireSubtitleDownload(currentUser, body.mediaType)
@@ -298,7 +298,7 @@ async def syncSubtitle(
 async def syncStatus(
     taskId: str,
     currentUser: UserWithPermissions = Depends(get_current_user),
-    conn: asyncpg.Connection = Depends(get_db),
+    conn: asyncpg.Pool = Depends(get_statement_db),
 ) -> Dict[str, Any]:
     """The state of an alignment as {status, progress, track, error}. Once done it carries the new track."""
     jobId = taskId
@@ -336,7 +336,7 @@ async def syncStatus(
 async def saveOffset(
     body: OffsetBody,
     currentUser: UserWithPermissions = Depends(get_current_user),
-    conn: asyncpg.Connection = Depends(get_db),
+    conn: asyncpg.Pool = Depends(get_statement_db),
 ) -> Dict[str, Any]:
     """Store the active profile's timing shift for one subtitle track of one file. Zero clears it."""
     requirePlay(currentUser, body.mediaType)

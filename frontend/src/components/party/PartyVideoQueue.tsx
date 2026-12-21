@@ -34,6 +34,7 @@ import {
 } from "@/lib/party/api";
 import type { PartyRoom } from "@/lib/party/room";
 import { PARTY_FIELD_CLASS } from "./PartyControls";
+import { withCleanup } from "@/lib/withCleanup";
 
 const ICON_BUTTON_CLASS =
 	"p-1.5 rounded-full hover:bg-muted transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed";
@@ -148,14 +149,19 @@ export default function PartyVideoQueue({ room }: { room: PartyRoom }) {
 	const run = async (action: () => Promise<unknown>) => {
 		setBusy(true);
 		setError(null);
-		try {
-			await action();
-			await load();
-		} catch (cause) {
-			setError(failure(cause));
-		} finally {
-			setBusy(false);
-		}
+		await withCleanup(
+			async () => {
+				try {
+					await action();
+					await load();
+				} catch (cause) {
+					setError(failure(cause));
+				}
+			},
+			() => {
+				setBusy(false);
+			},
+		);
 	};
 
 	const entries = queue?.queue ?? [];

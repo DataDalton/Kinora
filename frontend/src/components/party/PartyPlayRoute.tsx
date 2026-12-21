@@ -21,6 +21,7 @@ import HostLeaveModal from "./HostLeaveModal";
 import { PinInput } from "./PartyControls";
 import { usePartySongEnd } from "./PartyMusicQueue";
 import { usePartyView } from "./PartyPanel";
+import { withCleanup } from "@/lib/withCleanup";
 
 const CARD_CLASS =
 	"max-w-md w-full bg-card text-card-foreground border border-border rounded-xl shadow-2xl p-6 space-y-4";
@@ -66,13 +67,18 @@ export default function PartyPlayRoute({
 	const join = async () => {
 		setJoining(true);
 		setError(null);
-		try {
-			setSnapshot(await joinParty(partyId, pin || undefined));
-		} catch (cause) {
-			setError(apiErrorMessage(cause, "Joining did not work."));
-		} finally {
-			setJoining(false);
-		}
+		await withCleanup(
+			async () => {
+				try {
+					setSnapshot(await joinParty(partyId, pin || undefined));
+				} catch (cause) {
+					setError(apiErrorMessage(cause, "Joining did not work."));
+				}
+			},
+			() => {
+				setJoining(false);
+			},
+		);
 	};
 
 	if (snapshot) {

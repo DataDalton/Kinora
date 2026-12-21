@@ -35,6 +35,7 @@ import { SCOPE_ICONS, useMediaTypes } from "@/lib/mediaTypes";
 import { matchesPath, openPaths, signInPaths } from "@/lib/openPaths";
 import NotificationBell from "./NotificationBell";
 import KidsProfileLock from "./watch/KidsProfileLock";
+import { withCleanup } from "@/lib/withCleanup";
 
 interface NavLink {
 	href: string;
@@ -160,29 +161,37 @@ export default function Navigation() {
 			}
 
 			setIsSearching(true);
-			try {
-				const response = await api.get("/library-search", {
-					params: { query: searchQuery, limit: 5 },
-					signal: controller.signal,
-				});
-				if (controller.signal.aborted) return;
+			await withCleanup(
+				async () => {
+					try {
+						const response = await api.get("/library-search", {
+							params: { query: searchQuery, limit: 5 },
+							signal: controller.signal,
+						});
+						if (controller.signal.aborted) return;
 
-				// Transform results to match existing format
-				const results = response.data.map((item: any) => ({
-					...item,
-					title: item.title,
-					name: item.media_type === "artist" ? item.title : undefined,
-				}));
+						// Transform results to match existing format
+						const results = response.data.map((item: any) => ({
+							...item,
+							title: item.title,
+							name:
+								item.media_type === "artist"
+									? item.title
+									: undefined,
+						}));
 
-				setSearchResults(results);
-				setShowDropdown(true);
-			} catch (error) {
-				if (controller.signal.aborted) return;
-				console.error("Search error:", error);
-				setSearchResults([]);
-			} finally {
-				if (!controller.signal.aborted) setIsSearching(false);
-			}
+						setSearchResults(results);
+						setShowDropdown(true);
+					} catch (error) {
+						if (controller.signal.aborted) return;
+						console.error("Search error:", error);
+						setSearchResults([]);
+					}
+				},
+				() => {
+					if (!controller.signal.aborted) setIsSearching(false);
+				},
+			);
 		};
 
 		const debounce = setTimeout(searchLibrary, 300);

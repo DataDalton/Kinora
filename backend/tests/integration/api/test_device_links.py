@@ -197,7 +197,7 @@ async def test_approval_without_a_profile_leaves_the_choice_to_the_tv(tv, phone,
 
 async def test_a_profile_with_a_pin_needs_the_pin(tv, phone, users, pool):
     owner = await users("link-pin")
-    lockedId = await addProfile(pool, owner["id"], "Locked", pin_hash=profiles.hashPin("4321"))
+    lockedId = await addProfile(pool, owner["id"], "Locked", pin_hash=await profiles.hashPin("4321"))
     phoneTokens = await login(phone, "link-pin")
     started = await start(tv)
     url = f"/auth/device/{started['userCode']}/approve"

@@ -35,29 +35,29 @@ SEND_TIMEOUT_SECONDS = 10
 CLOSE_TIMEOUT_SECONDS = 2
 
 
-async def accountPermissionsMany(userIds: List[int]) -> Dict[int, Optional[Set[str]]]:
+async def accountPermissionsMany(userIds: List[int], conn=None) -> Dict[int, Optional[Set[str]]]:
     """
     The expanded permissions of each account, read in one query. None for an account that is
-    missing or disabled.
+    missing or disabled. A caller that holds a connection passes it as conn, so the read takes
+    no second one.
     """
     from app.core.permissions import expandPermissions
     from app.db import get_pool
 
     if not userIds:
         return {}
-    async with (await get_pool()).acquire() as conn:
-        rows = await conn.fetch(
-            """
-            SELECT u.id, u.is_active,
-                   array_agg(DISTINCT pgp.permission_name) FILTER (WHERE pgp.permission_name IS NOT NULL) AS names
-            FROM users u
-            LEFT JOIN user_groups ug ON ug.user_id = u.id
-            LEFT JOIN permission_group_permissions pgp ON pgp.group_id = ug.group_id
-            WHERE u.id = ANY($1::int[])
-            GROUP BY u.id, u.is_active
-            """,
-            list(userIds),
-        )
+    rows = await (conn if conn is not None else await get_pool()).fetch(
+        """
+        SELECT u.id, u.is_active,
+               array_agg(DISTINCT pgp.permission_name) FILTER (WHERE pgp.permission_name IS NOT NULL) AS names
+        FROM users u
+        LEFT JOIN user_groups ug ON ug.user_id = u.id
+        LEFT JOIN permission_group_permissions pgp ON pgp.group_id = ug.group_id
+        WHERE u.id = ANY($1::int[])
+        GROUP BY u.id, u.is_active
+        """,
+        list(userIds),
+    )
     found: Dict[int, Optional[Set[str]]] = {userId: None for userId in userIds}
     for row in rows:
         if row["is_active"]:
@@ -65,9 +65,9 @@ async def accountPermissionsMany(userIds: List[int]) -> Dict[int, Optional[Set[s
     return found
 
 
-async def accountPermissions(userId: int) -> Optional[Set[str]]:
+async def accountPermissions(userId: int, conn=None) -> Optional[Set[str]]:
     """The expanded permissions of an active account, or None when it is missing or disabled."""
-    return (await accountPermissionsMany([userId])).get(userId)
+    return (await accountPermissionsMany([userId], conn)).get(userId)
 
 
 class WebTransportManager:

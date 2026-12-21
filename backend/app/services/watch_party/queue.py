@@ -483,7 +483,7 @@ async def moveTo(conn, party: Dict[str, Any], mediaType: str, mediaId: int, queu
             title,
         )
     try:
-        await endGuestSessions(await parties.guestIds(conn, party["id"]), playbackHistory.END_VIEWER)
+        await endGuestSessions(await parties.guestIds(conn, party["id"]), playbackHistory.END_VIEWER, conn)
     except Exception as error:
         logger.warning(f"Could not end the guest sessions of party {party['id']} for its new item. {error}")
     moved = await parties.loadParty(conn, party["id"])

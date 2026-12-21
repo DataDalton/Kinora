@@ -5,13 +5,49 @@ Connections go through PgBouncer (port 6432) in transaction pooling mode
 for maximum performance. Migrations run directly against PostgreSQL.
 """
 
-from typing import Optional, AsyncGenerator
+from typing import Optional, AsyncGenerator, Union
 from contextlib import asynccontextmanager
 import asyncpg
 import orjson
 import os
 
+from fastapi import Depends
+from starlette.requests import HTTPConnection
+
 _pool: Optional[asyncpg.Pool] = None
+
+# Longest wait for a free pool connection in the API process, where a person waits for the answer.
+API_ACQUIRE_TIMEOUT_SECONDS = 30.0
+# Longest wait in every other process, where jobs queue for the pool behind long work.
+WORKER_ACQUIRE_TIMEOUT_SECONDS = 600.0
+
+
+class PoolTimeout(TimeoutError):
+    """No database connection became free in time. The API answers it with 503."""
+
+
+class BoundedPool(asyncpg.Pool):
+    """
+    A pool that gives up on a connection after acquireTimeout seconds. Every way of taking a
+    connection goes through _acquire, so none of them waits without an end.
+    """
+
+    __slots__ = ()
+    acquireTimeout = WORKER_ACQUIRE_TIMEOUT_SECONDS
+
+    async def _acquire(self, timeout):
+        limit = self.acquireTimeout if timeout is None else timeout
+        try:
+            return await super()._acquire(limit)
+        except TimeoutError as error:
+            raise PoolTimeout(f"No database connection became free within {limit:g} seconds") from error
+
+
+class ApiPool(BoundedPool):
+    """The API process's pool, which gives up sooner."""
+
+    __slots__ = ()
+    acquireTimeout = API_ACQUIRE_TIMEOUT_SECONDS
 
 
 def getDsn() -> str:
@@ -38,17 +74,18 @@ def getDirectDsn() -> str:
     return settings.DATABASE_URL
 
 
-async def initPool() -> asyncpg.Pool:
+async def initPool(poolClass: type = BoundedPool) -> asyncpg.Pool:
     """Initialize connection pool to PgBouncer.
 
     Pool settings are minimal since PgBouncer handles connection management.
     PgBouncer in transaction mode returns connections after each transaction,
     so we use statementCacheSize=0 to avoid prepared statement issues.
+    poolClass sets how long a caller waits for a connection.
     """
     global _pool
     dsn = getDsn()
 
-    _pool = await asyncpg.create_pool(
+    pool = await asyncpg.create_pool(
         dsn,
         min_size=5,
         max_size=20,
@@ -60,6 +97,9 @@ async def initPool() -> asyncpg.Pool:
         init=_setupConnection,
         reset=_resetPooledConnection,
     )
+    # create_pool has no option for the pool class. The subclasses add no fields.
+    pool.__class__ = poolClass
+    _pool = pool
     return _pool
 
 
@@ -155,10 +195,81 @@ async def getConnection() -> AsyncGenerator[asyncpg.Connection, None]:
         yield conn
 
 
-async def getDb() -> AsyncGenerator[asyncpg.Connection, None]:
-    """FastAPI dependency for database connections."""
+async def getDb(request: HTTPConnection) -> AsyncGenerator[asyncpg.Connection, None]:
+    """
+    FastAPI dependency for database connections. The connection is also kept on the request, so
+    dependencies resolved after it, such as the signed-in user, reuse it instead of taking another.
+    """
     async with getConnection() as conn:
-        yield conn
+        request.state.dbConnection = conn
+        try:
+            yield conn
+        finally:
+            request.state.dbConnection = None
+
+
+async def requestDb(request: Optional[HTTPConnection]) -> Union[asyncpg.Connection, asyncpg.Pool]:
+    """
+    The connection the request already holds, or else the pool, whose single statements each take
+    a connection only while they run. Dependencies use it to read without holding a connection for
+    the rest of the request. A direct call without a request gets the pool.
+    """
+    held = getattr(request.state, "dbConnection", None) if request is not None else None
+    return held if held is not None else await getPool()
+
+
+@asynccontextmanager
+async def oneConnection(db) -> AsyncGenerator[asyncpg.Connection, None]:
+    """
+    One connection for work that has to run on a single connection, such as a transaction. db is a
+    connection, which is used as it is, or the pool, which lends one for the block only.
+    """
+    if isinstance(db, asyncpg.Pool):
+        async with db.acquire() as conn:
+            yield conn
+    else:
+        yield db
+
+
+class ConnectionLease:
+    """
+    A request's pool connection that can go back to the pool while the request does slow work,
+    such as a provider call or a file probe. conn is the connection to use now.
+    """
+
+    def __init__(self, conn: asyncpg.Connection):
+        self.conn = conn
+
+    async def release(self) -> None:
+        """Give the connection back early. Releasing one that is already back does nothing."""
+        await (await getPool()).release(self.conn)
+
+    async def acquire(self) -> asyncpg.Connection:
+        """Take a connection again after release. It goes back when the request ends."""
+        self.conn = await (await getPool()).acquire()
+        return self.conn
+
+    @asynccontextmanager
+    async def released(self) -> AsyncGenerator[asyncpg.Pool, None]:
+        """
+        Run a block without holding a connection, then take one again as conn. The block gets the
+        pool for the short queries it makes.
+        """
+        await self.release()
+        yield await getPool()
+        await self.acquire()
+
+
+async def getLease(conn: asyncpg.Connection = Depends(getDb)) -> AsyncGenerator[ConnectionLease, None]:
+    """
+    FastAPI dependency for a handler that gives its connection back during slow work. It leases
+    the connection the request's other dependencies used, which are done with it by then.
+    """
+    lease = ConnectionLease(conn)
+    try:
+        yield lease
+    finally:
+        await lease.release()
 
 
 async def closePool() -> None:
@@ -177,8 +288,19 @@ def terminatePool() -> None:
         _pool = None
 
 
+async def getStatementDb() -> asyncpg.Pool:
+    """
+    FastAPI dependency for a handler whose queries are single statements with no transaction, lock or
+    session setting. Each statement takes a pool connection only while it runs, so the handler holds
+    none while it waits on a download client, provider or subprocess.
+    """
+    return await getPool()
+
+
 # Aliases for backwards compatibility with existing code
 get_pool = getPool
 get_db = getDb
 init_pool = initPool
 close_pool = closePool
+get_lease = getLease
+get_statement_db = getStatementDb

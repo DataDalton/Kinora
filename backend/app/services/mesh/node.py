@@ -233,6 +233,8 @@ DEAD_CHECK_KEEP_DAYS = 7
 # Delay before redialing a member or retrying a join after a failure, doubled per failure.
 RETRY_MIN_SECONDS = 15
 RETRY_MAX_SECONDS = 900
+# Addresses and members with a retry time before the ones long past due are dropped.
+BACKOFF_TRACKED = 2000
 
 # An address record is republished once it is this close to expiring.
 ADDRESS_RENEW_DAYS = 7
@@ -368,6 +370,23 @@ def _abort(writer: asyncio.StreamWriter) -> None:
         transport.abort()
 
 
+def _itemsById(items: List[Dict[str, str]]) -> Dict[str, Dict[str, str]]:
+    """Received record items by record id, each once."""
+    return {records.recordId(item["payload"], item["signature"]): item for item in items}
+
+
+def _parseItems(byId: Dict[str, Dict[str, str]]) -> Tuple[List[records.Record], List[Tuple[str, str]]]:
+    """Check received items. Returns the records that passed, and the id and reason of each refused one."""
+    parsed: List[records.Record] = []
+    refused: List[Tuple[str, str]] = []
+    for recordId, item in byId.items():
+        try:
+            parsed.append(records.parse(item["payload"], item["signature"]))
+        except RecordError as e:
+            refused.append((recordId, str(e)))
+    return parsed, refused
+
+
 class Backoff:
     """Next attempt times per key, doubling the delay after each failure."""
 
@@ -381,7 +400,11 @@ class Backoff:
     def failed(self, key: Any) -> float:
         delay = self.state.get(key, (0.0, RETRY_MIN_SECONDS / 2))[1] * 2
         delay = min(max(delay, RETRY_MIN_SECONDS), RETRY_MAX_SECONDS)
-        self.state[key] = (time.monotonic() + delay, delay)
+        now = time.monotonic()
+        self.state[key] = (now + delay, delay)
+        if len(self.state) > BACKOFF_TRACKED:
+            # A key not tried again long after it was due is gone, such as an address no tracker lists any more.
+            self.state = {k: entry for k, entry in self.state.items() if entry[0] > now - RETRY_MAX_SECONDS}
         return delay
 
     def succeeded(self, key: Any) -> None:
@@ -488,10 +511,23 @@ class Peer:
     async def send(self, message: Dict[str, Any]) -> None:
         if self.closed.is_set():
             return
-        frame = protocol.encodeFrame(message, compress=True)
+        await self.sendFrame(await protocol.packFrame(message))
+
+    async def sendFrame(self, frame: bytes) -> None:
+        """Send a frame that is already encoded, which many members may share."""
         async with self.sendLock:
+            if self.closed.is_set():
+                return
             self.writer.write(frame)
             await asyncio.wait_for(self.writer.drain(), protocol.SEND_TIMEOUT)
+
+    async def sendFramesSafely(self, frames: List[bytes]) -> None:
+        """Send encoded frames in order, closing the connection instead of raising when a send fails."""
+        try:
+            for frame in frames:
+                await self.sendFrame(frame)
+        except (OSError, TimeoutError) as e:
+            self.close(f"send failed. {e}")
 
     async def sendUncompressed(self, message: Dict[str, Any]) -> None:
         """Send without compression, for a probe whose size must reach the wire as it is."""
@@ -701,6 +737,12 @@ class MeshNode:
         # Each private mesh's record index, see privateSync, and what building them cost.
         self.meshIndexes: Dict[int, privateSync.MeshIndex] = {}
         self.syncStats: Dict[str, int] = {"index_builds": 0, "index_rows": 0, "range_syncs": 0}
+        # The lock each mesh's index is built under, and the records stored while a build runs,
+        # None once a write made that build out of date.
+        self.indexLocks: Dict[int, asyncio.Lock] = {}
+        self.indexArrivals: Dict[int, Optional[List[Tuple[str, str]]]] = {}
+        # Facts held per mesh and member at most, see facts.applyBundle. Counted again after each cleanup.
+        self.factsHeld: Dict[Tuple[int, str], int] = {}
         self.serveInterval = serveInterval or SERVE_INTERVAL
         self.backupInterval = backupInterval or BACKUP_INTERVAL
         # Who has hashes and fetch messages sent to each member key per day, kept under the
@@ -1168,6 +1210,7 @@ class MeshNode:
             await backup.removeExpired(conn)
         # Records expired since the last pass leave every mesh, so each record index is built again when next used.
         self.meshIndexes.clear()
+        self.factsHeld.clear()
         trimmed = await self.trimActivity()
         if trimmed:
             logger.info(f"Trimmed {trimmed} old activity log line(s)")
@@ -2075,24 +2118,44 @@ class MeshNode:
         index = self.meshIndexes.get(meshId)
         if index is not None and time.monotonic() - index.builtAt < PRIVATE_INDEX_SECONDS:
             return index
-        async with self.syncSlots:
-            async with self.pool.acquire() as conn:
-                byAuthor = await self._authorIds(conn, meshId)
-        index = privateSync.MeshIndex(byAuthor)
-        self.meshIndexes[meshId] = index
-        self.syncStats["index_builds"] += 1
-        self.syncStats["index_rows"] += len(index)
-        return index
+        # One build runs per mesh, and the members that asked meanwhile take its result.
+        async with self.indexLocks.setdefault(meshId, asyncio.Lock()):
+            index = self.meshIndexes.get(meshId)
+            if index is not None and time.monotonic() - index.builtAt < PRIVATE_INDEX_SECONDS:
+                return index
+            self.indexArrivals[meshId] = []
+            try:
+                async with self.syncSlots:
+                    async with self.pool.acquire() as conn:
+                        byAuthor = await self._authorIds(conn, meshId)
+                index = await asyncio.to_thread(privateSync.MeshIndex, byAuthor)
+            finally:
+                arrived = self.indexArrivals.pop(meshId, None)
+            self.syncStats["index_builds"] += 1
+            self.syncStats["index_rows"] += len(index)
+            if arrived is not None:
+                for author, recordId in arrived:
+                    index.note(author, recordId)
+                self.meshIndexes[meshId] = index
+            return index
+
+    def _dropIndex(self, meshId: int) -> None:
+        """Forget a mesh's record index, and the one being built now, so the next round builds it again."""
+        self.meshIndexes.pop(meshId, None)
+        if meshId in self.indexArrivals:
+            self.indexArrivals[meshId] = None
 
     def _noteStored(self, meshId: int, author: str, recordId: str) -> None:
         """Keep a mesh's record index current after a write. A record this instance wrote builds it again."""
-        index = self.meshIndexes.get(meshId)
-        if index is None:
-            return
         if self.identity is not None and author == self.identity.publicKey:
-            self.meshIndexes.pop(meshId, None)
-        else:
-            index.add(author, recordId)
+            self._dropIndex(meshId)
+            return
+        index = self.meshIndexes.get(meshId)
+        if index is not None:
+            index.note(author, recordId)
+        arrivals = self.indexArrivals.get(meshId)
+        if arrivals is not None:
+            arrivals.append((author, recordId))
 
     def _rangeSyncStarter(self, peer: Peer) -> bool:
         """
@@ -2230,12 +2293,19 @@ class MeshNode:
         if ownBundles:
             context = await self._shareContext(conn)
             kept = await facts.keptBackBundles(conn, meshId, ownBundles, context[2], selfKey)
-        for row in rows:
-            if "mesh_id" in row.keys() and row["mesh_id"] != meshId:
-                continue
-            if row["author_key"] == selfKey:
+        rows = [row for row in rows if "mesh_id" not in row.keys() or row["mesh_id"] == meshId]
+        bodies = {
+            index: json.loads(row["payload"]).get("body") or {}
+            for index, row in enumerate(rows)
+            if row["author_key"] == selfKey
+        }
+        # The releases the own records name are read together.
+        named = [body["info_hash"] for body in bodies.values() if "info_hash" in body]
+        releases = await privacy.outgoingReleases(conn, named) if named else {}
+        for index, row in enumerate(rows):
+            if index in bodies:
                 context = context or await self._shareContext(conn)
-                body = json.loads(row["payload"]).get("body") or {}
+                body = bodies[index]
                 reason = None
                 if not self._ownKindAllowed(context, meshId, row["kind"], body.get("site")):
                     reason = "its kind or site is not shared with this mesh"
@@ -2249,8 +2319,8 @@ class MeshNode:
                     reason = "backups are held only in invite meshes where holding is on"
                 elif kept and records.recordId(row["payload"], row["signature"]) in kept:
                     reason = "a release it names may not be shared"
-                elif "info_hash" in body and (
-                    await privacy.outgoingRelease(conn, body["info_hash"], context[2], meshId) is None
+                elif "info_hash" in body and not privacy.releaseSharesIn(
+                    releases, body["info_hash"], context[2], meshId
                 ):
                     reason = "its release may not be shared"
                 if reason:
@@ -2272,6 +2342,7 @@ class MeshNode:
         record: records.Record,
         peerKey: str,
         events: Optional[List[Dict[str, Any]]] = None,
+        counts: Optional[membership.StoreCounts] = None,
     ) -> Tuple[bool, Optional[str]]:
         """
         Store one record in its own savepoint of the caller's transaction. Returns whether it
@@ -2281,7 +2352,7 @@ class MeshNode:
         changes: List[Dict[str, Any]] = []
         try:
             async with conn.transaction():
-                isNew = await membership.storeRecord(conn, meshId, record, peerKey, changes)
+                isNew = await membership.storeRecord(conn, meshId, record, peerKey, changes, counts)
         except RecordError as e:
             return False, str(e)
         except asyncpg.UniqueViolationError:
@@ -2330,26 +2401,28 @@ class MeshNode:
         stored: List[records.Record] = []
         events: List[Dict[str, Any]] = []
         deferred: List[str] = []
+        # Every linked member passes on the same new records, so the ones already stored are left
+        # out before their signatures are checked.
+        byId = await asyncio.to_thread(_itemsById, items)
         async with self.syncSlots:
             async with self.pool.acquire() as conn:
-                parsed: List[records.Record] = []
-                for item in items:
-                    try:
-                        parsed.append(records.parse(item["payload"], item["signature"]))
-                    except RecordError as e:
-                        self._rememberRefused(records.recordId(item["payload"], item["signature"]), str(e))
-                        await self.logRefusal(
-                            conn, peer.meshId, "rejected", f"Refused a record. The {e}", None, peer.peerKey
-                        )
-
-                # Records already stored are skipped with one query instead of one per record.
                 known = await conn.fetch(
                     "SELECT record_id FROM mesh_records WHERE mesh_id = $1 AND record_id = ANY($2::text[])",
                     peer.meshId,
-                    [r.recordId for r in parsed],
+                    list(byId),
                 )
-                knownIds = {r["record_id"] for r in known}
-                fresh = list({r.recordId: r for r in parsed if r.recordId not in knownIds}.values())
+        for row in known:
+            del byId[row["record_id"]]
+        if not byId:
+            return
+        fresh, refused = await asyncio.to_thread(_parseItems, byId)
+        async with self.syncSlots:
+            async with self.pool.acquire() as conn:
+                for recordId, error in refused:
+                    self._rememberRefused(recordId, error)
+                    await self.logRefusal(
+                        conn, peer.meshId, "rejected", f"Refused a record. The {error}", None, peer.peerKey
+                    )
 
                 membershipKinds = records.MEMBERSHIP_KINDS
                 ordered = sorted((r for r in fresh if r.kind in membershipKinds), key=lambda r: (r.created, r.seq))
@@ -2363,11 +2436,12 @@ class MeshNode:
                         chunkStored: List[records.Record] = []
                         chunkEvents: List[Dict[str, Any]] = []
                         chunkRetry: List[records.Record] = []
+                        counts = membership.StoreCounts(self.factsHeld)
                         try:
                             async with conn.transaction():
                                 for record in chunk:
                                     isNew, error = await self._storeOne(
-                                        conn, peer.meshId, record, peer.peerKey, chunkEvents
+                                        conn, peer.meshId, record, peer.peerKey, chunkEvents, counts
                                     )
                                     if error in MEMBERSHIP_ERRORS:
                                         chunkRetry.append(record)
@@ -2416,7 +2490,7 @@ class MeshNode:
             self.connectNow.set()
         if events:
             # Membership changes decide which records may be relayed, so the index is built again.
-            self.meshIndexes.pop(peer.meshId, None)
+            self._dropIndex(peer.meshId)
             await self._afterMembershipChanges(peer.meshId, events)
 
     async def _askAgain(self, peer: Peer, ids: Set[str]) -> None:
@@ -2620,11 +2694,15 @@ class MeshNode:
             return
         now = time.monotonic()
         self.probeTimes = [t for t in self.probeTimes if now - t < 3600]
-        for peer in list(self.peers.values()):
-            if peer.closed.is_set() or peer.viaRetired or peer.probeNonce is not None:
-                continue
-            async with self.pool.acquire() as conn:
-                state = await peers.probeState(conn, peer.meshId, peer.peerKey)
+        candidates = [
+            p for p in self.peers.values() if not p.closed.is_set() and not p.viaRetired and p.probeNonce is None
+        ]
+        if not candidates:
+            return
+        async with self.pool.acquire() as conn:
+            states = await peers.probeStates(conn, [p.peerId for p in candidates])
+        for peer in candidates:
+            state = states.get(peer.peerId)
             if not probeDue(state, self.probedAt.get(peer.peerKey), self.probeTimes, now, self.probeMinSeconds):
                 continue
             self.probedAt[peer.peerKey] = now
@@ -2776,12 +2854,13 @@ class MeshNode:
                         peer.pendingQueries[queryId] = (now, chunk)
                         outgoing.append((peer, {"t": "whohas", "q": queryId, "hashes": chunk}))
                 await serve.markAsked(conn, meshId, hashes)
+            fetchOut = await serve.fetchOut(conn, meshIds) if any(servers.values()) else {}
             for peer in list(self.peers.values()):
                 if peer.closed.is_set() or peer.viaRetired or peer.peerKey not in servers.get(peer.meshId, ()):
                     continue
                 fetching: List[str] = []
                 if reports.modeIn(settings, overrides, "peers", peer.meshId):
-                    wanted = await serve.fetchOutFor(conn, peer.meshId, peer.peerKey)
+                    wanted = fetchOut.get(peer.peerId, [])
                     allowed = await privacy.shareableHashes(conn, wanted, policy, peer.meshId)
                     fetching = [h for h in wanted if h in allowed]
                 unchanged = fetching == peer.fetchSent
@@ -3069,7 +3148,7 @@ class MeshNode:
             for row in rows:
                 self.pushedIds.add(row["id"])
                 if row["kind"] in records.MEMBERSHIP_KINDS:
-                    self.meshIndexes.pop(row["mesh_id"], None)
+                    self._dropIndex(row["mesh_id"])
                 else:
                     self._noteStored(row["mesh_id"], row["author_key"], row["record_id"])
             byMesh: Dict[int, List[Any]] = {}
@@ -3083,10 +3162,11 @@ class MeshNode:
 
         sends = []
         for meshId, items in outgoing.items():
-            batches = protocol.recordBatches(items)
-            for peer in self.meshPeers(meshId):
-                for batch in batches:
-                    sends.append(peer.sendSafely({"t": "records", "items": batch}))
+            # Every member gets the same bytes, so each batch is encoded and compressed once.
+            batches = await asyncio.to_thread(protocol.recordBatches, items)
+            frames = [await protocol.packFrame({"t": "records", "items": batch}) for batch in batches]
+            if frames:
+                sends += [peer.sendFramesSafely(frames) for peer in self.meshPeers(meshId)]
         if sends:
             await asyncio.gather(*sends)
         for meshId in outgoing:

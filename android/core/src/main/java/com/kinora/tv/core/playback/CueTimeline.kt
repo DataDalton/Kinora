@@ -19,6 +19,14 @@ class CueTimeline<T>(events: List<TimedCues<T>>) {
 
     /** The events showing at timeUs, in start order. The same list instance comes back while nothing changes. */
     fun at(timeUs: Long): List<TimedCues<T>> {
+        val showing = showing(timeUs)
+        // Events are compared by identity, since equal cues can hold large bitmaps.
+        if (showing.size == previous.size && showing.indices.all { showing[it] === previous[it] }) return previous
+        previous = showing
+        return showing
+    }
+
+    private fun showing(timeUs: Long): List<TimedCues<T>> {
         var last = upperBound(timeUs) - 1
         val showing = ArrayList<TimedCues<T>>(2)
         val earliest = if (timeUs < Long.MIN_VALUE + longestUs) Long.MIN_VALUE else timeUs - longestUs
@@ -28,11 +36,15 @@ class CueTimeline<T>(events: List<TimedCues<T>>) {
             last--
         }
         showing.reverse()
-        // Events are compared by identity, since equal cues can hold large bitmaps.
-        if (showing.size == previous.size && showing.indices.all { showing[it] === previous[it] }) return previous
-        previous = showing
         return showing
     }
+
+    /** The first event that starts after timeUs, or null. */
+    fun next(timeUs: Long): TimedCues<T>? = events.getOrNull(upperBound(timeUs))
+
+    /** When what shows at timeUs changes next, by an event ending or starting. Long.MAX_VALUE when it stays as it is. */
+    fun nextChange(timeUs: Long): Long =
+        minOf(showing(timeUs).minOfOrNull { it.endUs } ?: Long.MAX_VALUE, next(timeUs)?.startUs ?: Long.MAX_VALUE)
 
     private var previous: List<TimedCues<T>> = emptyList()
 

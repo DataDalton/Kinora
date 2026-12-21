@@ -9,6 +9,7 @@ import {
 	setRating,
 	type ListeningMap,
 } from "@/lib/api/musicLibrary";
+import { withCleanup } from "@/lib/withCleanup";
 
 // Likes, 1 to 5 star ratings and play counts of the active profile for tracks and albums.
 
@@ -67,15 +68,22 @@ export function LikeButton({
 		const next = !shown;
 		setChosen(next);
 		setSaving(true);
-		try {
-			const answer = await setRating(mediaType, id, { liked: next });
-			setChosen(answer?.liked ?? next);
-			refresh();
-		} catch {
-			setChosen(null);
-		} finally {
-			setSaving(false);
-		}
+		await withCleanup(
+			async () => {
+				try {
+					const answer = await setRating(mediaType, id, {
+						liked: next,
+					});
+					setChosen(answer?.liked ?? next);
+					refresh();
+				} catch {
+					setChosen(null);
+				}
+			},
+			() => {
+				setSaving(false);
+			},
+		);
 	};
 
 	return (

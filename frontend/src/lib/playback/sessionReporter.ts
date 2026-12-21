@@ -22,6 +22,9 @@ export interface SessionReporterOptions {
 	// Called once when the server ends the session because of the profile's watch limits,
 	// after the media is paused, with the reason to show.
 	onLimitReached?: (reason: string) => void;
+	// Called once the session has ended and the server holds its last position, which can be
+	// after the player is gone.
+	onSaved?: () => void;
 }
 
 export interface SessionReporter {
@@ -77,6 +80,7 @@ export function startSessionReporting(
 		media.pause();
 		if (options.onLimitReached) options.onLimitReached(reason);
 		else if (typeof window !== "undefined") window.alert(reason);
+		void inFlight.then(() => options.onSaved?.());
 	};
 
 	const onPause = () => {
@@ -133,9 +137,9 @@ export function startSessionReporting(
 			stopped = true;
 			const finalPosition = position();
 			inFlight.then(() =>
-				stopPlaybackSession(playSessionId, finalPosition).catch(
-					() => {},
-				),
+				stopPlaybackSession(playSessionId, finalPosition)
+					.catch(() => {})
+					.then(() => options.onSaved?.()),
 			);
 		},
 	};

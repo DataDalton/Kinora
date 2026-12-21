@@ -36,6 +36,7 @@ import {
 	type PartyQueueTrack,
 } from "@/lib/party/musicQueue";
 import { PARTY_INPUT_CLASS, PartySwitch } from "./PartyControls";
+import { withCleanup } from "@/lib/withCleanup";
 
 const ICON_BUTTON_CLASS =
 	"p-1.5 rounded-full hover:bg-muted transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed";
@@ -152,14 +153,19 @@ export default function PartyMusicQueue({
 	const run = async (action: () => Promise<unknown>) => {
 		setBusy(true);
 		setError(null);
-		try {
-			await action();
-			await load();
-		} catch (cause) {
-			setError(failure(cause));
-		} finally {
-			setBusy(false);
-		}
+		await withCleanup(
+			async () => {
+				try {
+					await action();
+					await load();
+				} catch (cause) {
+					setError(failure(cause));
+				}
+			},
+			() => {
+				setBusy(false);
+			},
+		);
 	};
 
 	const search = async (event: FormEvent) => {
@@ -168,13 +174,18 @@ export default function PartyMusicQueue({
 		if (!text) return;
 		setSearching(true);
 		setError(null);
-		try {
-			setResults(await client.search(text));
-		} catch (cause) {
-			setError(failure(cause));
-		} finally {
-			setSearching(false);
-		}
+		await withCleanup(
+			async () => {
+				try {
+					setResults(await client.search(text));
+				} catch (cause) {
+					setError(failure(cause));
+				}
+			},
+			() => {
+				setSearching(false);
+			},
+		);
 	};
 
 	const upNext = queue?.queue ?? [];

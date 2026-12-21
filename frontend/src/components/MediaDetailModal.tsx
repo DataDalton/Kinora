@@ -15,6 +15,7 @@ import SelectDropdown from "@/components/SelectDropdown";
 import { formatBytes, formatClock, formatRuntime } from "@/lib/format";
 import { mediaTypeOf, useMediaTypes } from "@/lib/mediaTypes";
 import { apiErrorMessage } from "@/lib/apiError";
+import { withCleanup } from "@/lib/withCleanup";
 
 interface Media {
 	id: number;
@@ -320,12 +321,12 @@ export default function MediaDetailModal({
 			throw new Error("Missing the details needed to add this title.");
 		}
 		deferredAddRef.current = true;
-		let data: any;
-		try {
-			data = await addMediaMutation.mutateAsync(payload);
-		} finally {
-			deferredAddRef.current = false;
-		}
+		const data: any = await withCleanup(
+			() => addMediaMutation.mutateAsync(payload),
+			() => {
+				deferredAddRef.current = false;
+			},
+		);
 		if (data?.id) {
 			setInteractiveSearchMediaId(data.id);
 			return data.id;
@@ -469,7 +470,7 @@ export default function MediaDetailModal({
 											src={
 												getImageUrl(
 													mediaDetails.backdrop_path,
-													"original",
+													"w1280",
 												) || ""
 											}
 											alt={
@@ -1813,57 +1814,66 @@ export default function MediaDetailModal({
 								<button
 									onClick={async () => {
 										setIsSubmittingRequest(true);
-										try {
-											// Requests are made for the media type the item downloads as.
-											const requestMediaType =
-												mediaTypeInfo?.download_as ??
-												mediaType;
+										await withCleanup(
+											async () => {
+												try {
+													// Requests are made for the media type the item downloads as.
+													const requestMediaType =
+														mediaTypeInfo?.download_as ??
+														mediaType;
 
-											await createRequest({
-												mediaType: requestMediaType,
-												externalId: mediaDetails.id,
-												title:
-													mediaDetails.title ||
-													mediaDetails.name,
-												posterPath:
-													mediaDetails.poster_path ||
-													mediaDetails.cover_xl ||
-													mediaDetails.picture_xl,
-												year: mediaDetails.release_date
-													? new Date(
-															mediaDetails.release_date,
-														).getFullYear()
-													: mediaDetails.first_air_date
-														? new Date(
-																mediaDetails.first_air_date,
-															).getFullYear()
-														: undefined,
-												overview: mediaDetails.overview,
-												requestNotes:
-													requestNotes || undefined,
-											});
-											toast.success(
-												"Request submitted for approval",
-												{ media: toastMedia() },
-											);
-											setShowRequestModal(false);
-											setRequestNotes("");
-											onClose();
-										} catch (error: any) {
-											toast.error(
-												"Couldn't submit request",
-												{
-													media: toastMedia(),
-													description:
-														apiErrorMessage(
-															error,
-															"",
-														),
-												},
-											);
-										} finally {
-											setIsSubmittingRequest(false);
-										}
+													await createRequest({
+														mediaType:
+															requestMediaType,
+														externalId:
+															mediaDetails.id,
+														title:
+															mediaDetails.title ||
+															mediaDetails.name,
+														posterPath:
+															mediaDetails.poster_path ||
+															mediaDetails.cover_xl ||
+															mediaDetails.picture_xl,
+														year: mediaDetails.release_date
+															? new Date(
+																	mediaDetails.release_date,
+																).getFullYear()
+															: mediaDetails.first_air_date
+																? new Date(
+																		mediaDetails.first_air_date,
+																	).getFullYear()
+																: undefined,
+														overview:
+															mediaDetails.overview,
+														requestNotes:
+															requestNotes ||
+															undefined,
+													});
+													toast.success(
+														"Request submitted for approval",
+														{ media: toastMedia() },
+													);
+													setShowRequestModal(false);
+													setRequestNotes("");
+													onClose();
+												} catch (error: any) {
+													toast.error(
+														"Couldn't submit request",
+														{
+															media: toastMedia(),
+															description:
+																apiErrorMessage(
+																	error,
+																	"",
+																),
+														},
+													);
+												}
+											},
+											() => {
+												setIsSubmittingRequest(false);
+											},
+										);
 									}}
 									disabled={isSubmittingRequest}
 									className="flex-1 px-6 py-3 bg-primary text-primary-foreground rounded-lg hover:opacity-90 disabled:opacity-50 cursor-pointer transition-all hover:scale-105"

@@ -59,8 +59,8 @@ async def scanWork(pool, job: Dict[str, Any]) -> Dict[str, Any]:
     recursive = (job["request"] or {}).get("recursive", True)
     paths = await asyncio.to_thread(music_import.listAudioFiles, job["directory_path"], recursive)
     await jobs.updateProgress(pool, jobId, files_total=len(paths))
-    async with pool.acquire() as conn:
-        trackedPaths = await music_import.trackedAudioPaths(conn)
+    # The pool, so no connection is held while the tracked paths resolve.
+    trackedPaths = await music_import.trackedAudioPaths(pool)
 
     scanned: List[Dict[str, Any]] = []
     skipped = 0
@@ -83,8 +83,7 @@ async def scanWork(pool, job: Dict[str, Any]) -> Dict[str, Any]:
         if await jobs.isCancelRequested(pool, jobId):
             raise JobCancelled()
         albums.extend(await music_import.matchAlbums(batch, onMatched))
-    async with pool.acquire() as conn:
-        await music_import.markLibraryAlbums(conn, albums)
+    await music_import.markLibraryAlbums(pool, albums)
 
     matchedCount = sum(1 for album in albums if album["match"])
     return {
@@ -120,18 +119,19 @@ async def importWork(pool, job: Dict[str, Any]) -> Dict[str, Any]:
     async def isCancelled():
         return await jobs.isCancelRequested(pool, jobId)
 
-    async with pool.acquire() as conn:
-        options = music_import_apply.ImportOptions(
-            rootFolderId=rootFolder["id"],
-            rootPath=rootFolder["root_path"],
-            operation=request["copy_mode"],
-            mediaProfileId=request.get("media_profile_id"),
-            monitored=request.get("monitored", False),
-            artistMonitored=request.get("artist_monitored", False),
-            fileManager=FileManager(),
-            trackedPaths=await music_import.trackedAudioPaths(conn),
-        )
-        result = await music_import_apply.importAlbums(conn, albums, options, onAlbumDone, isCancelled)
+    options = music_import_apply.ImportOptions(
+        rootFolderId=rootFolder["id"],
+        rootPath=rootFolder["root_path"],
+        operation=request["copy_mode"],
+        mediaProfileId=request.get("media_profile_id"),
+        monitored=request.get("monitored", False),
+        artistMonitored=request.get("artist_monitored", False),
+        fileManager=FileManager(),
+        trackedPaths=await music_import.trackedAudioPaths(pool),
+    )
+    # Each album takes a connection only for its transaction, so none is held while Deezer answers
+    # or between albums.
+    result = await music_import_apply.importAlbums(pool, albums, options, onAlbumDone, isCancelled)
     if result["cancelled"]:
         raise JobCancelled(result)
     return result

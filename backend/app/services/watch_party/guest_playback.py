@@ -52,8 +52,8 @@ def guestQualityProfile(party: Dict[str, Any]) -> Dict[str, Any]:
     return {"name": GUEST_PROFILE_NAME, "max_quality": party.get("quality"), "remote_max_quality": None}
 
 
-async def endGuestSessions(memberIds: List[int], reason: str = playbackHistory.END_VIEWER) -> int:
-    """End every play session of the guests. Returns how many ended."""
+async def endGuestSessions(memberIds: List[int], reason: str = playbackHistory.END_VIEWER, conn=None) -> int:
+    """End every play session of the guests, writing history through conn when given. Returns how many ended."""
     client = await getCacheClient()
     if client is None:
         return 0
@@ -64,7 +64,7 @@ async def endGuestSessions(memberIds: List[int], reason: str = playbackHistory.E
             record = await records.loadRecord(client, playSessionId)
             if record is not None:
                 await records.endRecord(client, record)
-                await playbackHistory.sessionEnded(client, playSessionId, None, reason)
+                await playbackHistory.sessionEnded(client, playSessionId, None, reason, conn)
                 ended += 1
         await client.delete(key)
     if ended:
@@ -148,7 +148,7 @@ async def createGuestSession(
         start = min(max(0.0, start), max(0.0, duration - 1))
 
     # One session per guest. A new one replaces the last, as when the guest changes the audio track.
-    await endGuestSessions([member["id"]])
+    await endGuestSessions([member["id"]], conn=conn)
 
     hostId = party["host_user_id"]
     token = signStreamTokenUntil({"u": hostId, "s": playSessionId, "f": row["id"], "g": member["id"]}, tokenExpiry())

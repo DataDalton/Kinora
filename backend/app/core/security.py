@@ -1,6 +1,8 @@
+import asyncio
 import base64
 import hashlib
 import logging
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from typing import Optional, Union
 
@@ -19,6 +21,10 @@ logger = logging.getLogger(__name__)
 # so hashes made with other settings still verify.
 _passwordHasher = PasswordHasher()
 
+# An Argon2 hash is slow and takes a lot of memory by design. A small pool of its own keeps it off
+# the event loop and bounds how many run at once when many people sign in together.
+_hashWorkers = ThreadPoolExecutor(max_workers=2, thread_name_prefix="password-hash")
+
 
 def verify_password(plain_password: str, hashed_password: str) -> bool:
     """True when the password matches the stored Argon2 hash."""
@@ -31,6 +37,18 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
 def get_password_hash(password: str) -> str:
     """An Argon2id hash of the password."""
     return _passwordHasher.hash(password)
+
+
+async def checkPassword(plainPassword: str, hashedPassword: str) -> bool:
+    """verify_password in a worker thread, for request handlers."""
+    return await asyncio.get_running_loop().run_in_executor(
+        _hashWorkers, verify_password, plainPassword, hashedPassword
+    )
+
+
+async def hashPassword(password: str) -> str:
+    """get_password_hash in a worker thread, for request handlers."""
+    return await asyncio.get_running_loop().run_in_executor(_hashWorkers, get_password_hash, password)
 
 
 def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:

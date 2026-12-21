@@ -66,8 +66,8 @@ async def indexSubtitleFile(fileId: int) -> Dict[str, Any]:
     client = await _client()
     try:
         pool = await get_pool()
-        async with pool.acquire() as conn:
-            return await quotes.indexFile(conn, int(fileId), allowEmbedded=await embeddedAllowed(conn, client))
+        # The pool, so no connection is held while ffmpeg reads embedded subtitles. indexFile takes one per write.
+        return await quotes.indexFile(pool, int(fileId), allowEmbedded=await embeddedAllowed(pool, client))
     except Exception as error:
         logger.warning(f"Subtitle text of file {fileId} could not be indexed. {error}")
         return {"status": "error", "message": str(error)}
@@ -96,23 +96,24 @@ async def backfillSubtitleText(
     summary = {"visited": 0, "indexed": 0, "deferred": 0, "failed": 0}
     try:
         pool = await get_pool()
-        async with pool.acquire() as conn:
-            allowEmbedded = await embeddedAllowed(conn, client)
-            for fileId in await quotes.backfillCandidates(conn, batchSize, allowEmbedded=allowEmbedded):
-                if time.time() - startTime > budgetSeconds:
-                    break
-                summary["visited"] += 1
-                try:
-                    outcome = await quotes.indexFile(conn, fileId, allowEmbedded=allowEmbedded)
-                except Exception as error:
-                    summary["failed"] += 1
-                    logger.warning(f"Subtitle text of file {fileId} could not be indexed. {error}")
-                    await conn.execute("UPDATE media_files SET subtitle_indexed_at = NOW() WHERE id = $1", fileId)
-                    continue
-                if outcome.get("status") == "deferred":
-                    summary["deferred"] += 1
-                else:
-                    summary["indexed"] += 1
+        # The pool, so no connection is held while ffmpeg reads embedded subtitles. indexFile takes one per write.
+        conn = pool
+        allowEmbedded = await embeddedAllowed(conn, client)
+        for fileId in await quotes.backfillCandidates(conn, batchSize, allowEmbedded=allowEmbedded):
+            if time.time() - startTime > budgetSeconds:
+                break
+            summary["visited"] += 1
+            try:
+                outcome = await quotes.indexFile(conn, fileId, allowEmbedded=allowEmbedded)
+            except Exception as error:
+                summary["failed"] += 1
+                logger.warning(f"Subtitle text of file {fileId} could not be indexed. {error}")
+                await conn.execute("UPDATE media_files SET subtitle_indexed_at = NOW() WHERE id = $1", fileId)
+                continue
+            if outcome.get("status") == "deferred":
+                summary["deferred"] += 1
+            else:
+                summary["indexed"] += 1
         if summary["indexed"] or summary["failed"]:
             print(
                 f"Subtitle text backfill read {summary['indexed']} file(s), "

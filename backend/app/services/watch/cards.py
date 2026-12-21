@@ -11,9 +11,10 @@ Watch mode lists only what can play. Rows and collections hold items with a file
 and detail pages also show items still waiting for one.
 """
 
+import asyncio
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Any, Awaitable, Callable, Dict, Iterable, List, Optional, Set, Tuple
 
 from app.core.cache import getCacheClient
 from app.core.clock import utcNowNaive
@@ -53,7 +54,8 @@ class Viewer:
     # The server's local date, for calendar days and seasonal windows.
     today: date
     ruleContext: Optional[RuleContext] = None
-    _cache: Dict[str, Any] = field(default_factory=dict)
+    _cache: Dict[Any, Any] = field(default_factory=dict)
+    _locks: Dict[str, asyncio.Lock] = field(default_factory=dict)
 
     @property
     def profileId(self) -> int:
@@ -87,6 +89,14 @@ class Viewer:
             )
         sql, params = self._cache[key]
         return sql, list(params)
+
+    async def once(self, key: str, read: Callable[[], Awaitable[Any]]) -> Any:
+        """The value of read, called once per request. Callers that ask meanwhile wait for the same answer."""
+        lock = self._locks.setdefault(key, asyncio.Lock())
+        async with lock:
+            if key not in self._cache:
+                self._cache[key] = await read()
+        return self._cache[key]
 
 
 def _scopeOf(mediaType: str) -> str:

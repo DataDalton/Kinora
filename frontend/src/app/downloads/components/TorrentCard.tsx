@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type CSSProperties } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
 	Play,
@@ -50,6 +50,13 @@ export interface TorrentAction {
 	reached?: (torrent: Torrent) => boolean;
 	successMessage: string;
 }
+
+// A card off screen is neither laid out nor painted. It keeps its last height, and one that
+// was never shown counts with the height of a collapsed card.
+const OFFSCREEN_CARD_STYLE: CSSProperties = {
+	contentVisibility: "auto",
+	containIntrinsicSize: "auto none auto 160px",
+};
 
 interface TorrentCardProps {
 	torrent: Torrent;
@@ -344,7 +351,10 @@ export default function TorrentCard({
 	};
 
 	return (
-		<div className="bg-card text-card-foreground rounded-lg shadow p-4">
+		<div
+			className="bg-card text-card-foreground rounded-lg shadow p-4"
+			style={OFFSCREEN_CARD_STYLE}
+		>
 			<div className="cursor-pointer" onClick={toggleFromSummary}>
 				<div className="flex justify-between items-start gap-3 mb-2">
 					<div className="flex-1 min-w-0">

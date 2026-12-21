@@ -16,6 +16,7 @@ import { formatClock } from "@/lib/format";
 import { pageWidthClass, posterGridStyle } from "@/lib/pageLayout";
 import GenreFilter, { useGenreFilter } from "@/components/GenreFilter";
 import { REPEATED_PARAMS } from "@/lib/genres";
+import { useDebouncedSearch } from "@/hooks/useDebouncedSearch";
 import { useAddressSearch } from "@/lib/useAddressSearch";
 import { MusicNav } from "@/components/music/MusicNav";
 
@@ -101,6 +102,26 @@ const TRACK_HIDDEN_ACTIONS: BulkAction[] = [
 	"change-profile",
 ];
 
+type MusicListParams = Record<string, string | number | string[]>;
+
+// One page of a music list. The rows on screen stay while the next search, filter or page
+// loads. A single row, loaded for the total on a tab, never stands in for a whole page.
+function useMusicList(view: MusicView, params: MusicListParams) {
+	return useQuery({
+		queryKey: [view, params],
+		queryFn: async ({ signal }) => {
+			const response = await api.get(`/music/${view}`, {
+				params,
+				paramsSerializer: REPEATED_PARAMS,
+				signal,
+			});
+			return response.data as MusicListPage;
+		},
+		placeholderData: (previous) =>
+			previous?.limit === params.limit ? previous : undefined,
+	});
+}
+
 export default function MusicPage() {
 	// The view picked on this page. Until one is picked, a genre link from an album page,
 	// which carries ?view=albums, opens the albums view.
@@ -112,7 +133,9 @@ export default function MusicPage() {
 			? "albums"
 			: "artists");
 	const [page, setPage] = useState(1);
-	const [searchQuery, setSearchQuery] = useState("");
+	const { searchText, searchTerm, changeSearchText } = useDebouncedSearch(
+		() => setPage(1),
+	);
 	const [statusFilter, setStatusFilter] = useState<string>("all");
 	// Chosen genres, all of which must match. They filter artists and albums, tracks carry none.
 	const [genreFilter, changeGenreFilter] = useGenreFilter(() => setPage(1));
@@ -132,32 +155,25 @@ export default function MusicPage() {
 				? { page, limit: PAGE_SIZE }
 				: { page: 1, limit: 1 };
 		if (statusFilter !== "all") params.status = statusFilter;
-		if (searchQuery.trim()) params.search = searchQuery.trim();
+		if (searchTerm) params.search = searchTerm;
 		if (forView !== "tracks" && genreFilter.length > 0) {
 			return { ...params, genre: genreFilter };
 		}
 		return params;
 	};
-	const useMusicList = (forView: MusicView) => {
-		const params = listParams(forView);
-		return useQuery({
-			queryKey: [forView, params],
-			queryFn: async () => {
-				const response = await api.get(`/music/${forView}`, {
-					params,
-					paramsSerializer: REPEATED_PARAMS,
-				});
-				return response.data as MusicListPage;
-			},
-		});
-	};
 
-	const { data: artistsData, isLoading: artistsLoading } =
-		useMusicList("artists");
-	const { data: albumsData, isLoading: albumsLoading } =
-		useMusicList("albums");
-	const { data: tracksData, isLoading: tracksLoading } =
-		useMusicList("tracks");
+	const { data: artistsData, isLoading: artistsLoading } = useMusicList(
+		"artists",
+		listParams("artists"),
+	);
+	const { data: albumsData, isLoading: albumsLoading } = useMusicList(
+		"albums",
+		listParams("albums"),
+	);
+	const { data: tracksData, isLoading: tracksLoading } = useMusicList(
+		"tracks",
+		listParams("tracks"),
+	);
 
 	const getPictureUrl = (artist: Artist) => {
 		return (
@@ -234,14 +250,10 @@ export default function MusicPage() {
 	// Items removed elsewhere can leave the current page past the last one.
 	if (activeData && page > totalPages) setPage(totalPages);
 
-	// A filter or search change starts again from the first page, so the new results
-	// never open on a page past their end.
+	// A filter change starts again from the first page, as a new search does, so the new
+	// results never open on a page past their end.
 	const changeStatusFilter = (nextFilter: string) => {
 		setStatusFilter(nextFilter);
-		setPage(1);
-	};
-	const changeSearchQuery = (nextQuery: string) => {
-		setSearchQuery(nextQuery);
 		setPage(1);
 	};
 
@@ -329,8 +341,8 @@ export default function MusicPage() {
 						<input
 							type="text"
 							placeholder={`Search your ${view}...`}
-							value={searchQuery}
-							onChange={(e) => changeSearchQuery(e.target.value)}
+							value={searchText}
+							onChange={(e) => changeSearchText(e.target.value)}
 							className="w-full pl-12 pr-4 py-3 bg-card border-2 border-border rounded-lg focus:outline-none focus:border-primary transition-colors"
 						/>
 					</div>

@@ -18,5 +18,5 @@ async def _run():
     from app.db import get_pool
     from app.services.watch_party.control import sweep
 
-    async with (await get_pool()).acquire() as conn:
-        return await sweep(conn)
+    # The pool, so the permission checks the sweep makes never wait behind a held connection.
+    return await sweep(await get_pool())

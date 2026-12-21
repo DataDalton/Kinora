@@ -14,6 +14,7 @@ import {
 	type GuestInvitePreview,
 	type PartySnapshot,
 } from "@/lib/party/api";
+import { withCleanup } from "@/lib/withCleanup";
 
 const CARD_CLASS =
 	"max-w-md w-full bg-card text-card-foreground border border-border rounded-xl shadow-2xl p-6 space-y-4";
@@ -109,15 +110,24 @@ function PartyGuestRoute() {
 		event.preventDefault();
 		setBusy(true);
 		setError(null);
-		try {
-			const answer = await joinAsGuest(invite, name, pin || undefined);
-			store(invite, answer.guestToken);
-			setJoined({ snapshot: answer, token: answer.guestToken });
-		} catch (cause) {
-			setError(apiErrorMessage(cause, "Joining did not work."));
-		} finally {
-			setBusy(false);
-		}
+		await withCleanup(
+			async () => {
+				try {
+					const answer = await joinAsGuest(
+						invite,
+						name,
+						pin || undefined,
+					);
+					store(invite, answer.guestToken);
+					setJoined({ snapshot: answer, token: answer.guestToken });
+				} catch (cause) {
+					setError(apiErrorMessage(cause, "Joining did not work."));
+				}
+			},
+			() => {
+				setBusy(false);
+			},
+		);
 	};
 
 	const leave = () => {

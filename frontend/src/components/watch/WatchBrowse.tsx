@@ -7,7 +7,7 @@ import {
 	type ReactNode,
 	type RefObject,
 } from "react";
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import {
 	Loader2,
 	SlidersHorizontal,
@@ -15,6 +15,7 @@ import {
 	X,
 	type LucideIcon,
 } from "lucide-react";
+import { useCardPages } from "@/hooks/useCardPages";
 import SelectDropdown, { type SelectOption } from "@/components/SelectDropdown";
 import {
 	BROWSE_QUERY_KEY,
@@ -461,25 +462,19 @@ export function BrowseGrid({
 		staleTime: 60_000,
 	});
 	const sent = activeFilters(section, filters);
-	const query = useInfiniteQuery({
-		queryKey: [BROWSE_QUERY_KEY, section, sort, sent, artistId, keyword],
-		queryFn: ({ pageParam }) =>
+	const query = useCardPages(
+		[BROWSE_QUERY_KEY, section, sort, sent, artistId, keyword],
+		(offset) =>
 			getBrowsePage(
 				section,
 				sort,
 				filters,
-				pageParam,
+				offset,
 				artistId,
 				BROWSE_PAGE_SIZE,
 				keyword,
 			),
-		initialPageParam: 0,
-		getNextPageParam: (lastPage, pages) =>
-			lastPage.more
-				? pages.reduce((count, page) => count + page.items.length, 0)
-				: undefined,
-		staleTime: 30_000,
-	});
+	);
 	const { hasNextPage, isFetchingNextPage, fetchNextPage } = query;
 	const sentinelRef = useLoadMore(Boolean(hasNextPage), () => {
 		if (!isFetchingNextPage) void fetchNextPage();
@@ -539,13 +534,17 @@ export function BrowseGrid({
 	} else {
 		body = (
 			<>
-				<div className="flex flex-wrap gap-4">
+				<div
+					className={`flex flex-wrap gap-4 watch-grid ${section === "albums" ? "watch-grid-square" : ""}`}
+				>
 					{cards.map((card) => (
 						<WatchCard
 							key={`${card.mediaType}:${card.id}`}
 							card={card}
 							variant={cardVariantFor(card)}
-							siblings={cards}
+							siblings={
+								card.mediaType === "track" ? cards : undefined
+							}
 						/>
 					))}
 				</div>

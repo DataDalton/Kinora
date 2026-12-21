@@ -30,6 +30,7 @@ import {
 	SORT_OPTIONS,
 	type SmartDraft,
 } from "./smartRules";
+import { withCleanup } from "@/lib/withCleanup";
 
 const FIELD_CLASS =
 	"w-full px-3 py-2 rounded-lg bg-background border border-border focus:border-primary/50 focus:outline-none text-sm";
@@ -250,30 +251,38 @@ export default function PlaylistEditor({
 		}
 		setSaving(true);
 		setError(null);
-		try {
-			const saved = playlist
-				? await updatePlaylist(playlist.id, {
-						name: input.name,
-						description: input.description,
-						visibility: input.visibility,
-						sharedWith: input.sharedWith,
-						...(kind === "smart"
-							? {
-									rules: input.rules,
-									sort: input.sort,
-									limit: input.limit,
-								}
-							: {}),
-					})
-				: await createPlaylist(input);
-			onDone(saved);
-		} catch (cause) {
-			setError(
-				apiErrorMessage(cause, "The playlist could not be saved."),
-			);
-		} finally {
-			setSaving(false);
-		}
+		await withCleanup(
+			async () => {
+				try {
+					const saved = playlist
+						? await updatePlaylist(playlist.id, {
+								name: input.name,
+								description: input.description,
+								visibility: input.visibility,
+								sharedWith: input.sharedWith,
+								...(kind === "smart"
+									? {
+											rules: input.rules,
+											sort: input.sort,
+											limit: input.limit,
+										}
+									: {}),
+							})
+						: await createPlaylist(input);
+					onDone(saved);
+				} catch (cause) {
+					setError(
+						apiErrorMessage(
+							cause,
+							"The playlist could not be saved.",
+						),
+					);
+				}
+			},
+			() => {
+				setSaving(false);
+			},
+		);
 	};
 
 	const userOptions: SelectOption<number>[] = (users ?? [])

@@ -4,38 +4,7 @@ import com.kinora.tv.core.model.PlaybackChapter
 import com.kinora.tv.core.model.PlaybackThumbnails
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import kotlin.math.abs
 import kotlin.math.floor
-import kotlin.math.roundToLong
-
-/**
- * Adds up seeks in the same direction made within chainMillis of the last one, so the overlay
- * shows +30 s after three presses of right the way the web player does.
- */
-class SeekChain(private val chainMillis: Long = SEEK_CHAIN_MILLIS) {
-    private var direction = 0
-    private var total = 0.0
-    private var lastAt = Long.MIN_VALUE
-
-    /** Counts a seek of the given seconds at the given time and returns the signed total of the run. */
-    fun add(seconds: Double, nowMillis: Long): Double {
-        val step = if (seconds < 0) -1 else 1
-        total = if (step == direction && nowMillis - lastAt < chainMillis) total + abs(seconds) else abs(seconds)
-        direction = step
-        lastAt = nowMillis
-        return step * total
-    }
-
-    companion object {
-        const val SEEK_CHAIN_MILLIS = 1000L
-    }
-}
-
-/** "+10 s" or "-30 s" from a signed number of seconds. */
-fun seekLabel(seconds: Double): String {
-    val rounded = abs(seconds).roundToLong()
-    return "${if (seconds < 0) "-" else "+"}$rounded s"
-}
 
 /** 1:02:03 or 2:03, the way the web player writes times. */
 fun formatTimecode(seconds: Double): String {

@@ -1,3 +1,4 @@
+import asyncio
 from fastapi import APIRouter, Depends, HTTPException, status, Query
 from typing import List, Optional
 from pydantic import BaseModel
@@ -8,9 +9,9 @@ import shutil
 import json
 
 from app.services.jellyfin import queueLibraryUpdate, UPDATE_DELETED
-from app.db import get_db
+from app.db import get_db, get_statement_db
 from app.db.listing import MAX_PAGE, containsPattern
-from app.services import extras_detection, file_types, media_extras
+from app.services import extras_detection, media_extras
 from app.db.repositories import AnimeRepository, AnimeEpisodeRepository
 from app.api.v1.endpoints.auth import require_permission
 from app.schemas.user import UserWithPermissions
@@ -196,7 +197,7 @@ async def get_anime_seasons(
 @router.post("/", status_code=status.HTTP_201_CREATED)
 async def add_anime(
     anime_data: AnimeCreate,
-    conn: asyncpg.Connection = Depends(get_db),
+    db: asyncpg.Pool = Depends(get_statement_db),
     current_user: UserWithPermissions = Depends(require_permission("anime.manage")),
 ):
     """Add an anime to library. Auto-adds all related seasons (sequels/prequels) by default.
@@ -204,11 +205,11 @@ async def add_anime(
     If user has anime.download permission, adds directly.
     If user only has anime.request permission, creates a request for approval.
     """
-    repo = AnimeRepository(conn)
-    rootFolderId = await library_paths.requireRootFolderFor(conn, anime_data.root_folder_id, "anime")
+    repo = AnimeRepository(db)
+    rootFolderId = await library_paths.requireRootFolderFor(db, anime_data.root_folder_id, "anime")
 
     # Check if user can add directly (has download permission) or needs to create request
-    canDownload = await userHasPermission(conn, current_user.id, "anime.download")
+    canDownload = await userHasPermission(db, current_user.id, "anime.download")
 
     # Fetch metadata from AniList
     metadata = await anilist_service.get_anime(anime_data.anilist_id)
@@ -244,7 +245,7 @@ async def add_anime(
                 # Skip if already in library
                 if await repo.existsByAnilistId(related["anilist_id"]):
                     # Link existing anime to series if not already linked
-                    existingAnime = await conn.fetchrow(
+                    existingAnime = await db.fetchrow(
                         "SELECT id, series_id FROM anime WHERE anilist_id = $1", related["anilist_id"]
                     )
                     if existingAnime and not existingAnime["series_id"]:
@@ -279,7 +280,7 @@ async def add_anime(
 
         # Update all anime in the series with series_id and season_order
         for idx, (anime, _) in enumerate(addedAnime):
-            await conn.execute(
+            await db.execute(
                 "UPDATE anime SET series_id = $1, season_order = $2, updated_at = NOW() WHERE id = $3",
                 seriesParentId,
                 idx + 1,
@@ -287,7 +288,7 @@ async def add_anime(
             )
 
         # The main anime gets its episode rows now. Related entries wait for the episode sync job.
-        await anime_sync.syncAnimeQuietly(conn, mainAnime["id"])
+        await anime_sync.syncAnimeQuietly(db, mainAnime["id"])
         # An anime added with its search on is searched for its missing episodes now.
         if anime_data.monitored and anime_data.media_profile_id:
             queueItemSearch("anime", mainAnime["id"])
@@ -303,7 +304,7 @@ async def add_anime(
         }
     else:
         # User needs to create a request for approval
-        existingRequest = await conn.fetchrow(
+        existingRequest = await db.fetchrow(
             """
             SELECT id FROM media_requests
             WHERE media_type = 'anime' AND external_id = $1 AND user_id = $2 AND status = 'pending'
@@ -326,7 +327,7 @@ async def add_anime(
             )
 
         # Create a media request
-        request_row = await conn.fetchrow(
+        request_row = await db.fetchrow(
             """
             INSERT INTO media_requests (user_id, media_type, external_id, title, poster_path, year, overview, metadata, status)
             VALUES ($1, 'anime', $2, $3, $4, $5, $6, $7, 'pending')
@@ -477,11 +478,11 @@ async def delete_anime_with_files(
 @router.post("/{anime_id}/refresh-metadata")
 async def refresh_anime_metadata(
     anime_id: int,
-    conn: asyncpg.Connection = Depends(get_db),
+    db: asyncpg.Pool = Depends(get_statement_db),
     current_user: UserWithPermissions = Depends(require_permission("anime.manage")),
 ):
     """Refresh anime metadata from AniList."""
-    repo = AnimeRepository(conn)
+    repo = AnimeRepository(db)
     anime = await repo.getById(anime_id)
 
     if not anime:
@@ -500,7 +501,7 @@ async def refresh_anime_metadata(
         anilistData = await anilist_service.get_anime(anime["anilist_id"])
         parsedData = anilist_service.parse_anime_data(anilistData)
         await repo.update(anime_id, parsedData)
-        await anime_sync.syncAnime(conn, anime_id)
+        await anime_sync.syncAnime(db, anime_id)
         return await repo.getById(anime_id)
 
     except Exception as e:
@@ -527,29 +528,21 @@ async def rescan_anime_files(
         )
 
     folderPath = await resolve_media_folder(conn, anime.get("root_folder_id"), anime.get("file_path"))
-    hasFile = False
-    fileCount = 0
-
-    if folderPath and os.path.isdir(folderPath):
-        for root, dirs, files in os.walk(folderPath):
-            for f in files:
-                if file_types.isVideo(f) and not extras_detection.isExtraUnder(os.path.join(root, f), folderPath):
-                    hasFile = True
-                    fileCount += 1
+    fileCount = await asyncio.to_thread(extras_detection.countVideos, folderPath) if folderPath else 0
 
     await media_extras.indexQuietly(conn, "anime", anime_id)
-    updated = await repo.update(anime_id, {"has_file": hasFile})
+    updated = await repo.update(anime_id, {"has_file": fileCount > 0})
     return {**updated, "files_found": fileCount}
 
 
 @router.get("/{anime_id}/credits")
 async def get_anime_credits(
     anime_id: int,
-    conn: asyncpg.Connection = Depends(get_db),
+    db: asyncpg.Pool = Depends(get_statement_db),
     current_user: UserWithPermissions = Depends(require_permission("anime.view")),
 ):
     """Get anime characters and staff from AniList."""
-    repo = AnimeRepository(conn)
+    repo = AnimeRepository(db)
     anime = await repo.getById(anime_id)
 
     if not anime:
@@ -595,12 +588,12 @@ async def get_anime_credits(
 @router.get("/{anime_id}/episodes")
 async def get_anime_episodes(
     anime_id: int,
-    conn: asyncpg.Connection = Depends(get_db),
+    db: asyncpg.Pool = Depends(get_statement_db),
     current_user: UserWithPermissions = Depends(require_permission("anime.view")),
 ):
     """Get episodes for an anime."""
-    animeRepo = AnimeRepository(conn)
-    episodeRepo = AnimeEpisodeRepository(conn)
+    animeRepo = AnimeRepository(db)
+    episodeRepo = AnimeEpisodeRepository(db)
 
     anime = await animeRepo.getById(anime_id)
     if not anime:
@@ -611,7 +604,7 @@ async def get_anime_episodes(
 
     # An anime the episode sync job has not reached yet is synced once here.
     if anime.get("episodes_synced_at") is None and anime.get("anilist_id"):
-        await anime_sync.syncAnimeQuietly(conn, anime_id)
+        await anime_sync.syncAnimeQuietly(db, anime_id)
 
     episodes = await episodeRepo.getByAnimeId(anime_id)
 

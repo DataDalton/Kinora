@@ -187,59 +187,60 @@ class SeedingRulesEngine:
             return {"status": "success", "evaluated": 0}
 
         pool = await get_pool()
-        async with pool.acquire() as conn:
-            hashes = [t.hash for t in torrents]
-            history_map = await self._load_history(conn, hashes)
-            indexer_rules = await self._load_indexer_rules(conn)
-            rule_states = await self._load_rule_states(conn, hashes)
+        # Single statements on the pool, so no connection is held while qBittorrent is asked or told to act.
+        conn = pool
+        hashes = [t.hash for t in torrents]
+        history_map = await self._load_history(conn, hashes)
+        indexer_rules = await self._load_indexer_rules(conn)
+        rule_states = await self._load_rule_states(conn, hashes)
 
-            # Local wall-clock time so the off-peak window and day-of-week honor the
-            # server timezone (TZ env), matching what the settings UI states. Rule
-            # timers use elapsed differences, so the timezone choice does not affect them.
-            now_dt = datetime.now()
-            hour = now_dt.hour
-            weekday = now_dt.weekday()  # 0 = Monday
+        # Local wall-clock time so the off-peak window and day-of-week honor the
+        # server timezone (TZ env), matching what the settings UI states. Rule
+        # timers use elapsed differences, so the timezone choice does not affect them.
+        now_dt = datetime.now()
+        hour = now_dt.hour
+        weekday = now_dt.weekday()  # 0 = Monday
 
-            # Global off-peak alternative-speed handling (once per cycle).
-            await self._apply_offpeak_alt_speed(client, automation, hour, weekday)
+        # Global off-peak alternative-speed handling (once per cycle).
+        await self._apply_offpeak_alt_speed(client, automation, hour, weekday)
 
-            disk_low = self._check_disk_low(torrents, automation)
+        disk_low = self._check_disk_low(torrents, automation)
 
-            actions = {"paused": 0, "resumed": 0, "cleaned": 0, "recovered": 0}
+        actions = {"paused": 0, "resumed": 0, "cleaned": 0, "recovered": 0}
 
-            # Ask the mesh node to scrape downloads that stalled with no peers, for dead torrent
-            # reports. This runs before the rules so a torrent auto-recovery removes in this
-            # cycle has its tracker list read while it is still in qBittorrent.
+        # Ask the mesh node to scrape downloads that stalled with no peers, for dead torrent
+        # reports. This runs before the rules so a torrent auto-recovery removes in this
+        # cycle has its tracker list read while it is still in qBittorrent.
+        try:
+            from app.services.mesh.publish import noteStalledTorrents
+
+            removingSoon = await self._recovery_due(conn, torrents, history_map, rule_states, automation, now_dt)
+            await noteStalledTorrents(conn, client, torrents, removingSoon)
+        except Exception as e:
+            logger.warning(f"Could not check stalled downloads for the mesh: {e}")
+
+        for torrent in torrents:
+            ctx = history_map.get(torrent.hash)
             try:
-                from app.services.mesh.publish import noteStalledTorrents
-
-                removingSoon = await self._recovery_due(conn, torrents, history_map, rule_states, automation, now_dt)
-                await noteStalledTorrents(conn, client, torrents, removingSoon)
+                await self._evaluate(
+                    conn,
+                    client,
+                    torrent,
+                    ctx,
+                    automation,
+                    indexer_rules,
+                    rule_states,
+                    now_dt,
+                    hour,
+                    weekday,
+                    torrent.hash in disk_low,
+                    actions,
+                )
             except Exception as e:
-                logger.warning(f"Could not check stalled downloads for the mesh: {e}")
+                logger.warning(f"Seeding rule error for {torrent.hash[:8]}: {e}")
 
-            for torrent in torrents:
-                ctx = history_map.get(torrent.hash)
-                try:
-                    await self._evaluate(
-                        conn,
-                        client,
-                        torrent,
-                        ctx,
-                        automation,
-                        indexer_rules,
-                        rule_states,
-                        now_dt,
-                        hour,
-                        weekday,
-                        torrent.hash in disk_low,
-                        actions,
-                    )
-                except Exception as e:
-                    logger.warning(f"Seeding rule error for {torrent.hash[:8]}: {e}")
-
-            # Prune rule-state rows for torrents no longer present.
-            await conn.execute("DELETE FROM torrent_rule_state WHERE torrent_hash <> ALL($1)", hashes)
+        # Prune rule-state rows for torrents no longer present.
+        await conn.execute("DELETE FROM torrent_rule_state WHERE torrent_hash <> ALL($1)", hashes)
 
         return {"status": "success", "evaluated": len(torrents), **actions}
 

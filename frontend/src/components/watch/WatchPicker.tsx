@@ -25,6 +25,7 @@ import {
 	WatchEmptyState,
 	WatchPageHeader,
 } from "./WatchPageParts";
+import { withCleanup } from "@/lib/withCleanup";
 
 const PAGE_SIZE = 30;
 const ANY = "";
@@ -198,19 +199,24 @@ export default function WatchPicker({
 	const start = async (mode: "play" | "shuffle") => {
 		setBusy(mode);
 		setMessage(null);
-		try {
-			const cards = await shufflePicks(
-				filters,
-				mode === "play" ? 1 : undefined,
-			);
-			if (cards.length === 0)
-				setMessage("Nothing that fits can play right now.");
-			else playCard(cards, 0, { queue: mode === "shuffle" });
-		} catch {
-			setMessage("That did not start. Try again.");
-		} finally {
-			setBusy(null);
-		}
+		await withCleanup(
+			async () => {
+				try {
+					const cards = await shufflePicks(
+						filters,
+						mode === "play" ? 1 : undefined,
+					);
+					if (cards.length === 0)
+						setMessage("Nothing that fits can play right now.");
+					else playCard(cards, 0, { queue: mode === "shuffle" });
+				} catch {
+					setMessage("That did not start. Try again.");
+				}
+			},
+			() => {
+				setBusy(null);
+			},
+		);
 	};
 
 	const offeredTypes: VideoMediaType[] = options.data?.types ?? [

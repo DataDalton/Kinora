@@ -5,6 +5,7 @@ import WatchHome from "@/components/watch/WatchHome";
 import WatchCard, { cardVariantFor } from "@/components/watch/WatchCard";
 import { rowPageHref, rowShuffleScope } from "@/components/watch/WatchRow";
 import { watchImageUrl, type WatchCard as Card } from "@/lib/api/watch";
+import { refreshWatchState } from "@/lib/api/watchState";
 import { renderWithClient } from "../renderWithClient";
 
 vi.mock("@/lib/api", () => {
@@ -139,6 +140,81 @@ describe("Watch home", () => {
 			"Recently added movies",
 			"Drama",
 		]);
+	});
+
+	test("a refreshed home shows in its rows without reading the rows again", async () => {
+		const { queryClient } = renderWithClient(<WatchHome />);
+		await screen.findByRole("link", { name: /Night Train/ });
+		const nextEpisode = {
+			...continueEpisode,
+			id: 56,
+			title: "Second",
+			subtitle: "S1E2 Second",
+		};
+		get.mockClear();
+		get.mockImplementation(async (url: string) => {
+			if (url === "/watch/home")
+				return {
+					data: {
+						rows: [
+							{ ...home.rows[0], items: [nextEpisode] },
+							...home.rows.slice(1),
+						],
+					},
+				};
+			return { data: {} };
+		});
+		refreshWatchState(queryClient);
+		await waitFor(() =>
+			expect(
+				document.querySelector('[data-card-id="episode:56"]'),
+			).toBeTruthy(),
+		);
+		expect(
+			document.querySelector('[data-card-id="episode:55"]'),
+		).toBeNull();
+		const urls = get.mock.calls.map(([url]) => url);
+		expect(urls.filter((url) => url === "/watch/home")).toHaveLength(1);
+		expect(urls.filter((url) => url.startsWith("/watch/row"))).toEqual([]);
+	});
+
+	test("the end of a row loads the cards after the ones from the home screen", async () => {
+		const observed: (() => void)[] = [];
+		vi.stubGlobal(
+			"IntersectionObserver",
+			class {
+				constructor(
+					callback: (entries: { isIntersecting: boolean }[]) => void,
+				) {
+					observed.push(() => callback([{ isIntersecting: true }]));
+				}
+				observe() {}
+				unobserve() {}
+				disconnect() {}
+			},
+		);
+		get.mockImplementation(async (url: string) => {
+			if (url === "/watch/home") return { data: home };
+			if (url.startsWith("/watch/row"))
+				return {
+					data: {
+						items: [card({ id: 70, title: "Late Harvest" })],
+						more: false,
+					},
+				};
+			return { data: {} };
+		});
+		renderWithClient(<WatchHome />);
+		await screen.findByText("Quiet Field");
+		await waitFor(() => expect(observed.length).toBeGreaterThan(0));
+		observed.at(-1)?.();
+		await screen.findByText("Late Harvest");
+		expect(screen.getByText("Quiet Field")).toBeTruthy();
+		const call = get.mock.calls.find(([url]) =>
+			url.startsWith("/watch/row"),
+		);
+		expect(JSON.stringify(call?.[1])).toContain('"offset":1');
+		vi.unstubAllGlobals();
 	});
 
 	test("offers shuffle only on rows with a shuffle scope", async () => {

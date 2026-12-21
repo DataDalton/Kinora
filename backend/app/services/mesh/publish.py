@@ -146,7 +146,7 @@ async def publishRecord(
             return 0
 
     if identity is None:
-        identity = await loadIdentity(create=False)
+        identity = await loadIdentity(create=False, conn=conn)
     if identity is None or identity.publicKey != selfKey:
         return 0
 

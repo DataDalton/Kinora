@@ -25,6 +25,8 @@ import {
 	fetchPlaybackHistory,
 	type PlaybackHistoryEntry,
 } from "@/lib/playbackActivity";
+import { mergeNewestRows, useNewestPagePoll } from "@/hooks/useNewestPagePoll";
+import { DOWNLOAD_HISTORY_KEY } from "@/lib/historyStatuses";
 import { PlaybackHistoryRow } from "./PlaybackHistoryRow";
 import type { DownloadRow } from "./types";
 
@@ -218,6 +220,57 @@ function DownloadEventRow({
 	);
 }
 
+const PLAYBACK_HISTORY_KEY = ["playback-history"];
+
+type PlaybackPage = Awaited<ReturnType<typeof fetchPlaybackHistory>>;
+
+async function fetchDownloadHistory(skip: number): Promise<DownloadRow[]> {
+	const response = await api.get("/history/", {
+		params: { limit: HISTORY_PAGE_SIZE, skip },
+	});
+	return response.data;
+}
+
+// Loaded download pages with the newest rows read again. An older page is read again only
+// while one of its downloads is still under way.
+async function refreshDownloadPages(
+	loaded: DownloadRow[][],
+	activeStatuses: string[],
+): Promise<DownloadRow[][] | null> {
+	const pages = mergeNewestRows(
+		loaded,
+		await fetchDownloadHistory(0),
+		HISTORY_PAGE_SIZE,
+	);
+	if (!pages) return null;
+	const underWay = pages.flatMap((page, index) =>
+		index > 0 && page.some((row) => activeStatuses.includes(row.status))
+			? [index]
+			: [],
+	);
+	const latest = new Map<number, DownloadRow>();
+	await Promise.all(
+		underWay.map(async (index) => {
+			const rows = await fetchDownloadHistory(index * HISTORY_PAGE_SIZE);
+			for (const row of rows) latest.set(row.id, row);
+		}),
+	);
+	return pages.map((page) => page.map((row) => latest.get(row.id) ?? row));
+}
+
+// Loaded playback pages with the sessions that ended since put in front.
+async function refreshPlaybackPages(
+	loaded: PlaybackPage[],
+): Promise<PlaybackPage[] | null> {
+	const newest = await fetchPlaybackHistory(HISTORY_PAGE_SIZE, 0);
+	const pages = mergeNewestRows(
+		loaded.map((page) => page.items),
+		newest.items,
+		HISTORY_PAGE_SIZE,
+	);
+	return pages?.map((items) => ({ items, total: newest.total })) ?? null;
+}
+
 // Completed and failed downloads and finished play sessions, grouped by day, with filters
 // for the kind of event, the person and the time range.
 export default function ActivityHistory({
@@ -235,22 +288,22 @@ export default function ActivityHistory({
 	const [range, setRange] = useState<HistoryRange>("all");
 
 	const downloadsQuery = useInfiniteQuery({
-		queryKey: ["activity-download-history"],
-		queryFn: async ({ pageParam }) =>
-			(
-				await api.get("/history/", {
-					params: { limit: HISTORY_PAGE_SIZE, skip: pageParam },
-				})
-			).data as DownloadRow[],
+		queryKey: DOWNLOAD_HISTORY_KEY,
+		queryFn: ({ pageParam }) => fetchDownloadHistory(pageParam),
 		initialPageParam: 0,
 		getNextPageParam: (lastPage, pages) =>
 			lastPage.length === HISTORY_PAGE_SIZE
 				? pages.length * HISTORY_PAGE_SIZE
 				: undefined,
-		refetchInterval: 30_000,
+	});
+	useNewestPagePoll<DownloadRow[]>({
+		queryKey: DOWNLOAD_HISTORY_KEY,
+		refresh: (loaded) =>
+			refreshDownloadPages(loaded, statusGroups?.active ?? []),
+		enabled: downloadsQuery.isSuccess,
 	});
 	const playbackQuery = useInfiniteQuery({
-		queryKey: ["playback-history"],
+		queryKey: PLAYBACK_HISTORY_KEY,
 		queryFn: ({ pageParam }) =>
 			fetchPlaybackHistory(HISTORY_PAGE_SIZE, pageParam),
 		initialPageParam: 0,
@@ -262,7 +315,11 @@ export default function ActivityHistory({
 			return loaded < lastPage.total ? loaded : undefined;
 		},
 		enabled: canViewPlayback,
-		refetchInterval: 30_000,
+	});
+	useNewestPagePoll<PlaybackPage>({
+		queryKey: PLAYBACK_HISTORY_KEY,
+		refresh: refreshPlaybackPages,
+		enabled: canViewPlayback && playbackQuery.isSuccess,
 	});
 
 	const downloads = downloadsQuery.data?.pages.flat() ?? [];

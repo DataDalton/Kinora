@@ -9,7 +9,9 @@ reached a report is written straight to Postgres.
 An item counts as watched once a report reaches WATCHED_FRACTION of its duration or says the
 player reached the end. Every time a play reaches that point after being below it, the play
 count grows by one. Readers merge the buffered values over the stored rows, so a position is
-current before the flush runs.
+current before the flush runs. The profile's buffer index, a sorted set scored by the time of
+each item's last report, names the items whose latest report Postgres does not hold yet. The
+flush takes an item off it once its report is stored.
 
 Progress belongs to a viewer profile, so every function takes the profile id. Buffered items
 are keyed by profile. Reports buffered under the older per-user keys are moved to each
@@ -20,7 +22,7 @@ import logging
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from app.core.cache import getCacheClient
 from app.core.clock import utcNowNaive
@@ -31,10 +33,12 @@ logger = logging.getLogger(__name__)
 WATCHED_FRACTION = 0.9
 # Positions below this many seconds start from the beginning.
 MIN_RESUME_SECONDS = 60.0
-# Seconds a buffered item and the profile's buffered item set stay in Dragonfly after the last report.
+# Seconds a buffered item and its entry in the profile's buffer index stay in Dragonfly after the last report.
 BUFFER_TTL_SECONDS = 24 * 3600
 # Items moved to Postgres per upsert.
 FLUSH_BATCH_SIZE = 500
+# Items whose buffered hashes are read without asking the profile's buffer index first.
+DIRECT_BUFFER_READS = 20
 
 DIRTY_KEY = "watchprogress:profile-dirty"
 # Dirty set and item hash prefix of reports buffered per user before progress belonged to profiles.
@@ -69,8 +73,23 @@ EXTRA_TYPE = "extra"
 # Series type of the next episode lookup, its table, its episode table and the episode media type.
 SERIES_TYPES: Dict[str, Tuple[str, str]] = {"show": ("shows", "episode"), "anime": ("anime", "anime_episode")}
 
+# Turns a buffer index kept as a plain set into a sorted set, so an index written by an older
+# release stays readable. Its items get the current time and leave with the entries that expire.
+_SORT_INDEX_SCRIPT = """
+local function sortIndex(key, now, ttl)
+    if redis.call('TYPE', key).ok == 'set' then
+        local members = redis.call('SMEMBERS', key)
+        redis.call('DEL', key)
+        for _, member in ipairs(members) do
+            redis.call('ZADD', key, now, member)
+        end
+        redis.call('EXPIRE', key, ttl)
+    end
+end
+"""
+
 # Records one report. Counts a completion only when the previous report was below the watched point.
-_RECORD_SCRIPT = """
+_RECORD_SCRIPT = _SORT_INDEX_SCRIPT + """
 local completedNow = ARGV[4]
 if completedNow == '1' and redis.call('HGET', KEYS[1], 'done') ~= '1' then
     redis.call('HINCRBY', KEYS[1], 'completions', 1)
@@ -78,9 +97,29 @@ end
 redis.call('HSET', KEYS[1], 'position', ARGV[1], 'duration', ARGV[2], 'fileId', ARGV[3], 'done', completedNow, 'at', ARGV[5])
 redis.call('EXPIRE', KEYS[1], ARGV[6])
 redis.call('SADD', KEYS[2], ARGV[7])
-redis.call('SADD', KEYS[3], ARGV[8])
+sortIndex(KEYS[3], ARGV[9], ARGV[6])
+redis.call('ZADD', KEYS[3], ARGV[9], ARGV[8])
+redis.call('ZREMRANGEBYSCORE', KEYS[3], '-inf', ARGV[9] - ARGV[6])
 redis.call('EXPIRE', KEYS[3], ARGV[6])
 return 1
+"""
+
+# The items of a buffer index reported within the time their hashes last.
+_READ_INDEX_SCRIPT = _SORT_INDEX_SCRIPT + """
+sortIndex(KEYS[1], ARGV[1], ARGV[2])
+return redis.call('ZRANGEBYSCORE', KEYS[1], ARGV[1] - ARGV[2], '+inf')
+"""
+
+# Takes an item off the buffer index. With a report time, only when that is still its latest report.
+_LEAVE_INDEX_SCRIPT = _SORT_INDEX_SCRIPT + """
+sortIndex(KEYS[1], ARGV[1], ARGV[2])
+if ARGV[4] ~= '' then
+    local latest = redis.call('HGET', KEYS[2], 'at')
+    if latest and latest ~= ARGV[4] then
+        return 0
+    end
+end
+return redis.call('ZREM', KEYS[1], ARGV[3])
 """
 
 # Takes back completions a flush saved, leaving an expired item absent.
@@ -251,6 +290,7 @@ async def recordProgress(
             BUFFER_TTL_SECONDS,
             _dirtyMember(profileId, mediaType, mediaId),
             itemRef(mediaType, mediaId),
+            repr(time.time()),
         )
         return
     except Exception as error:
@@ -366,7 +406,8 @@ async def flushBuffer(conn, batchSize: int = FLUSH_BATCH_SIZE) -> int:
     """
     Move the dirty items to Postgres, one upsert per batch, and return how many were written.
     Stops after the items that were dirty when it started, so a steady stream of reports cannot
-    keep it running. A failed write puts the batch back in the dirty set.
+    keep it running. A failed write puts the batch back in the dirty set. A stored item leaves its
+    profile's buffer index unless a newer report arrived meanwhile.
     """
     client = await getCacheClient()
     if client is None:
@@ -393,12 +434,13 @@ async def flushBuffer(conn, batchSize: int = FLUSH_BATCH_SIZE) -> int:
         except Exception:
             await client.sadd(DIRTY_KEY, *members)
             raise
-        taken = [row for row in rows if row[6] > 0]
-        if taken:
-            async with client.pipeline(transaction=False) as pipe:
-                for row in taken:
+        async with client.pipeline(transaction=False) as pipe:
+            for row in rows:
+                if row[6] > 0:
                     pipe.eval(_TAKE_COMPLETIONS_SCRIPT, 1, itemKey(row[0], row[1], row[2]), row[6])
-                await pipe.execute()
+            for (profileId, mediaType, mediaId), values in zip(parsed, hashes):
+                _leaveIndex(pipe, profileId, mediaType, mediaId, (values or {}).get("at") or "0")
+            await pipe.execute()
         written += len(rows)
     return written
 
@@ -435,6 +477,20 @@ async def _flushLegacy(conn, client) -> int:
     return len(rows)
 
 
+def _leaveIndex(pipe, profileId: int, mediaType: str, mediaId: int, at: str = "") -> None:
+    """Queue taking an item off its profile's buffer index, with at only while that is its latest report time."""
+    pipe.eval(
+        _LEAVE_INDEX_SCRIPT,
+        2,
+        profileKey(profileId),
+        itemKey(profileId, mediaType, mediaId),
+        repr(time.time()),
+        BUFFER_TTL_SECONDS,
+        itemRef(mediaType, mediaId),
+        at,
+    )
+
+
 async def _dropBuffered(profileId: int, mediaType: str, mediaId: int) -> None:
     """Remove an item from the buffer so an older buffered report cannot overwrite a direct change."""
     try:
@@ -444,7 +500,7 @@ async def _dropBuffered(profileId: int, mediaType: str, mediaId: int) -> None:
         async with client.pipeline(transaction=True) as pipe:
             pipe.delete(itemKey(profileId, mediaType, mediaId))
             pipe.srem(DIRTY_KEY, _dirtyMember(profileId, mediaType, mediaId))
-            pipe.srem(profileKey(profileId), itemRef(mediaType, mediaId))
+            _leaveIndex(pipe, profileId, mediaType, mediaId)
             await pipe.execute()
     except Exception as error:
         logger.warning("Could not clear the buffered progress of %s. %s", itemRef(mediaType, mediaId), error)
@@ -500,7 +556,10 @@ def _serialize(progress: Dict[str, Any]) -> Dict[str, Any]:
 
 
 async def _progressRows(conn, profileId: int, items: List[Tuple[str, int]]) -> Dict[Tuple[str, int], Dict[str, Any]]:
-    """Merged progress of each item that has any, keyed by (mediaType, mediaId), with datetimes."""
+    """
+    Merged progress of each item that has any, keyed by (mediaType, mediaId), with datetimes. For
+    more than a few items the profile's buffer index names the ones worth reading from Dragonfly.
+    """
     items = list(dict.fromkeys(items))
     if not items:
         return {}
@@ -518,10 +577,14 @@ async def _progressRows(conn, profileId: int, items: List[Tuple[str, int]]) -> D
         [mediaId for _, mediaId in items],
     )
     stored = {(row["media_type"], row["media_id"]): dict(row) for row in rows}
-    buffered = await _bufferedValues(profileId, items)
+    reads = items
+    if len(items) > DIRECT_BUFFER_READS:
+        indexed = set(await _bufferedItemsOf(profileId))
+        reads = [item for item in items if item in indexed]
+    buffered = dict(zip(reads, await _bufferedValues(profileId, reads)))
     merged = {}
-    for item, values in zip(items, buffered):
-        progress = mergeProgress(stored.get(item), values)
+    for item in items:
+        progress = mergeProgress(stored.get(item), buffered.get(item, {}))
         if progress is not None:
             merged[item] = progress
     return merged
@@ -707,15 +770,19 @@ def episodeCode(episode: Dict[str, Any]) -> str:
     return f"S{episode['season']}E{episode['number']}"
 
 
-async def nextEpisode(conn, profileId: int, showType: str, showId: int) -> Optional[Dict[str, Any]]:
+async def nextEpisode(
+    conn, profileId: int, showType: str, showId: int, episodes: Optional[List[Dict[str, Any]]] = None
+) -> Optional[Dict[str, Any]]:
     """
     The episode of a show or anime the profile plays next, as {mediaType, mediaId, title,
     episodeTitle, seasonNumber, episodeNumber, resumePosition}, or None when nothing is left to
     play. The title is the episode code and episodeTitle is the episode's own name. For anime
-    with absolute numbering, episodeNumber is the absolute number.
+    with absolute numbering, episodeNumber is the absolute number. episodes are the series'
+    episodes when the caller has read them with _seriesEpisodes.
     """
     _seriesTable, episodeType = SERIES_TYPES[showType]
-    episodes = await _seriesEpisodes(conn, showType, showId)
+    if episodes is None:
+        episodes = await _seriesEpisodes(conn, showType, showId)
     if not episodes:
         return None
     merged = await _progressRows(conn, profileId, [(episodeType, episode["id"]) for episode in episodes])
@@ -735,6 +802,87 @@ async def nextEpisode(conn, profileId: int, showType: str, showId: int) -> Optio
     }
 
 
+def _nextStoredSql(showType: str) -> str:
+    """
+    The rule of pickNextEpisode over stored progress, for many series at once. $1 is the profile,
+    $2 the episode media type, $3 the series ids, $4 MIN_RESUME_SECONDS and $5 WATCHED_FRACTION.
+    A series the profile is in the middle of an episode of has no row.
+    """
+    table, column = _SERIES_EPISODES[showType]
+    season = "COALESCE({e}.season_number, 0)" if showType == "show" else "COALESCE({e}.season_number, 1)"
+    number = "COALESCE({e}.episode_number, 0)"
+    if showType == "anime":
+        number = "COALESCE({e}.season_episode, {e}.episode_number, 0)"
+    return f"""
+        WITH played AS MATERIALIZED (
+            SELECT e.id, e.{column} AS series_id, {season.format(e="e")} AS season, {number.format(e="e")} AS number,
+                   wp.watched,
+                   COALESCE(e.has_file, FALSE) AND NOT wp.watched AND wp.position_seconds >= $4
+                       AND NOT COALESCE(wp.duration_seconds > 0
+                                        AND wp.position_seconds >= wp.duration_seconds * $5, FALSE) AS resumes
+            FROM watch_progress wp JOIN {table} e ON e.id = wp.media_id
+            WHERE wp.profile_id = $1 AND wp.media_type = $2 AND e.{column} = ANY($3::int[])
+        )
+        SELECT s.series_id, n.id
+        FROM unnest($3::int[]) AS s(series_id)
+        LEFT JOIN LATERAL (
+            SELECT p.season, p.number, p.id FROM played p
+            WHERE p.series_id = s.series_id AND p.watched AND p.season <> 0
+            ORDER BY p.season DESC, p.number DESC, p.id DESC LIMIT 1
+        ) last ON TRUE
+        CROSS JOIN LATERAL (
+            SELECT e.id FROM {table} e
+            WHERE e.{column} = s.series_id AND e.has_file
+              AND NOT EXISTS (SELECT 1 FROM played p WHERE p.id = e.id AND p.watched)
+              AND (last.id IS NULL OR {season.format(e="e")} = 0
+                   OR ({season.format(e="e")}, {number.format(e="e")}, e.id) > (last.season, last.number, last.id))
+            ORDER BY {season.format(e="e")} = 0, {season.format(e="e")}, {number.format(e="e")}, e.id
+            LIMIT 1
+        ) n
+        WHERE NOT EXISTS (SELECT 1 FROM played p WHERE p.series_id = s.series_id AND p.resumes)
+    """
+
+
+async def _seriesWithBufferedEpisodes(conn, profileId: int, showType: str, showIds: List[int]) -> Set[int]:
+    """The given series with an episode whose latest report may not be in Postgres yet."""
+    _seriesTable, episodeType = SERIES_TYPES[showType]
+    table, column = _SERIES_EPISODES[showType]
+    episodeIds = [mediaId for mediaType, mediaId in await _bufferedItemsOf(profileId) if mediaType == episodeType]
+    if not episodeIds:
+        return set()
+    rows = await conn.fetch(
+        f"SELECT DISTINCT {column} AS series_id FROM {table} WHERE id = ANY($1::int[]) AND {column} = ANY($2::int[])",
+        episodeIds,
+        showIds,
+    )
+    return {row["series_id"] for row in rows}
+
+
+async def nextUnstartedEpisodes(conn, profileId: int, showType: str, showIds: List[int]) -> Dict[int, int]:
+    """
+    The id of the episode the profile plays next of each series, keyed by series id. A series
+    whose next episode has a resume position, or that has nothing left to play, is left out.
+    The database picks for series with stored progress only, and nextEpisode for the few with a
+    report still in the buffer.
+    """
+    if not showIds:
+        return {}
+    buffered = await _seriesWithBufferedEpisodes(conn, profileId, showType, showIds)
+    settled = [showId for showId in showIds if showId not in buffered]
+    picked: Dict[int, int] = {}
+    if settled:
+        _seriesTable, episodeType = SERIES_TYPES[showType]
+        rows = await conn.fetch(
+            _nextStoredSql(showType), profileId, episodeType, settled, MIN_RESUME_SECONDS, WATCHED_FRACTION
+        )
+        picked = {row["series_id"]: row["id"] for row in rows}
+    for showId in buffered:
+        upcoming = await nextEpisode(conn, profileId, showType, showId)
+        if upcoming is not None and upcoming["resumePosition"] <= 0:
+            picked[showId] = upcoming["mediaId"]
+    return picked
+
+
 async def seriesExists(conn, showType: str, showId: int) -> bool:
     table, _episodeType = SERIES_TYPES[showType]
     return bool(await conn.fetchval(f"SELECT EXISTS(SELECT 1 FROM {table} WHERE id = $1)", showId))
@@ -744,11 +892,14 @@ async def seriesExists(conn, showType: str, showId: int) -> bool:
 
 
 async def _bufferedItemsOf(profileId: int) -> List[Tuple[str, int]]:
+    """The items of the profile whose latest report may not be in Postgres yet."""
     try:
         client = await getCacheClient()
         if client is None:
             return []
-        members = await client.smembers(profileKey(profileId))
+        members = await client.eval(
+            _READ_INDEX_SCRIPT, 1, profileKey(profileId), repr(time.time()), BUFFER_TTL_SECONDS
+        )
     except Exception:
         return []
     items = []

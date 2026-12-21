@@ -62,4 +62,24 @@ class CueTimelineTest {
         assertEquals(listOf("last"), texts(timeline.at(Long.MAX_VALUE - 1)))
         assertTrue(timeline.at(Long.MIN_VALUE).isEmpty())
     }
+
+    @Test
+    fun theNextChangeIsTheNextStartOrEnd() {
+        val timeline = CueTimeline(
+            listOf(TimedCues(2_000_000, 9_000_000, listOf("a")), TimedCues(5_000_000, 7_000_000, listOf("b"))),
+        )
+        assertEquals(2_000_000, timeline.nextChange(0))
+        assertEquals(5_000_000, timeline.nextChange(2_000_000))
+        assertEquals(7_000_000, timeline.nextChange(5_000_000))
+        assertEquals(9_000_000, timeline.nextChange(7_000_000))
+        assertEquals(Long.MAX_VALUE, timeline.nextChange(9_000_000))
+    }
+
+    @Test
+    fun askingForTheNextChangeLeavesTheShownListAsItIs() {
+        val timeline = CueTimeline(listOf(TimedCues(0, 1_000_000, listOf("a"))))
+        val shown = timeline.at(100)
+        timeline.nextChange(5_000_000)
+        assertSame(shown, timeline.at(200))
+    }
 }

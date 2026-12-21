@@ -8,7 +8,7 @@ from app.services import download_episodes, repacks, seeding_rules
 from app.services.automation.search_engine import search_engine, _resolve_download_folder
 from app.services.media_profile import MediaProfile, media_profile_service
 from app.services import music_quality
-from app.services.release_matching import normalize, titleMatches
+from app.services.release_matching import TitleIndex, normalize, titleMatches
 from app.services.media_status import ACTIVE_DOWNLOAD_SQL, DOWNLOAD_RESTART_SQL
 from app.services.download_clients.qbittorrent import get_qbittorrent_client
 from app.services.torrent_validator import validate_and_resume_torrent, validationFailed
@@ -296,121 +296,128 @@ async def async_monitor_rss_feeds():
         downloaded_count = 0
         pool = await get_pool()
 
-        async with pool.acquire() as conn:
-            # All monitored media that have an assigned profile, per type.
-            # A movie with an active download is left out, so a second release never starts beside it.
-            monitoredMovies = await conn.fetch(f"""
-                SELECT m.* FROM movies m
-                INNER JOIN media_profiles mp ON m.media_profile_id = mp.id
-                WHERE m.monitored = TRUE AND m.has_file = FALSE
-                  AND NOT EXISTS (
-                      SELECT 1 FROM download_history dh
-                      WHERE dh.media_type = 'movie' AND dh.media_id = m.id AND dh.status IN {ACTIVE_DOWNLOAD_SQL}
-                  )
-                """)
+        # Single statements on the pool, so no connection is held while releases are added to the download client.
+        conn = pool
+        monitoredMovies = await conn.fetch(f"""
+            SELECT m.* FROM movies m
+            INNER JOIN media_profiles mp ON m.media_profile_id = mp.id
+            WHERE m.monitored = TRUE AND m.has_file = FALSE
+              AND NOT EXISTS (
+                  SELECT 1 FROM download_history dh
+                  WHERE dh.media_type = 'movie' AND dh.media_id = m.id AND dh.status IN {ACTIVE_DOWNLOAD_SQL}
+              )
+            """)
 
-            # Owned movies whose profile replaces files with their REPACK or PROPER.
-            ownedMovies = await conn.fetch(f"""
-                SELECT m.* FROM movies m
-                INNER JOIN media_profiles mp ON m.media_profile_id = mp.id
-                WHERE m.monitored = TRUE AND m.has_file = TRUE AND mp.repack_policy = 'download'
-                  AND m.status NOT IN {ACTIVE_DOWNLOAD_SQL}
-                """)
+        # Owned movies whose profile replaces files with their REPACK or PROPER.
+        ownedMovies = await conn.fetch(f"""
+            SELECT m.* FROM movies m
+            INNER JOIN media_profiles mp ON m.media_profile_id = mp.id
+            WHERE m.monitored = TRUE AND m.has_file = TRUE AND mp.repack_policy = 'download'
+              AND m.status NOT IN {ACTIVE_DOWNLOAD_SQL}
+            """)
 
-            monitoredShows = await conn.fetch("""
-                SELECT s.* FROM shows s
-                INNER JOIN media_profiles mp ON s.media_profile_id = mp.id
-                WHERE s.monitored = TRUE
-                """)
+        monitoredShows = await conn.fetch("""
+            SELECT s.* FROM shows s
+            INNER JOIN media_profiles mp ON s.media_profile_id = mp.id
+            WHERE s.monitored = TRUE
+            """)
 
-            monitoredAnime = await conn.fetch("""
-                SELECT a.* FROM anime a
-                INNER JOIN media_profiles mp ON a.media_profile_id = mp.id
-                WHERE a.monitored = TRUE
-                """)
+        monitoredAnime = await conn.fetch("""
+            SELECT a.* FROM anime a
+            INNER JOIN media_profiles mp ON a.media_profile_id = mp.id
+            WHERE a.monitored = TRUE
+            """)
 
-            wantedAlbums = await conn.fetch("""
-                SELECT al.* FROM albums al
-                INNER JOIN media_profiles mp ON al.media_profile_id = mp.id
-                WHERE al.monitored = TRUE AND al.status = 'wanted'
-                """)
+        wantedAlbums = await conn.fetch("""
+            SELECT al.* FROM albums al
+            INNER JOIN media_profiles mp ON al.media_profile_id = mp.id
+            WHERE al.monitored = TRUE AND al.status = 'wanted'
+            """)
 
-            # Batch-load the referenced profiles once, then look them up per item.
-            profileIds = list(
-                {m["media_profile_id"] for m in monitoredMovies}
-                | {m["media_profile_id"] for m in ownedMovies}
-                | {s["media_profile_id"] for s in monitoredShows}
-                | {a["media_profile_id"] for a in monitoredAnime}
-                | {al["media_profile_id"] for al in wantedAlbums}
-            )
-            profiles = {}
-            if profileIds:
-                profileRows = await conn.fetch("SELECT * FROM media_profiles WHERE id = ANY($1)", profileIds)
-                profiles = {r["id"]: MediaProfile.from_row(dict(r)) for r in profileRows}
+        # Batch-load the referenced profiles once, then look them up per item.
+        profileIds = list(
+            {m["media_profile_id"] for m in monitoredMovies}
+            | {m["media_profile_id"] for m in ownedMovies}
+            | {s["media_profile_id"] for s in monitoredShows}
+            | {a["media_profile_id"] for a in monitoredAnime}
+            | {al["media_profile_id"] for al in wantedAlbums}
+        )
+        profiles = {}
+        if profileIds:
+            profileRows = await conn.fetch("SELECT * FROM media_profiles WHERE id = ANY($1)", profileIds)
+            profiles = {r["id"]: MediaProfile.from_row(dict(r)) for r in profileRows}
 
-            # Items already matched this cycle, so one run never downloads the same
-            # item twice from two feed entries. Shows and anime are tracked per episode as
-            # (series id, season, episode), since one cycle may download several episodes.
-            downloadedIds = {"movie": set(), "show": set(), "anime": set(), "album": set()}
+        # Items already matched this cycle, so one run never downloads the same
+        # item twice from two feed entries. Shows and anime are tracked per episode as
+        # (series id, season, episode), since one cycle may download several episodes.
+        downloadedIds = {"movie": set(), "show": set(), "anime": set(), "album": set()}
 
-            for release in releases:
-                matched = False
+        titles = {
+            "movies": TitleIndex(monitoredMovies),
+            "owned": TitleIndex(ownedMovies),
+            "shows": TitleIndex(monitoredShows),
+            "anime": TitleIndex(monitoredAnime),
+            "albums": TitleIndex(wantedAlbums),
+        }
 
-                for movieRow in monitoredMovies:
-                    if movieRow["id"] in downloadedIds["movie"]:
-                        continue
-                    movieDict = dict(movieRow)
-                    profile = profiles.get(movieDict["media_profile_id"])
-                    if await check_and_download_movie(conn, release, movieDict, profile):
-                        downloaded_count += 1
-                        downloadedIds["movie"].add(movieRow["id"])
-                        matched = True
-                        break
-                if matched:
+        for release in releases:
+            matched = False
+
+            for movieRow in titles["movies"].matches(release.title):
+                if movieRow["id"] in downloadedIds["movie"]:
                     continue
+                movieDict = dict(movieRow)
+                profile = profiles.get(movieDict["media_profile_id"])
+                if await check_and_download_movie(conn, release, movieDict, profile):
+                    downloaded_count += 1
+                    downloadedIds["movie"].add(movieRow["id"])
+                    matched = True
+                    break
+            if matched:
+                continue
 
-                for movieRow in ownedMovies:
-                    if movieRow["id"] in downloadedIds["movie"]:
-                        continue
-                    movieDict = dict(movieRow)
-                    profile = profiles.get(movieDict["media_profile_id"])
-                    if await check_and_download_movie_repack(conn, release, movieDict, profile):
-                        downloaded_count += 1
-                        downloadedIds["movie"].add(movieRow["id"])
-                        matched = True
-                        break
-                if matched:
+            for movieRow in titles["owned"].matches(release.title):
+                if movieRow["id"] in downloadedIds["movie"]:
                     continue
+                movieDict = dict(movieRow)
+                profile = profiles.get(movieDict["media_profile_id"])
+                if await check_and_download_movie_repack(conn, release, movieDict, profile):
+                    downloaded_count += 1
+                    downloadedIds["movie"].add(movieRow["id"])
+                    matched = True
+                    break
+            if matched:
+                continue
 
-                for showRow in monitoredShows:
-                    showDict = dict(showRow)
-                    profile = profiles.get(showDict["media_profile_id"])
-                    if await check_and_download_show(conn, release, showDict, profile, downloadedIds["show"]):
-                        downloaded_count += 1
-                        matched = True
-                        break
-                if matched:
+            for showRow in titles["shows"].matches(release.title):
+                showDict = dict(showRow)
+                profile = profiles.get(showDict["media_profile_id"])
+                if await check_and_download_show(conn, release, showDict, profile, downloadedIds["show"]):
+                    downloaded_count += 1
+                    matched = True
+                    break
+            if matched:
+                continue
+
+            for animeRow in titles["anime"].matches(release.title):
+                animeDict = dict(animeRow)
+                profile = profiles.get(animeDict["media_profile_id"])
+                if await check_and_download_anime(conn, release, animeDict, profile, downloadedIds["anime"]):
+                    downloaded_count += 1
+                    matched = True
+                    break
+            if matched:
+                continue
+
+            for albumRow in titles["albums"].matches(release.title):
+                if albumRow["id"] in downloadedIds["album"]:
                     continue
-
-                for animeRow in monitoredAnime:
-                    animeDict = dict(animeRow)
-                    profile = profiles.get(animeDict["media_profile_id"])
-                    if await check_and_download_anime(conn, release, animeDict, profile, downloadedIds["anime"]):
-                        downloaded_count += 1
-                        matched = True
-                        break
-                if matched:
-                    continue
-
-                for albumRow in wantedAlbums:
-                    if albumRow["id"] in downloadedIds["album"]:
-                        continue
-                    albumDict = dict(albumRow)
-                    profile = profiles.get(albumDict["media_profile_id"])
-                    if await check_and_download_album(conn, release, albumDict, profile):
-                        downloaded_count += 1
-                        downloadedIds["album"].add(albumRow["id"])
-                        break
+                albumDict = dict(albumRow)
+                profile = profiles.get(albumDict["media_profile_id"])
+                if await check_and_download_album(conn, release, albumDict, profile):
+                    downloaded_count += 1
+                    downloadedIds["album"].add(albumRow["id"])
+                    break
 
         # Notify active users of RSS update
         await webtransport_manager.send_rss_update(None, downloaded_count)

@@ -18,11 +18,12 @@ async def async_backup_database():
     status = "success"
     try:
         pool = await get_pool()
-        async with pool.acquire() as conn:
-            backupSettings = await database_backup.loadSettings(conn)
-            if not backupSettings["enabled"]:
-                return {"status": "skipped", "reason": "Scheduled backups are off"}
-            created = await database_backup.createBackup(conn, keep=backupSettings["keep"])
+        # Single statements on the pool, so no connection is held while pg_dump runs.
+        conn = pool
+        backupSettings = await database_backup.loadSettings(conn)
+        if not backupSettings["enabled"]:
+            return {"status": "skipped", "reason": "Scheduled backups are off"}
+        created = await database_backup.createBackup(conn, keep=backupSettings["keep"])
         return {"status": "success", **created}
     except Exception as e:
         status = "failed"

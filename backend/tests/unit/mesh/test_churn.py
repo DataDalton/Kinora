@@ -69,3 +69,32 @@ def test_sessions_this_node_closed_count_no_departures():
         estimator.started(f"c{i}", at=0)
         estimator.ended(f"c{i}", departed=False, at=10)
     assert estimator.estimate().departures == 0
+
+
+def test_starts_of_nodes_long_gone_are_dropped():
+    clock = [0.0]
+    estimator = churn.ChurnEstimator(3600, clock=lambda: clock[0])
+    for i in range(50):
+        estimator.started(f"old{i}")
+        estimator.ended(f"old{i}", departed=True)
+    clock[0] += churn.WINDOW_SECONDS + 1
+    estimator.started("new")
+    estimator.estimate()
+    assert set(estimator.starts) == {"new"}
+
+
+def test_loading_keeps_a_bounded_number_of_starts_per_node():
+    estimator = churn.ChurnEstimator(3600, clock=lambda: 1000.0)
+    estimator.load([("a", float(i), float(i) + 0.5, True) for i in range(100)])
+    assert estimator.starts["a"] == [float(i) for i in range(100 - churn.STARTS_KEPT, 100)]
+
+
+def test_a_node_no_longer_watched_ends_its_session_without_a_departure():
+    clock = [0.0]
+    estimator = churn.ChurnEstimator(3600, clock=lambda: clock[0])
+    estimator.started("kept")
+    estimator.started("gone")
+    clock[0] = 100.0
+    estimator.forget({"kept"})
+    assert set(estimator.open) == {"kept"}
+    assert list(estimator.closed) == [("gone", 0.0, 100.0, False)] and not estimator.departures

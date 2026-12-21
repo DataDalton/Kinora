@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 from app.db import get_db
 from app.services.profiles import createDefaultProfile
 from app.services.playback import screenshots
-from app.core.security import get_password_hash
+from app.core.security import hashPassword
 from app.api.v1.endpoints.auth import (
     get_current_user,
     require_permission,
@@ -249,7 +249,7 @@ async def createUser(
         await guardGroupAssignment(conn, currentUser, None, userData.groupIds)
 
     # Hash password and create user
-    hashedPassword = get_password_hash(userData.password)
+    hashedPassword = await hashPassword(userData.password)
 
     userRow = await conn.fetchrow(
         """
@@ -327,7 +327,7 @@ async def updateUser(
         paramCount += 1
 
     if userData.password is not None:
-        hashedPassword = get_password_hash(userData.password)
+        hashedPassword = await hashPassword(userData.password)
         updateFields.append(f"hashed_password = ${paramCount}")
         updateValues.append(hashedPassword)
         paramCount += 1
@@ -484,7 +484,7 @@ async def resetUserPassword(
     await guardAdminAccount(conn, currentUser, userId)
 
     # Hash new password
-    hashedPassword = get_password_hash(passwordData.password)
+    hashedPassword = await hashPassword(passwordData.password)
 
     userRow = await conn.fetchrow(
         """

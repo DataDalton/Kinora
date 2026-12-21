@@ -11,7 +11,7 @@ import {
 	type PointerEvent as ReactPointerEvent,
 	type ReactNode,
 } from "react";
-import { QueryClientContext } from "@tanstack/react-query";
+import { QueryClientContext, type QueryClient } from "@tanstack/react-query";
 import {
 	AlertCircle,
 	ArrowLeft,
@@ -135,6 +135,8 @@ import { aspectStyle, pictureFilter } from "@/lib/playback/picture";
 import { frameRateOf, stepFrame } from "@/lib/playback/frameStep";
 import { downloadScreenshot, takeScreenshot } from "@/lib/api/screenshots";
 import { apiErrorMessage } from "@/lib/apiError";
+import { refreshWatchState } from "@/lib/api/watchState";
+import { withCleanup } from "@/lib/withCleanup";
 
 // Panels and overlays that open on request. Their code loads apart from the player, and
 // preloadPanels fetches it once the player is idle so the first open does not wait.
@@ -307,6 +309,33 @@ function fullscreenElement(): Element | null {
 	);
 }
 
+// The trailers to play before a movie, as many as the active profile asks for.
+async function prepareCinema(
+	queryClient: QueryClient,
+	mediaId: number,
+): Promise<CinemaState> {
+	const profile = await queryClient.fetchQuery({
+		queryKey: ACTIVE_PROFILE_QUERY_KEY,
+		queryFn: getActiveProfile,
+		staleTime: 60_000,
+	});
+	const trailers =
+		profile && profile.cinemaTrailers > 0
+			? await getCinemaTrailers(mediaId)
+			: [];
+	return trailers.length > 0
+		? { state: "playing", trailers }
+		: { state: "done" };
+}
+
+// The session's subtitle track when this player draws it, or null when the picture carries it.
+function drawnSubtitleIndex(session: PlaybackSession): number | null {
+	const selected = session.subtitleTracks.find(
+		(track) => track.index === session.selectedSubtitleIndex,
+	);
+	return selected && isClientRendered(selected) ? selected.index : null;
+}
+
 function isTypingTarget(target: EventTarget | null): boolean {
 	if (!(target instanceof HTMLElement)) return false;
 	return (
@@ -350,6 +379,9 @@ async function copyToClipboard(text: string): Promise<boolean> {
 		}
 	}
 }
+
+// The custom property menus read to open above the seek bar.
+const MENU_BOTTOM_PROPERTY: string = "--player-menu-bottom";
 
 const CONTROL_BUTTON_CLASS =
 	"p-2 rounded-full text-white hover:bg-white/20 transition cursor-pointer disabled:opacity-50";
@@ -624,9 +656,9 @@ export default function VideoPlayer({
 	);
 	const { volume, muted } = useVolumeSetting();
 	const musicPlayer = useMusicPlayer();
-	// The brief notice in the middle of the picture after seeks, volume and speed changes.
+	// The brief notice in the middle of the picture after volume and speed changes.
 	const feedback = useActionFeedback();
-	const { showSeek, showVolume, showSpeed } = feedback;
+	const { showVolume, showSpeed } = feedback;
 	const surfaceRef = useRef<HTMLDivElement>(null);
 	const tapRef = useRef<{ at: number; zone: TapZone } | null>(null);
 	const tapTimerRef = useRef<number | null>(null);
@@ -681,14 +713,18 @@ export default function VideoPlayer({
 	const openSession = useCallback(
 		async (nextRequest: StreamRequest, startPosition?: number) => {
 			const seq = ++requestSeqRef.current;
+			const sessionRequest = {
+				mediaType,
+				mediaId,
+				...(fileId !== undefined ? { fileId } : {}),
+				...(startPosition !== undefined ? { startPosition } : {}),
+				...nextRequest,
+			};
 			try {
-				capabilitiesRef.current ??= await detectCapabilities();
+				if (capabilitiesRef.current === null)
+					capabilitiesRef.current = await detectCapabilities();
 				const created = await createSession({
-					mediaType,
-					mediaId,
-					...(fileId !== undefined ? { fileId } : {}),
-					...(startPosition !== undefined ? { startPosition } : {}),
-					...nextRequest,
+					...sessionRequest,
 					capabilities: capabilitiesRef.current,
 				});
 				if (seq !== requestSeqRef.current) {
@@ -703,12 +739,9 @@ export default function VideoPlayer({
 				setRequest(kept);
 				setEnded(false);
 				setSession(created);
-				const selected = created.subtitleTracks.find(
-					(track) => track.index === created.selectedSubtitleIndex,
-				);
-				const clientDrawn = selected && isClientRendered(selected);
-				setTextSubtitleIndex(clientDrawn ? selected.index : null);
-				if (clientDrawn) setLastTextSubtitle(selected.index);
+				const drawnIndex = drawnSubtitleIndex(created);
+				setTextSubtitleIndex(drawnIndex);
+				if (drawnIndex !== null) setLastTextSubtitle(drawnIndex);
 			} catch (error) {
 				if (seq !== requestSeqRef.current) return;
 				setErrorMessage(describePlaybackError(error));
@@ -803,21 +836,8 @@ export default function VideoPlayer({
 		let active = true;
 		const check = async () => {
 			try {
-				const profile = await queryClient.fetchQuery({
-					queryKey: ACTIVE_PROFILE_QUERY_KEY,
-					queryFn: getActiveProfile,
-					staleTime: 60_000,
-				});
-				const trailers =
-					profile && profile.cinemaTrailers > 0
-						? await getCinemaTrailers(mediaId)
-						: [];
-				if (active)
-					setCinema(
-						trailers.length > 0
-							? { state: "playing", trailers }
-							: { state: "done" },
-					);
+				const next = await prepareCinema(queryClient, mediaId);
+				if (active) setCinema(next);
 			} catch {
 				if (active) setCinema({ state: "done" });
 			}
@@ -884,6 +904,10 @@ export default function VideoPlayer({
 			onLimitReached: (reason) => {
 				setErrorMessage(reason);
 				setLoading(false);
+			},
+			// Continue Watching and every progress bar show the new position from here on.
+			onSaved: () => {
+				if (queryClient) refreshWatchState(queryClient);
 			},
 		});
 		reporterRef.current = reporter;
@@ -952,7 +976,7 @@ export default function VideoPlayer({
 			if (reporterRef.current === reporter) reporterRef.current = null;
 			detach?.();
 		};
-	}, [session, audioGraph]);
+	}, [session, audioGraph, queryClient]);
 
 	// Media element events drive the visible state.
 	useEffect(() => {
@@ -1249,28 +1273,35 @@ export default function VideoPlayer({
 		[duration],
 	);
 
-	// Seeks by the given seconds and shows the distance it moved and where it lands. A skip
-	// at the start or the end moves less than asked, or not at all, and shows only that.
+	const showControls = useCallback(() => {
+		setControlsVisible(true);
+		if (hideTimerRef.current !== null)
+			window.clearTimeout(hideTimerRef.current);
+		hideTimerRef.current = window.setTimeout(
+			() => setControlsVisible(false),
+			CONTROLS_HIDE_MS,
+		);
+	}, []);
+
+	// Seeks by the given seconds and shows the controls, whose seek bar and time tell where it
+	// landed.
 	const skip = useCallback(
 		(seconds: number) => {
 			const video = videoRef.current;
 			if (!video) return;
-			const from = video.currentTime;
-			seekTo(from + seconds);
-			showSeek(video.currentTime - from);
+			seekTo(video.currentTime + seconds);
+			showControls();
 		},
-		[seekTo, showSeek],
+		[seekTo, showControls],
 	);
 
-	// A seek to a position from another device, shown as the distance it moved.
+	// A seek to a position from another device, shown on the seek bar the same way.
 	const remoteSeek = useCallback(
 		(seconds: number) => {
-			const video = videoRef.current;
-			const from = video?.currentTime ?? 0;
 			seekTo(seconds);
-			if (video) showSeek(video.currentTime - from);
+			showControls();
 		},
-		[seekTo, showSeek],
+		[seekTo, showControls],
 	);
 
 	// The profile's choices for the show of this episode. Track changes are remembered for
@@ -1692,16 +1723,6 @@ export default function VideoPlayer({
 		},
 	});
 
-	const showControls = useCallback(() => {
-		setControlsVisible(true);
-		if (hideTimerRef.current !== null)
-			window.clearTimeout(hideTimerRef.current);
-		hideTimerRef.current = window.setTimeout(
-			() => setControlsVisible(false),
-			CONTROLS_HIDE_MS,
-		);
-	}, []);
-
 	const hideControls = useCallback(() => {
 		if (hideTimerRef.current !== null)
 			window.clearTimeout(hideTimerRef.current);
@@ -1720,6 +1741,104 @@ export default function VideoPlayer({
 		},
 		[],
 	);
+
+	// Listen mode streams the audio only and keeps playing with the screen off, with lock
+	// screen controls. The choice carries on to the next items in this tab.
+	const listening = session?.listen === true;
+	const toggleListen = useCallback(() => {
+		storeListenMode(!listening);
+		changeStream({ audioOnly: !listening });
+	}, [listening, changeStream]);
+	const playNextFromLockScreen = useCallback(() => {
+		if (nextItem) onNext(nextItem);
+	}, [nextItem, onNext]);
+	useVideoMediaSession({
+		videoRef,
+		session,
+		enabled: listening,
+		playing,
+		currentTime,
+		duration,
+		onNext: nextItem ? playNextFromLockScreen : null,
+	});
+
+	// Ambient light fills the bars around the picture with its colours.
+	const ambient = useAmbientLight(
+		videoRef,
+		session?.ambientMode === true && !listening,
+		playing,
+	);
+
+	// Bookmarks and clips belong to movies and episodes, never to tracks or extras. Clips need
+	// their own permission.
+	const permissions = useOptionalPermissions();
+	const extrasType: VideoMediaType | null =
+		session &&
+		session.media.mediaType !== "track" &&
+		session.media.mediaType !== "extra"
+			? session.media.mediaType
+			: null;
+	const canClip =
+		permissions !== null &&
+		(permissions.hasPermission(CLIP_PERMISSION) || permissions.isAdmin);
+	// The position a bookmark or clip panel was opened at.
+	const [panelPosition, setPanelPosition] = useState(0);
+	const togglePanelAt = (target: "bookmarks" | "clip") => {
+		setPanelPosition(videoRef.current?.currentTime ?? currentTime);
+		setPanel(panel === target ? null : target);
+	};
+
+	const retry = () => {
+		setLoading(true);
+		setErrorMessage(null);
+		void openSession(request, videoRef.current?.currentTime || undefined);
+	};
+
+	// The subtitle showing, including one the server draws into the picture.
+	const shownSubtitleIndex =
+		subtitleTracks.find(
+			(track) =>
+				session !== null &&
+				track.index === session.selectedSubtitleIndex &&
+				!isClientRendered(track),
+		)?.index ?? textSubtitleIndex;
+	const subtitlesOn = shownSubtitleIndex !== null;
+
+	// Takes a screenshot from the original file at the current position, with the showing
+	// subtitle drawn in, keeps it in the user's Screenshots and downloads it.
+	const [screenshotBusy, setScreenshotBusy] = useState(false);
+	const screenshotOffered = !listening && mediaType !== "track";
+	const captureScreenshot = async () => {
+		const video = videoRef.current;
+		if (!session || !video || screenshotBusy || !screenshotOffered) return;
+		setScreenshotBusy(true);
+		showNotice("Taking a screenshot", SCREENSHOT_NOTICE_MS);
+		await withCleanup(
+			async () => {
+				try {
+					const shot = await takeScreenshot(
+						session.playSessionId,
+						video.currentTime,
+						subtitlesOn,
+						shownSubtitleIndex,
+					);
+					await downloadScreenshot(shot);
+					showNotice("Screenshot downloaded", OFFSET_NOTICE_MS);
+				} catch (failure) {
+					showNotice(
+						apiErrorMessage(
+							failure,
+							"The screenshot could not be taken.",
+						),
+						SCREENSHOT_NOTICE_MS,
+					);
+				}
+			},
+			() => {
+				setScreenshotBusy(false);
+			},
+		);
+	};
 
 	// Keyboard shortcuts. Keys typed into fields, keys a focused menu already handled, and
 	// keys pressed while a player menu is open are left alone.
@@ -1824,95 +1943,6 @@ export default function VideoPlayer({
 		};
 	}, []);
 
-	// Listen mode streams the audio only and keeps playing with the screen off, with lock
-	// screen controls. The choice carries on to the next items in this tab.
-	const listening = session?.listen === true;
-	const toggleListen = useCallback(() => {
-		storeListenMode(!listening);
-		changeStream({ audioOnly: !listening });
-	}, [listening, changeStream]);
-	const playNextFromLockScreen = useCallback(() => {
-		if (nextItem) onNext(nextItem);
-	}, [nextItem, onNext]);
-	useVideoMediaSession({
-		videoRef,
-		session,
-		enabled: listening,
-		playing,
-		currentTime,
-		duration,
-		onNext: nextItem ? playNextFromLockScreen : null,
-	});
-
-	// Ambient light fills the bars around the picture with its colours.
-	const ambient = useAmbientLight(
-		videoRef,
-		session?.ambientMode === true && !listening,
-		playing,
-	);
-
-	// Bookmarks and clips belong to movies and episodes, never to tracks or extras. Clips need
-	// their own permission.
-	const permissions = useOptionalPermissions();
-	const extrasType: VideoMediaType | null =
-		session &&
-		session.media.mediaType !== "track" &&
-		session.media.mediaType !== "extra"
-			? session.media.mediaType
-			: null;
-	const canClip =
-		permissions !== null &&
-		(permissions.hasPermission(CLIP_PERMISSION) || permissions.isAdmin);
-	// The position a bookmark or clip panel was opened at.
-	const [panelPosition, setPanelPosition] = useState(0);
-	const togglePanelAt = (target: "bookmarks" | "clip") => {
-		setPanelPosition(videoRef.current?.currentTime ?? currentTime);
-		setPanel(panel === target ? null : target);
-	};
-
-	const retry = () => {
-		setLoading(true);
-		setErrorMessage(null);
-		void openSession(request, videoRef.current?.currentTime || undefined);
-	};
-
-	// The subtitle showing, including one the server draws into the picture.
-	const shownSubtitleIndex =
-		subtitleTracks.find(
-			(track) =>
-				session !== null &&
-				track.index === session.selectedSubtitleIndex &&
-				!isClientRendered(track),
-		)?.index ?? textSubtitleIndex;
-	const subtitlesOn = shownSubtitleIndex !== null;
-
-	// Takes a screenshot from the original file at the current position, with the showing
-	// subtitle drawn in, keeps it in the user's Screenshots and downloads it.
-	const [screenshotBusy, setScreenshotBusy] = useState(false);
-	const screenshotOffered = !listening && mediaType !== "track";
-	const captureScreenshot = async () => {
-		const video = videoRef.current;
-		if (!session || !video || screenshotBusy || !screenshotOffered) return;
-		setScreenshotBusy(true);
-		showNotice("Taking a screenshot", SCREENSHOT_NOTICE_MS);
-		try {
-			const shot = await takeScreenshot(
-				session.playSessionId,
-				video.currentTime,
-				subtitlesOn,
-				shownSubtitleIndex,
-			);
-			await downloadScreenshot(shot);
-			showNotice("Screenshot downloaded", OFFSET_NOTICE_MS);
-		} catch (failure) {
-			showNotice(
-				apiErrorMessage(failure, "The screenshot could not be taken."),
-				SCREENSHOT_NOTICE_MS,
-			);
-		} finally {
-			setScreenshotBusy(false);
-		}
-	};
 	const shownSubtitle =
 		shownSubtitleIndex === null
 			? null
@@ -2096,7 +2126,7 @@ export default function VideoPlayer({
 				openContextMenu(event);
 			}}
 			style={{
-				["--player-menu-bottom" as string]: `${menuBottom}px`,
+				[MENU_BOTTOM_PROPERTY]: `${menuBottom}px`,
 				background: ambient ?? "#000",
 				userSelect: "none",
 				cursor: controlsShown ? undefined : "none",

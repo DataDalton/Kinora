@@ -27,7 +27,7 @@ def me():
 
     identity = makeIdentity("Self")
 
-    async def loadMe(create=False):
+    async def loadMe(create=False, conn=None):
         return identity
 
     async def noGluetun():

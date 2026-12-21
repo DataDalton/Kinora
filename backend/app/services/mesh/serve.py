@@ -539,17 +539,18 @@ async def noteFetchOut(conn: asyncpg.Connection, entries: Iterable[Tuple[int, st
     )
 
 
-async def fetchOutFor(conn: asyncpg.Connection, meshId: int, key: str) -> List[str]:
-    """The torrents this instance downloads from one member now, for its fetch message."""
+async def fetchOut(conn: asyncpg.Connection, meshIds: Iterable[int]) -> Dict[Tuple[int, str], List[str]]:
+    """The torrents this instance downloads from each member now, for its fetch messages, by mesh and member."""
     rows = await conn.fetch(
-        "SELECT info_hash FROM mesh_fetch_out WHERE mesh_id = $1 AND public_key = $2 "
-        "AND updated_at > (NOW() AT TIME ZONE 'UTC') - make_interval(secs => $3) ORDER BY updated_at DESC LIMIT $4",
-        meshId,
-        key,
+        "SELECT mesh_id, public_key, info_hash FROM mesh_fetch_out WHERE mesh_id = ANY($1::int[]) "
+        "AND updated_at > (NOW() AT TIME ZONE 'UTC') - make_interval(secs => $2) ORDER BY updated_at DESC",
+        sorted(meshIds),
         float(FETCH_FRESH_SECONDS),
-        protocol.FETCH_MAX_HASHES,
     )
-    return sorted(r["info_hash"] for r in rows)
+    byMember: Dict[Tuple[int, str], List[str]] = {}
+    for row in rows:
+        byMember.setdefault((row["mesh_id"], row["public_key"]), []).append(row["info_hash"])
+    return {member: sorted(hashes[: protocol.FETCH_MAX_HASHES]) for member, hashes in byMember.items()}
 
 
 # Fairness

@@ -74,6 +74,7 @@ import {
 import { languageName } from "@/lib/playback/labels";
 import { formatTimecode } from "@/lib/playback/time";
 import { EpisodeVersionDialog } from "./VersionPicker";
+import { withCleanup } from "@/lib/withCleanup";
 
 const MENU_WIDTH = 260;
 const MENU_ITEM_CLASS =
@@ -803,21 +804,31 @@ export function CollectionPickerDialog({
 		setBusyId(collectionId);
 		setError(null);
 		const holding = inside.has(collectionId);
-		try {
-			if (holding) await removeFromCollection(collectionId, item);
-			else await addToCollection(collectionId, item);
-			setInside((current) => {
-				const next = new Set(current);
-				if (holding) next.delete(collectionId);
-				else next.add(collectionId);
-				return next;
-			});
-			refresh();
-		} catch (cause) {
-			setError(apiErrorMessage(cause, "The collection did not change."));
-		} finally {
-			setBusyId(null);
-		}
+		await withCleanup(
+			async () => {
+				try {
+					if (holding) await removeFromCollection(collectionId, item);
+					else await addToCollection(collectionId, item);
+					setInside((current) => {
+						const next = new Set(current);
+						if (holding) next.delete(collectionId);
+						else next.add(collectionId);
+						return next;
+					});
+					refresh();
+				} catch (cause) {
+					setError(
+						apiErrorMessage(
+							cause,
+							"The collection did not change.",
+						),
+					);
+				}
+			},
+			() => {
+				setBusyId(null);
+			},
+		);
 	};
 
 	const create = useMutation({

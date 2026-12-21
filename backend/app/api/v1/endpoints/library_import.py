@@ -12,7 +12,7 @@ import os
 import shutil
 from datetime import datetime
 
-from app.db import get_db
+from app.db import ConnectionLease, get_db, get_lease, get_pool, get_statement_db
 from app.api.v1.endpoints.auth import require_permission
 from app.schemas.user import User
 from app.services.library_scanner import LibraryScanner
@@ -109,7 +109,9 @@ async def scan_directory(
         matcher = MediaMatcher()
 
         # Scan directory
-        scanned_files = scanner.scan_directory(
+        # The scan reads the disk and probes every file, so it runs off the event loop.
+        scanned_files = await run_in_threadpool(
+            scanner.scan_directory,
             directory_path=scan_request.directory_path,
             media_type=scan_request.media_type,
             recursive=scan_request.recursive,
@@ -138,12 +140,13 @@ async def import_files(
     import_request: ImportRequest,
     background_tasks: BackgroundTasks,
     current_user: User = Depends(require_permission("system.admin")),
-    conn: asyncpg.Connection = Depends(get_db),
+    lease: ConnectionLease = Depends(get_lease),
 ):
     """
     Import matched files into library.
     Adds to database and organizes files according to naming conventions.
     """
+    conn = lease.conn
     # Validate media type
     if import_request.media_type not in ["movie", "show", "anime"]:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid media_type")
@@ -166,7 +169,10 @@ async def import_files(
 
     try:
         file_manager = FileManager()
+        fetched = await _prefetchSeries(lease, import_request.media_type, import_request.scanned_files)
+        conn = lease.conn
 
+        syncedAhead = media_status.seriesSyncedAhead.set(True)
         for matched_file in import_request.scanned_files:
             try:
                 async with conn.transaction():
@@ -191,6 +197,7 @@ async def import_files(
                             monitored=import_request.monitored,
                             media_profile_id=import_request.media_profile_id,
                             file_manager=file_manager,
+                            fetched=fetched,
                             batchNames=[
                                 (other.get("scanned_file") or {}).get("file_name")
                                 or os.path.basename((other.get("scanned_file") or {}).get("file_path") or "")
@@ -206,6 +213,7 @@ async def import_files(
                             monitored=import_request.monitored,
                             media_profile_id=import_request.media_profile_id,
                             file_manager=file_manager,
+                            fetched=fetched,
                         )
 
                 imported_items.append(result)
@@ -213,6 +221,7 @@ async def import_files(
 
             except Exception as e:
                 failed_items.append({"file": matched_file.get("scanned_file", {}).get("file_path"), "error": str(e)})
+        media_status.seriesSyncedAhead.reset(syncedAhead)
 
         # Evaluate on_import transcoding rules against each adopted file. Rules are split
         # by trigger so a library import can be transcoded on different terms than a fresh
@@ -228,7 +237,9 @@ async def import_files(
                         )
             except Exception as e:
                 print(f"Could not queue transcoding rule check: {e}")
-        await _carryExtras(conn, import_request.media_type, placedSources, import_request.copy_mode)
+        # Extras copies can be large, so they run on single pool statements with no connection held.
+        await lease.release()
+        await _carryExtras(await get_pool(), import_request.media_type, placedSources, import_request.copy_mode)
         for item in imported_items:
             media_files.queueFileProbe(item.get("file_path"), import_request.media_type, item.get("id"))
         for itemId in sorted({item.get("id") for item in imported_items if item.get("id")}):
@@ -247,11 +258,57 @@ async def import_files(
         )
 
 
+async def _prefetchSeries(lease: ConnectionLease, mediaType: str, scannedFiles: List[dict]) -> dict:
+    """
+    The provider answers for the shows or anime an import is about to create, fetched before any
+    file's transaction opens and with the request's connection back in the pool, so no transaction
+    waits on TMDB or AniList. Keys are the TMDB or AniList ids the matched files carry. A series
+    already in the library is synced here instead when a file names an episode it has no row for
+    and its last sync is old, so the files' transactions find the rows and sync nothing.
+    """
+    if mediaType == "show":
+        idKey, table, fetch, sync = "tmdb_id", "shows", show_sync.fetchOutcome, show_sync
+    elif mediaType == "anime":
+        idKey, table, fetch, sync = "anilist_id", "anime", anime_sync.scheduleOutcome, anime_sync
+    else:
+        return {}
+    wanted: List = []
+    pairsOf: dict = {}
+    for matched in scannedFiles:
+        scanned = matched.get("scanned_file", {})
+        externalId = matched.get(idKey) or matched.get("id")
+        if scanned.get("file_path") and scanned.get("episode") is not None and externalId:
+            if externalId not in wanted:
+                wanted.append(externalId)
+            pairsOf.setdefault(externalId, []).append((_fileSeason(mediaType, scanned), scanned.get("episode")))
+    if not wanted:
+        return {}
+    try:
+        rows = await lease.conn.fetch(f"SELECT id, {idKey} FROM {table} WHERE {idKey} = ANY($1)", wanted)
+    except Exception:
+        # Ids of an unexpected type are left to each file's import, which records the failure.
+        return {}
+    known = {row[idKey]: row["id"] for row in rows}
+    outcomes = {}
+    async with lease.released() as pool:
+        for externalId in wanted:
+            if externalId not in known:
+                outcomes[externalId] = await fetch(externalId)
+            else:
+                try:
+                    await sync.ensureEpisodeRows(pool, known[externalId], pairsOf[externalId])
+                except Exception as e:
+                    # Each file's import checks its rows again and records any failure.
+                    print(f"Could not sync series {known[externalId]} before the import. {e}")
+    return outcomes
+
+
 def _placeFile(file_manager: FileManager, source_path: str, destination_path: str, copy_mode: str) -> None:
     """
     Move or copy an imported file to its library path, with the subtitle files that share its
     name. A different file already at the library path is never replaced, so two sources that
-    name the same title cannot overwrite each other.
+    name the same title cannot overwrite each other. A copy takes as long as the file is large, so
+    it runs in a worker thread.
     """
     if os.path.exists(destination_path) and not os.path.samefile(source_path, destination_path):
         raise FileExistsError(f"A different file is already at {destination_path}")
@@ -355,7 +412,7 @@ async def _import_movie(
         )
 
         # Organize file (move or copy)
-        _placeFile(file_manager, source_path, destination_path, copy_mode)
+        await run_in_threadpool(_placeFile, file_manager, source_path, destination_path, copy_mode)
 
         # Update database
         await conn.execute(
@@ -395,7 +452,7 @@ async def _import_movie(
             conn, matched_file, tmdb_id, media_profile_id, source_path, root_folder_path
         )
 
-        _placeFile(file_manager, source_path, destination_path, copy_mode)
+        await run_in_threadpool(_placeFile, file_manager, source_path, destination_path, copy_mode)
 
         # Update file path
         await conn.execute("UPDATE movies SET file_path = $1 WHERE id = $2", destination_path, movie_id)
@@ -508,6 +565,7 @@ async def _import_show(
     monitored: bool,
     media_profile_id: Optional[int],
     file_manager: FileManager,
+    fetched: Optional[dict] = None,
     batchNames: Optional[List[str]] = None,
 ) -> dict:
     """
@@ -546,7 +604,7 @@ async def _import_show(
             }
         )
         show_id = created["id"]
-        await show_sync.syncShowQuietly(conn, show_id)
+        await show_sync.syncShowQuietly(conn, show_id, (fetched or {}).get(tmdb_id))
 
     show_row = dict(
         await conn.fetchrow(
@@ -575,7 +633,7 @@ async def _import_show(
         placement.part,
     )
 
-    _placeFile(file_manager, source_path, destination_path, copy_mode)
+    await run_in_threadpool(_placeFile, file_manager, source_path, destination_path, copy_mode)
 
     for episodeNumber in placement.episodes:
         await _recordEpisodeFile(
@@ -624,6 +682,7 @@ async def _import_anime(
     monitored: bool,
     media_profile_id: Optional[int],
     file_manager: FileManager,
+    fetched: Optional[dict] = None,
 ) -> dict:
     """
     Import a single anime file. Find-or-create the anime by Anilist id, organize the
@@ -680,7 +739,7 @@ async def _import_anime(
             "completed",
         )
         anime_id = row["id"]
-        await anime_sync.syncAnimeQuietly(conn, anime_id)
+        await anime_sync.syncAnimeQuietly(conn, anime_id, (fetched or {}).get(anilist_id))
 
     anime_row = {
         "title": matched_file.get("title"),
@@ -693,7 +752,7 @@ async def _import_anime(
         conn, anime_row, scanned_file, media_profile_id, source_path, root_folder_path
     )
 
-    _placeFile(file_manager, source_path, destination_path, copy_mode)
+    await run_in_threadpool(_placeFile, file_manager, source_path, destination_path, copy_mode)
 
     await _recordEpisodeFile(conn, "anime", anime_id, scanned_file, destination_path, root_folder_id)
 
@@ -832,7 +891,7 @@ async def scanMusicDirectory(
 async def matchMusicAlbum(
     match_request: MusicMatchRequest,
     current_user: User = Depends(require_permission("system.admin")),
-    conn: asyncpg.Connection = Depends(get_db),
+    db: asyncpg.Pool = Depends(get_statement_db),
 ):
     """Match a scanned album's files to the Deezer album the admin chose."""
     files = [scanned.model_dump() for scanned in match_request.files]
@@ -841,7 +900,7 @@ async def matchMusicAlbum(
     album = music_import.albumFromFiles(files)
     try:
         matched = await music_import.matchToDeezerAlbum(album, match_request.deezer_album_id)
-        return (await music_import.markLibraryAlbums(conn, [matched]))[0]
+        return (await music_import.markLibraryAlbums(db, [matched]))[0]
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
     except Exception as e:

@@ -99,12 +99,11 @@ async def reconcile(conn, client) -> Dict[str, int]:
 
 async def measureTitles(pool, client, deadline: float) -> int:
     """Measure a few titles, as many at once as the governor allows."""
-    async with pool.acquire() as conn:
-        rows = await store.unmeasured(conn, MEASURE_PER_PASS)
+    rows = await store.unmeasured(pool, MEASURE_PER_PASS)
 
     async def measureRow(row: Dict[str, Any]) -> Dict[str, Any]:
-        async with pool.acquire() as conn:
-            return {"factor": await measureOne(conn, row)}
+        # The pool, so no connection is held while ffmpeg measures the file.
+        return {"factor": await measureOne(pool, row)}
 
     results, _status = await governor.runWithSlots(client, KIND_MEASURE, rows, measureRow, deadline)
     return len(results)
@@ -257,20 +256,20 @@ async def runNightPrep(budgetSeconds: float = PASS_BUDGET_SECONDS) -> Dict[str, 
     try:
         deadline = time.monotonic() + budgetSeconds
         pool = await get_pool()
-        async with pool.acquire() as conn:
-            summary["collected"] = await collectResults(conn, client)
-            summary.update(await reconcile(conn, client))
-            settings = await poolStore.nightPrepSettings(conn)
-            summary["trimmed"] = await trimToCap(conn, client, int(settings["maxBytes"]))
-            if not settings["enabled"]:
-                return summary
-            decision = await governor.current(client, conn)
+        # Single statements on the pool, so no connection is held while copies are removed from disk
+        # or files are measured.
+        summary["collected"] = await collectResults(pool, client)
+        summary.update(await reconcile(pool, client))
+        settings = await poolStore.nightPrepSettings(pool)
+        summary["trimmed"] = await trimToCap(pool, client, int(settings["maxBytes"]))
+        if not settings["enabled"]:
+            return summary
+        decision = await governor.current(client, pool)
         if decision.paused:
             summary["status"] = "paused for playback"
             return summary
         summary["measured"] = await measureTitles(pool, client, deadline)
-        async with pool.acquire() as conn:
-            summary["queued"] = await queueCopies(conn, client, settings, decision.slots, deadline)
+        summary["queued"] = await queueCopies(pool, client, settings, decision.slots, deadline)
         return summary
     except Exception as error:
         status = "failed"

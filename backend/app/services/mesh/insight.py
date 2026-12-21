@@ -345,10 +345,10 @@ async def withConnection(work: Callable, label: str) -> int:
         return 0
 
 
-async def loadIdentity() -> Any:
+async def loadIdentity(conn: asyncpg.Connection) -> Any:
     from app.services.mesh.identity import loadIdentity as load
 
-    return await load(create=False)
+    return await load(create=False, conn=conn)
 
 
 # Receiving

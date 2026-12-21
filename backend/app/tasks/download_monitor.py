@@ -34,6 +34,7 @@ from app.core.clock import utcNowIso
 from app.core.cache import cacheDelete, getCacheClient
 from app.services.notifications import SEVERITY_WARNING, create_notification
 from app.services.playback.active_streams import deferDeleteIfPlayingSync
+from app.db.connection import oneConnection
 
 # Mark a download's history row completed. Used both for the terminal "media item is
 # gone" case and inside the short completion transaction.
@@ -181,101 +182,98 @@ async def async_check_downloads():
         pool = await get_pool()
         to_process = []  # torrent hashes to hand off to the per-download import task
 
-        async with pool.acquire() as conn:
-            # Only the lightweight tracking columns are needed here. The heavy per-file
-            # import runs in a separate task that re-reads the full row, so the poll never
-            # organizes inline or holds a connection across file I/O.
-            activeRows = await conn.fetch(
-                "SELECT torrent_hash, status FROM download_history "
-                f"WHERE status IN {media_status.ACTIVE_DOWNLOAD_SQL}"
-            )
-            if not activeRows:
-                return {"status": "success", "active_downloads": 0, "dispatched": 0}
+        # Single statements on the pool, so no connection is held while the download client is asked.
+        conn = pool
+        activeRows = await conn.fetch(
+            f"SELECT torrent_hash, status FROM download_history WHERE status IN {media_status.ACTIVE_DOWNLOAD_SQL}"
+        )
+        if not activeRows:
+            return {"status": "success", "active_downloads": 0, "dispatched": 0}
 
-            statusByHash = {r["torrent_hash"]: r["status"] for r in activeRows}
-            # A torrent mesh seed help re-added from the library is never imported again.
-            from app.services.download_clients.qbittorrent import SEED_HELP_TAG
+        statusByHash = {r["torrent_hash"]: r["status"] for r in activeRows}
+        # A torrent mesh seed help re-added from the library is never imported again.
+        from app.services.download_clients.qbittorrent import SEED_HELP_TAG
 
-            ourTorrents = [t for t in allTorrents if t.hash in statusByHash and SEED_HELP_TAG not in (t.tags or [])]
+        ourTorrents = [t for t in allTorrents if t.hash in statusByHash and SEED_HELP_TAG not in (t.tags or [])]
 
-            progress_hashes = []
-            progress_values = []
-            newly_completed = []
-            errored = []
+        progress_hashes = []
+        progress_values = []
+        newly_completed = []
+        errored = []
 
-            for torrent in ourTorrents:
-                is_active = statusByHash[torrent.hash] in media_status.IN_CLIENT_STATUSES
+        for torrent in ourTorrents:
+            is_active = statusByHash[torrent.hash] in media_status.IN_CLIENT_STATUSES
 
-                if is_active:
-                    progress_hashes.append(torrent.hash)
-                    progress_values.append(float(torrent.progress))
-                    # Push a progress update only while actively downloading. Seeding or
-                    # completed torrents carry no useful delta and would spam every client.
-                    if torrent.state == TorrentState.DOWNLOADING:
-                        await webtransport_manager.send_download_update(
-                            None, torrent.hash, torrent.progress, torrent.download_speed
-                        )
+            if is_active:
+                progress_hashes.append(torrent.hash)
+                progress_values.append(float(torrent.progress))
+                # Push a progress update only while actively downloading. Seeding or
+                # completed torrents carry no useful delta and would spam every client.
+                if torrent.state == TorrentState.DOWNLOADING:
+                    await webtransport_manager.send_download_update(
+                        None, torrent.hash, torrent.progress, torrent.download_speed
+                    )
 
-                    if isFinished(torrent):
-                        newly_completed.append(torrent.hash)
-                    elif torrent.state == TorrentState.ERROR:
-                        errored.append(torrent.hash)
+                if isFinished(torrent):
+                    newly_completed.append(torrent.hash)
+                elif torrent.state == TorrentState.ERROR:
+                    errored.append(torrent.hash)
 
-            # One round-trip for every progress update instead of one per torrent.
-            if progress_hashes:
-                await conn.execute(
-                    f"""
-                    UPDATE download_history AS dh
-                    SET progress = d.progress, updated_at = NOW()
-                    FROM (SELECT unnest($1::text[]) AS hash, unnest($2::float8[]) AS progress) AS d
-                    WHERE dh.torrent_hash = d.hash AND dh.status IN {media_status.IN_CLIENT_SQL}
-                    """,
-                    progress_hashes,
-                    progress_values,
-                )
-
-            # Atomically claim completed downloads for import in one round-trip. RETURNING
-            # yields only the rows this poll transitioned, so an overlapping poll that
-            # loses the race dispatches nothing and the same download is never imported twice.
-            if newly_completed:
-                claimed = await conn.fetch(
-                    f"UPDATE download_history SET status = '{media_status.IMPORTING_STATUS}', updated_at = NOW() "
-                    f"WHERE torrent_hash = ANY($1) AND status IN {media_status.IN_CLIENT_SQL} "
-                    "RETURNING torrent_hash",
-                    newly_completed,
-                )
-                to_process.extend(r["torrent_hash"] for r in claimed)
-
-            if errored:
-                await _failDownloads(conn, errored, "Torrent error in download client")
-
-            # Downloads Kinora tracks as in the client that the client no longer lists, such
-            # as a torrent deleted in qBittorrent, are marked removed.
-            listedHashes = {t.hash for t in allTorrents}
-            await _reconcileMissingDownloads(
-                conn,
-                client,
-                [h for h, s in statusByHash.items() if s in media_status.IN_CLIENT_STATUSES and h not in listedHashes],
+        # One round-trip for every progress update instead of one per torrent.
+        if progress_hashes:
+            await conn.execute(
+                f"""
+                UPDATE download_history AS dh
+                SET progress = d.progress, updated_at = NOW()
+                FROM (SELECT unnest($1::text[]) AS hash, unnest($2::float8[]) AS progress) AS d
+                WHERE dh.torrent_hash = d.hash AND dh.status IN {media_status.IN_CLIENT_SQL}
+                """,
+                progress_hashes,
+                progress_values,
             )
 
-            # Recover downloads stuck in 'processing' (a worker died mid-import). Claiming
-            # by bumping updated_at (RETURNING the claimed rows) both makes the recovery
-            # race-safe and backs off the next retry by another window. The threshold sits
-            # above the task time limit so an in-progress import is never re-dispatched. A
-            # download whose torrent left the client is recovered too, and the import task
-            # marks it failed. Torrents re-added by mesh seed help are never imported.
-            seedHelpHashes = [t.hash for t in allTorrents if SEED_HELP_TAG in (t.tags or [])]
-            stale = await conn.fetch(
-                "UPDATE download_history SET updated_at = NOW() "
-                f"WHERE status = '{media_status.IMPORTING_STATUS}' AND torrent_hash <> ALL($1) "
-                "AND updated_at < NOW() - INTERVAL '35 minutes' "
+        # Atomically claim completed downloads for import in one round-trip. RETURNING
+        # yields only the rows this poll transitioned, so an overlapping poll that
+        # loses the race dispatches nothing and the same download is never imported twice.
+        if newly_completed:
+            claimed = await conn.fetch(
+                f"UPDATE download_history SET status = '{media_status.IMPORTING_STATUS}', updated_at = NOW() "
+                f"WHERE torrent_hash = ANY($1) AND status IN {media_status.IN_CLIENT_SQL} "
                 "RETURNING torrent_hash",
-                seedHelpHashes,
+                newly_completed,
             )
-            to_process.extend(r["torrent_hash"] for r in stale)
+            to_process.extend(r["torrent_hash"] for r in claimed)
 
-        # Dispatch after releasing the connection. Each import runs in its own task, in
-        # parallel across workers, with its own connection.
+        if errored:
+            await _failDownloads(conn, errored, "Torrent error in download client")
+
+        # Downloads Kinora tracks as in the client that the client no longer lists, such
+        # as a torrent deleted in qBittorrent, are marked removed.
+        listedHashes = {t.hash for t in allTorrents}
+        await _reconcileMissingDownloads(
+            conn,
+            client,
+            [h for h, s in statusByHash.items() if s in media_status.IN_CLIENT_STATUSES and h not in listedHashes],
+        )
+
+        # Recover downloads stuck in 'processing' (a worker died mid-import). Claiming
+        # by bumping updated_at (RETURNING the claimed rows) both makes the recovery
+        # race-safe and backs off the next retry by another window. The threshold sits
+        # above the task time limit so an in-progress import is never re-dispatched. A
+        # download whose torrent left the client is recovered too, and the import task
+        # marks it failed. Torrents re-added by mesh seed help are never imported.
+        seedHelpHashes = [t.hash for t in allTorrents if SEED_HELP_TAG in (t.tags or [])]
+        stale = await conn.fetch(
+            "UPDATE download_history SET updated_at = NOW() "
+            f"WHERE status = '{media_status.IMPORTING_STATUS}' AND torrent_hash <> ALL($1) "
+            "AND updated_at < NOW() - INTERVAL '35 minutes' "
+            "RETURNING torrent_hash",
+            seedHelpHashes,
+        )
+        to_process.extend(r["torrent_hash"] for r in stale)
+
+        # Dispatch once the poll's reads are done. Each import runs in its own task, in
+        # parallel across workers.
         for torrent_hash in to_process:
             process_completed_download.delay(torrent_hash)
 
@@ -389,8 +387,9 @@ async def async_process_completed_download(torrent_hash: str):
         # Mesh seed help re-added it from the library files, which were imported already.
         return {"status": "skipped", "reason": "re-added from the library by mesh seed help"}
 
-    async with pool.acquire() as conn:
-        await handle_completed_download(conn, download_dict, torrent, client)
+    # The pool keeps a connection free while files are linked and probed. Each transaction in the
+    # import takes one connection for its own block.
+    await handle_completed_download(pool, download_dict, torrent, client)
     return {"status": "ok", "torrent_hash": torrent_hash}
 
 
@@ -496,14 +495,14 @@ def apply_replace_policy(download_mode, policy, old_file_path, new_file_path, ro
         print(f"Could not remove replaced path {old_file_path}: {e}")
 
 
-async def _markImportFailed(conn, torrent_hash, media_type, media_id, reason):
+async def _markImportFailed(db, torrent_hash, media_type, media_id, reason):
     """
     Record an import that brought nothing into the library. The download history row gets
     the import_failed status and reason. Once no other download of the item is active, the
     item leaves downloading, back to completed when it already has a file (a failed
     upgrade, or other episodes of a show) and to wanted otherwise.
     """
-    async with conn.transaction():
+    async with oneConnection(db) as conn, conn.transaction():
         await conn.execute(
             "UPDATE download_history SET status = 'import_failed', error_message = $2, import_retry_started_at = NULL, "
             "updated_at = NOW() WHERE torrent_hash = $1",
@@ -543,9 +542,7 @@ async def _shareOutcome(conn, torrent_hash, media_type, media_id, contents, epis
         print(f"Could not share the outcome of {torrent_hash} with the mesh: {e}")
 
 
-async def _shareInsight(
-    conn, download_record, torrent, media_type, media_id, meta, bundled_subtitles, episode_imports
-):
+async def _shareInsight(db, download_record, torrent, media_type, media_id, meta, bundled_subtitles, episode_imports):
     """
     Share with the mesh what the imported files really hold, the subtitle files that came
     with the torrent, and the title the user matched the release to when it was downloaded
@@ -559,13 +556,15 @@ async def _shareInsight(
             return
         season, episode = convergence.episodeScope((entry[0], entry[1]) for entry in episode_imports)
         sidecarLanguages = [languageFromFileName(path) for path, _s, _e in bundled_subtitles]
-        await truth.noteImport(
-            conn, torrent.hash, media_type, media_id, meta, torrent.name, season, episode, sidecarLanguages
-        )
-        await subtitles.noteBundled(conn, torrent.hash, bundled_subtitles)
-        if (download_record.get("download_mode") or "") == "manual":
-            releaseName = download_record.get("torrent_title") or torrent.name
-            await titles.noteMatch(conn, torrent.hash, releaseName, media_type, media_id, season, episode)
+        # The mesh records are written in transactions, so they share one connection.
+        async with oneConnection(db) as conn:
+            await truth.noteImport(
+                conn, torrent.hash, media_type, media_id, meta, torrent.name, season, episode, sidecarLanguages
+            )
+            await subtitles.noteBundled(conn, torrent.hash, bundled_subtitles)
+            if (download_record.get("download_mode") or "") == "manual":
+                releaseName = download_record.get("torrent_title") or torrent.name
+                await titles.noteMatch(conn, torrent.hash, releaseName, media_type, media_id, season, episode)
     except Exception as e:
         print(f"Could not share the import of {torrent.hash} with the mesh: {e}")
 
@@ -699,7 +698,9 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
     with no transaction held. Only the final download-history and media-row writes are
     wrapped in a short transaction, so a connection is never held open across file I/O.
     If organizing raises, the download is never marked completed and is retried next
-    cycle. When nothing can be imported, the download is marked import_failed.
+    cycle. When nothing can be imported, the download is marked import_failed. conn is a
+    connection or the pool. With the pool, single statements and each transaction take a
+    connection only while they run.
     """
     try:
         media_id = download_record["media_id"]
@@ -1415,12 +1416,12 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
             )
 
         # ---- Commit phase (short transaction: mark completed + update the media row) ----
-        async with conn.transaction():
-            await conn.execute(_MARK_DOWNLOAD_COMPLETED, torrent.hash)
+        async with oneConnection(conn) as tx, tx.transaction():
+            await tx.execute(_MARK_DOWNLOAD_COMPLETED, torrent.hash)
             if media_update:
-                await conn.execute(media_update[0], *media_update[1])
+                await tx.execute(media_update[0], *media_update[1])
             if episode_imports and episodeTable:
-                await media_status.recordEpisodeFiles(conn, episodeTable, media_id, episode_imports)
+                await media_status.recordEpisodeFiles(tx, episodeTable, media_id, episode_imports)
 
         # ---- Post-commit phase (best-effort, never blocks the completion) ----
         for placement in episodePlacements:
@@ -1439,9 +1440,9 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
         # backfills anything missing, so a failure here is not fatal.
         if media_file_rows:
             try:
-                async with conn.transaction():
+                async with oneConnection(conn) as tx, tx.transaction():
                     for path, attrs in media_file_rows:
-                        await media_files.store(conn, media_type, media_id, path, attrs)
+                        await media_files.store(tx, media_type, media_id, path, attrs)
             except Exception as e:
                 print(f"Could not persist media_files rows: {e}")
         for path, _attrs in media_file_rows:

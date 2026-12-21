@@ -15,6 +15,8 @@ import logging
 from datetime import date, datetime
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+import asyncpg
+
 from app.services.metadata.tmdb import tmdb_service
 
 logger = logging.getLogger(__name__)
@@ -154,12 +156,24 @@ async def fetchShowSeasons(tmdbId: int) -> Dict[str, Any]:
     }
 
 
-async def syncShow(conn, showId: int) -> Dict[str, Any]:
+async def fetchOutcome(tmdbId: int) -> Any:
+    """fetchShowSeasons for a sync that runs later, with a failure kept as the exception it raised."""
+    try:
+        return await fetchShowSeasons(tmdbId)
+    except Exception as e:
+        return e
+
+
+async def syncShow(conn, showId: int, fetched: Any = None) -> Dict[str, Any]:
     """
     Bring a show's seasons and episodes in line with TMDB. Returns counts of the seasons and
     episodes added, updated and removed. Raises when the show is missing or has no TMDB id, or
     when TMDB cannot be reached, and writes nothing in that case. The writes run in one
     transaction, a savepoint when the caller already holds one.
+
+    conn may be the pool, which takes a connection only for the writes, so none is held while
+    TMDB answers. fetched is a fetchOutcome taken earlier, for a caller inside a transaction that
+    must not wait on TMDB.
     """
     show = await conn.fetchrow(
         "SELECT id, tmdb_id, monitored, season_monitoring, created_at FROM shows WHERE id = $1", showId
@@ -169,7 +183,13 @@ async def syncShow(conn, showId: int) -> Dict[str, Any]:
     if not show["tmdb_id"]:
         raise ValueError(f"Show {showId} has no TMDB id")
 
-    fetched = await fetchShowSeasons(show["tmdb_id"])
+    if fetched is None:
+        fetched = await fetchShowSeasons(show["tmdb_id"])
+    if isinstance(fetched, Exception):
+        raise fetched
+    if isinstance(conn, asyncpg.Pool):
+        async with conn.acquire() as writer, writer.transaction():
+            return await _applySync(writer, dict(show), fetched)
     async with conn.transaction():
         return await _applySync(conn, dict(show), fetched)
 
@@ -377,10 +397,10 @@ async def _removeFileless(conn, episodeIds: List[int]) -> int:
     return int(result.split()[-1])
 
 
-async def syncShowQuietly(conn, showId: int) -> Optional[Dict[str, Any]]:
+async def syncShowQuietly(conn, showId: int, fetched: Any = None) -> Optional[Dict[str, Any]]:
     """syncShow for paths that must go on when TMDB fails, such as adding a show. Returns None on failure."""
     try:
-        return await syncShow(conn, showId)
+        return await syncShow(conn, showId, fetched)
     except Exception as e:
         logger.warning("Seasons and episodes of show %s could not be synced from TMDB. %s", showId, e)
         return None

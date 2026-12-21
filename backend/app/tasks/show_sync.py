@@ -130,19 +130,20 @@ async def syncSeriesEpisodes(
     failed = 0
     try:
         pool = await get_pool()
-        async with pool.acquire() as conn:
-            for table, itemId in await syncCandidates(conn, batchSize):
-                if time.time() - startTime > budgetSeconds:
-                    break
-                try:
-                    await SYNCS[table](conn, itemId)
-                    synced += 1
-                except Exception as e:
-                    failed += 1
-                    await setAside(table, itemId)
-                    print(f"Episode sync of {table} {itemId} failed. {e}")
-                if pauseSeconds:
-                    await asyncio.sleep(pauseSeconds)
+        # Single statements on the pool, so no connection is held while TMDB or AniList is read.
+        conn = pool
+        for table, itemId in await syncCandidates(conn, batchSize):
+            if time.time() - startTime > budgetSeconds:
+                break
+            try:
+                await SYNCS[table](conn, itemId)
+                synced += 1
+            except Exception as e:
+                failed += 1
+                await setAside(table, itemId)
+                print(f"Episode sync of {table} {itemId} failed. {e}")
+            if pauseSeconds:
+                await asyncio.sleep(pauseSeconds)
         if synced or failed:
             print(f"Episode sync updated {synced} series, {failed} failed")
         return {"status": "ok", "synced": synced, "failed": failed}

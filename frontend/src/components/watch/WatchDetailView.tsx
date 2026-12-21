@@ -26,11 +26,9 @@ import {
 } from "@/components/player/MusicPlayerContext";
 import {
 	getShowPreferences,
-	NEXT_EPISODE_QUERY_KEY,
 	saveShowPreferences,
 	setWatched,
 	SHOW_PREFERENCES_QUERY_KEY,
-	WATCH_PROGRESS_QUERY_KEY,
 	type PlaybackMediaType,
 	type ShowPreferences,
 	type ShowPreferencesUpdate,
@@ -49,6 +47,7 @@ import {
 	type WatchEpisode,
 	type WatchTrack,
 } from "@/lib/api/watch";
+import { refreshWatchState } from "@/lib/api/watchState";
 import LaterToggle from "./LaterToggle";
 import { ArrivingBanner } from "./ArrivingSoon";
 import { ListeningPanel } from "@/components/music/ItemListening";
@@ -114,13 +113,7 @@ function useMarkWatched() {
 			watched: boolean;
 		}) => setWatched(mediaType, id, watched),
 		onSuccess: () => {
-			queryClient.invalidateQueries({ queryKey: [WATCH_QUERY_KEY] });
-			queryClient.invalidateQueries({
-				queryKey: [WATCH_PROGRESS_QUERY_KEY],
-			});
-			queryClient.invalidateQueries({
-				queryKey: [NEXT_EPISODE_QUERY_KEY],
-			});
+			refreshWatchState(queryClient);
 		},
 	});
 }

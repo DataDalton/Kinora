@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, status, Query
 from typing import List, Optional
 import asyncpg
 
-from app.db import get_db
+from app.db import get_db, get_statement_db
 from app.db.repositories import MovieRepository, ShowRepository, AnimeRepository
 from app.services import anime_sync, show_sync
 from app.api.v1.endpoints.auth import get_current_user
@@ -251,7 +251,7 @@ async def get_request(
 async def approve_request(
     request_id: int,
     review: MediaRequestReview = None,
-    conn: asyncpg.Connection = Depends(get_db),
+    db: asyncpg.Pool = Depends(get_statement_db),
     current_user: User = Depends(get_current_user),
 ):
     """
@@ -260,7 +260,7 @@ async def approve_request(
     Creates the media item and optionally triggers auto_search.
     """
     # Get the request
-    request = await conn.fetchrow("SELECT * FROM media_requests WHERE id = $1", request_id)
+    request = await db.fetchrow("SELECT * FROM media_requests WHERE id = $1", request_id)
 
     if not request:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Request not found")
@@ -269,7 +269,7 @@ async def approve_request(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Request is already {request['status']}")
 
     # Check approval permission
-    if not await canApproveMediaType(conn, current_user.id, request["media_type"]):
+    if not await canApproveMediaType(db, current_user.id, request["media_type"]):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=f"You do not have permission to approve {request['media_type']} requests",
@@ -285,13 +285,13 @@ async def approve_request(
 
     try:
         if mediaType == "movie":
-            createdMediaId = await createMovie(conn, externalId, mediaProfileId, rootFolderId)
+            createdMediaId = await createMovie(db, externalId, mediaProfileId, rootFolderId)
         elif mediaType == "show":
-            createdMediaId = await createShow(conn, externalId, mediaProfileId, rootFolderId)
+            createdMediaId = await createShow(db, externalId, mediaProfileId, rootFolderId)
         elif mediaType == "anime":
-            createdMediaId = await createAnime(conn, externalId, mediaProfileId, rootFolderId)
+            createdMediaId = await createAnime(db, externalId, mediaProfileId, rootFolderId)
         elif mediaType in ("album", "music"):
-            createdMediaId = await createAlbum(conn, externalId, mediaProfileId, rootFolderId)
+            createdMediaId = await createAlbum(db, externalId, mediaProfileId, rootFolderId)
         else:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Unknown media type: {mediaType}")
     except HTTPException:
@@ -303,7 +303,7 @@ async def approve_request(
 
     # Update request status
     reviewNotes = review.notes if review else None
-    row = await conn.fetchrow(
+    row = await db.fetchrow(
         """
         UPDATE media_requests
         SET status = 'approved',
@@ -323,10 +323,10 @@ async def approve_request(
     if request["auto_search"]:
         queueSearch(mediaType, createdMediaId)
 
-    await notifyRequester(request, current_user.id, approved=True, mediaId=createdMediaId, notes=reviewNotes)
+    await notifyRequester(request, current_user.id, approved=True, mediaId=createdMediaId, notes=reviewNotes, conn=db)
 
     # Fetch with usernames
-    result = await conn.fetchrow(
+    result = await db.fetchrow(
         """
         SELECT mr.*,
                requester.username as username,
@@ -342,10 +342,11 @@ async def approve_request(
     return formatRequestResponse(dict(result))
 
 
-async def notifyRequester(request, reviewerId: int, approved: bool, mediaId=None, notes=None) -> None:
+async def notifyRequester(request, reviewerId: int, approved: bool, mediaId=None, notes=None, conn=None) -> None:
     """
     Tell the person who made a request that it was approved or denied. Skipped when they
-    reviewed their own request. An approved request links to the item it created.
+    reviewed their own request. An approved request links to the item it created. conn is the
+    caller's connection or the pool, so the push lookup takes no second connection.
     """
     if request["user_id"] == reviewerId:
         return
@@ -362,6 +363,7 @@ async def notifyRequester(request, reviewerId: int, approved: bool, mediaId=None
         message=notes,
         severity=notifications.SEVERITY_SUCCESS if approved else notifications.SEVERITY_WARNING,
         data=data,
+        conn=conn,
     )
 
 
@@ -416,7 +418,7 @@ async def deny_request(
         request_id,
     )
 
-    await notifyRequester(request, current_user.id, approved=False, notes=reviewNotes)
+    await notifyRequester(request, current_user.id, approved=False, notes=reviewNotes, conn=conn)
 
     # Fetch with usernames
     result = await conn.fetchrow(
