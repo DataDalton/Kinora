@@ -24,6 +24,35 @@ const WATCH_CSS = String.raw`
 	position: relative;
 	z-index: 1;
 }
+/* The remove button of a Continue Watching card. It shows with the pointer or the focus on the
+   card, and always on touch screens. The card stays raised while the pointer is on the button. */
+.watch-continue:hover { z-index: 2; }
+.watch-continue:hover .watch-card {
+	transform: scale(1.05);
+	box-shadow: 0 0 0 3px var(--color-primary), 0 14px 32px rgba(0, 0, 0, 0.6);
+}
+.watch-continue-remove {
+	position: absolute;
+	top: 10px;
+	right: 10px;
+	z-index: 2;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 32px;
+	height: 32px;
+	border-radius: 9999px;
+	background: rgba(0, 0, 0, 0.75);
+	color: #fff;
+	opacity: 0;
+	transition: opacity 160ms ease, background 160ms ease;
+}
+.watch-continue:hover .watch-continue-remove,
+.watch-continue:focus-within .watch-continue-remove { opacity: 1; }
+.watch-continue-remove:hover { background: #000; }
+@media (hover: none) {
+	.watch-continue-remove { opacity: 1; }
+}
 /* Tiles of a grid that are off screen are neither laid out nor painted. They stay in the
    page, so focus movement and scroll positions work as if they were. Each tile keeps its last
    height, and a tile that was never shown counts with the height of its picture and caption. */
@@ -251,6 +280,7 @@ const WATCH_CSS = String.raw`
 	.watch-banner-track { animation: none; }
 	.watch-card:focus-visible,
 	.watch-card:hover,
+	.watch-continue:hover .watch-card,
 	.watch-card-group:hover,
 	.watch-card-group:has(.watch-card-link:focus-visible) { transform: none; }
 }

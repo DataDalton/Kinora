@@ -601,6 +601,14 @@ export async function setWatched(
 	await api.post("/playback/watched", { mediaType, mediaId, watched });
 }
 
+// Takes an item off Continue Watching without marking it watched. Playing it brings it back.
+export async function removeFromContinue(
+	mediaType: PlaybackMediaType,
+	mediaId: number,
+): Promise<void> {
+	await api.delete(`/playback/continue/${mediaType}/${mediaId}`);
+}
+
 // The episode to play next for a show or anime, or null when there is nothing left.
 export async function getNextEpisode(
 	showType: ShowType,

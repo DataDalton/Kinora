@@ -18,6 +18,13 @@ vi.mock("@/lib/api", () => {
 	return { default: client, api: client };
 });
 
+const toast = vi.hoisted(() => ({
+	success: vi.fn(),
+	error: vi.fn(),
+	info: vi.fn(),
+}));
+vi.mock("@/components/toast/ToastProvider", () => ({ useToast: () => toast }));
+
 const push = vi.fn();
 vi.mock("next/navigation", () => ({
 	useRouter: () => ({ push, replace: vi.fn(), back: vi.fn() }),
@@ -31,6 +38,7 @@ vi.mock("@/components/player/MusicPlayerContext", () => ({
 }));
 
 const get = vi.mocked(api.get);
+const remove = vi.mocked(api.delete);
 
 function card(overrides: Partial<Card>): Card {
 	return {
@@ -95,6 +103,7 @@ const home = {
 
 beforeEach(() => {
 	get.mockReset();
+	remove.mockReset();
 	push.mockReset();
 	playQueue.mockReset();
 	get.mockImplementation(async (url: string, config?: unknown) => {
@@ -176,6 +185,54 @@ describe("Watch home", () => {
 		const urls = get.mock.calls.map(([url]) => url);
 		expect(urls.filter((url) => url === "/watch/home")).toHaveLength(1);
 		expect(urls.filter((url) => url.startsWith("/watch/row"))).toEqual([]);
+	});
+
+	test("a continue watching card leaves its row and nothing is marked watched", async () => {
+		remove.mockResolvedValue({ data: null });
+		renderWithClient(<WatchHome />);
+		const button = await screen.findByRole("button", {
+			name: "Remove Harbor Lights from Continue Watching",
+		});
+		// Only the continue row has the button.
+		expect(
+			screen.getAllByRole("button", {
+				name: /from Continue Watching/,
+			}),
+		).toHaveLength(1);
+		const homeReads = () =>
+			get.mock.calls.filter(([url]) => url === "/watch/home").length;
+		const before = homeReads();
+		fireEvent.click(button);
+		await waitFor(() =>
+			expect(remove).toHaveBeenCalledWith(
+				"/playback/continue/episode/55",
+			),
+		);
+		await waitFor(() => expect(homeReads()).toBeGreaterThan(before));
+		expect(
+			button.closest<HTMLElement>(".watch-continue")?.style.display,
+		).toBe("none");
+		expect(vi.mocked(api.post)).not.toHaveBeenCalled();
+		expect(push).not.toHaveBeenCalled();
+	});
+
+	test("a continue watching card the server keeps comes back with the reason", async () => {
+		remove.mockRejectedValue({
+			response: { data: { detail: "No permission to view shows" } },
+		});
+		renderWithClient(<WatchHome />);
+		const button = await screen.findByRole("button", {
+			name: "Remove Harbor Lights from Continue Watching",
+		});
+		fireEvent.click(button);
+		await waitFor(() =>
+			expect(toast.error).toHaveBeenCalledWith(
+				"No permission to view shows",
+			),
+		);
+		expect(
+			button.closest<HTMLElement>(".watch-continue")?.style.display,
+		).toBe("");
 	});
 
 	test("the end of a row loads the cards after the ones from the home screen", async () => {

@@ -22,6 +22,7 @@ import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -40,11 +41,13 @@ import androidx.tv.material3.Text
 import com.kinora.tv.core.api.ImageUrls
 import com.kinora.tv.core.model.ViewerProfile
 import com.kinora.tv.core.model.WatchCard
+import com.kinora.tv.core.model.WatchRow
 import com.kinora.tv.player.ArrivingCard
 import com.kinora.tv.ui.LoadState
 import com.kinora.tv.ui.NavTarget
 import com.kinora.tv.ui.browse.IconLabelButton
 import com.kinora.tv.ui.components.Backdrop
+import com.kinora.tv.ui.components.ConfirmDialog
 import com.kinora.tv.ui.components.ErrorPanel
 import com.kinora.tv.ui.components.KinoraButton
 import com.kinora.tv.ui.components.LoadingIndicator
@@ -113,6 +116,21 @@ private fun FocusedBackdrop(focused: () -> WatchCard?) {
 
 private const val BACKDROP_REST_MILLIS = 250L
 
+/** Names a card of a row in the focus memory. */
+private fun cardKey(row: HomeRow, card: WatchCard) = "${row.id}/${card.mediaType}:${card.id}"
+
+/** Says how a card leaves the row, while one of its cards has the focus. */
+@Composable
+private fun HoldHint(visible: () -> Boolean) {
+    if (!visible()) return
+    Text(
+        "Hold OK to remove",
+        style = MaterialTheme.typography.bodySmall,
+        color = KinoraColors.Muted,
+        modifier = Modifier.padding(start = 16.dp),
+    )
+}
+
 /** The home's rows. focused is read only by the line naming the focused title, so a focus move leaves the rows alone. */
 @Composable
 private fun HomeRows(
@@ -128,6 +146,30 @@ private fun HomeRows(
     val memory = rememberFocusMemory()
     val scope = rememberCoroutineScope()
     LaunchedEffect(rows.isNotEmpty()) { if (rows.isNotEmpty()) memory.restore(firstCard) }
+    // The Continue Watching card whose OK is or was held, and whether it still is.
+    var holding by remember { mutableStateOf<WatchCard?>(null) }
+    var stillHeld by remember { mutableStateOf(false) }
+    // Counts the removed cards, so each one hands the focus to the card beside it.
+    var removals by remember { mutableIntStateOf(0) }
+    LaunchedEffect(removals) { if (removals > 0) memory.restore(firstCard) }
+    holding?.let { card ->
+        val row = rows.firstOrNull { row -> row.kind == WatchRow.KIND_CONTINUE }
+        ConfirmDialog(
+            title = "Remove from Continue Watching?",
+            message = "${card.show?.title ?: card.title} won't be marked as watched, and playing it brings it back.",
+            confirmLabel = "Remove",
+            onConfirm = {
+                holding = null
+                val index = row?.items?.indexOf(card) ?: -1
+                val beside = row?.items?.let { it.getOrNull(index + 1) ?: it.getOrNull(index - 1) }
+                memory.key = beside?.let { cardKey(row, it) }
+                viewModel.removeFromContinue(card)
+                removals++
+            },
+            onDismiss = { holding = null },
+            takesFocus = !stillHeld,
+        )
+    }
     LazyColumn(
         state = listState,
         contentPadding = PaddingValues(top = WatchContentTop, bottom = Overscan.vertical + 24.dp),
@@ -203,6 +245,8 @@ private fun HomeRows(
             // A focused header button brings its whole row into view, so the cards below it show too.
             val wholeRow = remember { BringIntoViewRequester() }
             val showWholeRow = Modifier.onFocusChanged { if (it.isFocused) scope.launch { wholeRow.bringIntoView() } }
+            var rowFocused by remember { mutableStateOf(false) }
+            val removable = row.kind == WatchRow.KIND_CONTINUE
             Column(Modifier.bringIntoViewRequester(wholeRow)) {
                 Row(
                     Modifier.padding(horizontal = Overscan.horizontal).padding(bottom = 10.dp),
@@ -233,13 +277,15 @@ private fun HomeRows(
                         Spacer(Modifier.width(12.dp))
                         LoadingIndicator(size = 24.dp)
                     }
+                    if (removable) HoldHint { rowFocused }
                 }
                 LazyRow(
                     contentPadding = PaddingValues(horizontal = Overscan.horizontal, vertical = 16.dp),
                     horizontalArrangement = Arrangement.spacedBy(20.dp),
+                    modifier = Modifier.onFocusChanged { rowFocused = it.hasFocus },
                 ) {
                     itemsIndexed(row.items, key = { _, card -> "${card.mediaType}:${card.id}" }) { index, card ->
-                        var modifier = Modifier.remembered(memory, "${row.id}/${card.mediaType}:${card.id}").onFocusChanged {
+                        var modifier = Modifier.remembered(memory, cardKey(row, card)).onFocusChanged {
                             if (it.isFocused) {
                                 onFocused(card)
                                 viewModel.onCardFocused(row.id, index)
@@ -251,6 +297,15 @@ private fun HomeRows(
                             shape = cardShapeFor(card, row.kind),
                             onClick = { viewModel.open(card, row.kind) },
                             modifier = modifier,
+                            onHold = if (removable) {
+                                {
+                                    stillHeld = true
+                                    holding = card
+                                }
+                            } else {
+                                null
+                            },
+                            onHoldEnd = { stillHeld = false },
                         )
                     }
                     if (row.loadingMore) {

@@ -200,6 +200,10 @@ class KinoraApi(private val transport: ApiTransport) {
         transport.send(Request.Builder().url(transport.url("watch", "later")).post(transport.jsonBody(LaterAdd.serializer(), entry)).build())
     }
 
+    /** Takes an item off Continue Watching without marking it watched. Playing it brings it back. */
+    suspend fun removeFromContinue(mediaType: String, id: Long) =
+        delete(transport.url("playback", "continue", mediaType, id.toString()))
+
     suspend fun removeLater(mediaType: String, id: Long) =
         delete(transport.url("watch", "later", query = mapOf("mediaType" to mediaType, "id" to id.toString())))
 

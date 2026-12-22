@@ -12,6 +12,7 @@ import { invalidateMediaItem } from "@/lib/mediaQueries";
 import PageHeader from "@/components/PageHeader";
 import DeleteConfirmModal from "@/components/DeleteConfirmModal";
 import InteractiveSearchModal from "@/components/InteractiveSearchModal";
+import FixMatchModal from "@/components/FixMatchModal";
 import ManualImportModal from "@/components/ManualImportModal";
 import MonitoringOptionsDropdown from "@/components/MonitoringOptionsDropdown";
 import DownloadHistoryPanel from "@/components/DownloadHistoryPanel";
@@ -28,6 +29,7 @@ import {
 	Search,
 	ExternalLink,
 	Upload,
+	FileSearch,
 	Download,
 	Clock,
 	Calendar,
@@ -127,6 +129,7 @@ export default function MovieDetailPage() {
 	// The release title a better-release hint opened the interactive search with.
 	const [hintQuery, setHintQuery] = useState<string | null>(null);
 	const [showManualImport, setShowManualImport] = useState(false);
+	const [showFixMatch, setShowFixMatch] = useState(false);
 	const { canManage: canManageMedia } = usePermissions();
 
 	const { data: movie, isLoading: movieLoading } = useQuery({
@@ -534,16 +537,28 @@ export default function MovieDetailPage() {
 										: "Auto Search & Download"}
 								</button>
 
-								<div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+								<div className="flex flex-wrap gap-2">
 									{canManageMedia("movies") && (
 										<button
 											onClick={() =>
 												setShowManualImport(true)
 											}
-											className="flex flex-col items-center justify-center gap-1.5 px-2 py-3 bg-card text-foreground border-2 border-border rounded-lg hover:bg-accent transition text-sm font-medium cursor-pointer"
+											className="flex-1 whitespace-nowrap flex flex-col items-center justify-center gap-1.5 px-2 py-3 bg-card text-foreground border-2 border-border rounded-lg hover:bg-accent transition text-sm font-medium cursor-pointer"
 										>
 											<Upload className="w-5 h-5" />
 											Manual Import
+										</button>
+									)}
+									{canManageMedia("movies") && (
+										<button
+											onClick={() =>
+												setShowFixMatch(true)
+											}
+											className="flex-1 whitespace-nowrap flex flex-col items-center justify-center gap-1.5 px-2 py-3 bg-card text-foreground border-2 border-border rounded-lg hover:bg-accent transition text-sm font-medium cursor-pointer"
+											title="Match to another title"
+										>
+											<FileSearch className="w-5 h-5" />
+											Fix match
 										</button>
 									)}
 									<button
@@ -553,7 +568,7 @@ export default function MovieDetailPage() {
 										disabled={
 											refreshMetadataMutation.isPending
 										}
-										className="flex flex-col items-center justify-center gap-1.5 px-2 py-3 bg-card text-foreground border-2 border-border rounded-lg hover:bg-accent transition text-sm font-medium cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+										className="flex-1 whitespace-nowrap flex flex-col items-center justify-center gap-1.5 px-2 py-3 bg-card text-foreground border-2 border-border rounded-lg hover:bg-accent transition text-sm font-medium cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
 										title="Refresh metadata from TMDB"
 									>
 										<RefreshCw
@@ -566,7 +581,7 @@ export default function MovieDetailPage() {
 											rescanFilesMutation.mutate()
 										}
 										disabled={rescanFilesMutation.isPending}
-										className="flex flex-col items-center justify-center gap-1.5 px-2 py-3 bg-card text-foreground border-2 border-border rounded-lg hover:bg-accent transition text-sm font-medium cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+										className="flex-1 whitespace-nowrap flex flex-col items-center justify-center gap-1.5 px-2 py-3 bg-card text-foreground border-2 border-border rounded-lg hover:bg-accent transition text-sm font-medium cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
 										title="Rescan files on disk"
 									>
 										<ScanLine
@@ -578,7 +593,7 @@ export default function MovieDetailPage() {
 										mediaType="movie"
 										mediaId={movie.id}
 										title={movie.title}
-										className="flex flex-col items-center justify-center gap-1.5 px-2 py-3 bg-card text-foreground border-2 border-border rounded-lg hover:bg-accent transition text-sm font-medium cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+										className="flex-1 whitespace-nowrap flex flex-col items-center justify-center gap-1.5 px-2 py-3 bg-card text-foreground border-2 border-border rounded-lg hover:bg-accent transition text-sm font-medium cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
 									/>
 								</div>
 
@@ -782,6 +797,15 @@ export default function MovieDetailPage() {
 					`${movie.title} ${movie.release_date ? new Date(movie.release_date).getFullYear() : ""}`
 				}
 			/>
+
+			{showFixMatch && (
+				<FixMatchModal
+					mediaType="movie"
+					mediaId={movie.id}
+					mediaTitle={movie.title}
+					onClose={() => setShowFixMatch(false)}
+				/>
+			)}
 
 			<ManualImportModal
 				isOpen={showManualImport}

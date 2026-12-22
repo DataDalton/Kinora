@@ -7,6 +7,7 @@ import com.kinora.tv.core.model.ArrivingEntry
 import com.kinora.tv.core.model.ArrivingEpisode
 import com.kinora.tv.core.model.ArrivingList
 import com.kinora.tv.core.model.Bookmark
+import com.kinora.tv.core.model.MeshSubtitleOffset
 import com.kinora.tv.core.model.PartialReadiness
 import com.kinora.tv.core.model.PartyClosing
 import com.kinora.tv.core.model.PartyInfo
@@ -287,6 +288,36 @@ class PlayerToolsTest {
         assertEquals(720, PartyQuality.follow(720, 1080, pickedOwn = true))
         assertEquals(720, PartyQuality.follow(720, null, pickedOwn = true))
         assertEquals(480, PartyQuality.follow(null, 480, pickedOwn = true))
+    }
+
+    @Test
+    fun theDelayPageOffersTheDelayMeshMembersUse() {
+        val tracks = listOf(PlaybackSubtitleTrack(index = 3, trackKey = "text:eng:0"), PlaybackSubtitleTrack(index = 4, trackKey = "text:deu:0"))
+        val base = partyState(isHost = true, quality = null)
+        val state = base.copy(
+            session = base.session!!.copy(subtitleTracks = tracks),
+            textSubtitleIndex = 3,
+            // The delay of members can come from the web, whose values are not always on the player's steps.
+            meshOffsets = mapOf("text:eng:0" to MeshSubtitleOffset(offsetMs = 260, members = 3)),
+        )
+        var applied: Int? = null
+        val actions = object : PlayerMenuActions by RecordingActions() {
+            override fun setSubtitleDelay(offsetMs: Int) {
+                applied = offsetMs
+            }
+        }
+        fun delayPage(current: PlayerUiState) = menuItems(MenuPage.SUBTITLE_DELAY, current, actions) {}
+        val offer = delayPage(state).single { it.title.startsWith("Use ") }
+        assertEquals("Use +0.25 s", offer.title)
+        assertEquals("3 mesh members use this for this release", offer.description)
+        assertFalse(offer.selected)
+        offer.onClick()
+        assertEquals(250, applied)
+        assertTrue(delayPage(state.copy(subtitleOffsetMs = 250)).single { it.title.startsWith("Use ") }.selected)
+        val one = state.copy(meshOffsets = mapOf("text:eng:0" to MeshSubtitleOffset(offsetMs = -500, members = 1)))
+        assertEquals("A mesh member uses this for this release", delayPage(one).single { it.title == "Use -0.50 s" }.description)
+        // A track no member moved has no offer.
+        assertTrue(delayPage(state.copy(textSubtitleIndex = 4)).none { it.title.startsWith("Use ") })
     }
 
     @Test

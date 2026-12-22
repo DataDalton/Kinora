@@ -90,6 +90,40 @@ class HomeViewModelTest {
     }
 
     @Test
+    fun removingAContinueCardTellsTheServerAndReadsTheHomeAgain() {
+        server.onFixture("GET", "/watch/home", "watch_home")
+        val viewModel = HomeViewModel(server.api, queue)
+        val rows = loaded(viewModel)
+        val card = rows.first { it.id == "continue" }.items.single()
+        server.on("DELETE", "/playback/continue/movie/${card.id}", code = 204) { "" }
+        val home = KinoraJson.decodeFromString(WatchHome.serializer(), fixture("watch_home"))
+        val without = home.copy(rows = home.rows.map { if (it.id == "continue") it.copy(items = emptyList()) else it })
+        server.on("GET", "/watch/home") { KinoraJson.encodeToString(WatchHome.serializer(), without) }
+
+        viewModel.removeFromContinue(card)
+        // The row had one card, so the row leaves with it. The title stays in the other rows.
+        assertEquals(listOf<String>(), loaded(viewModel).map { it.id }.filter { it == "continue" })
+        assertTrue(loaded(viewModel).first { it.id == "recent-movies" }.items.any { it.id == card.id })
+        val deadline = System.nanoTime() + 5_000_000_000L
+        while (server.requestsTo("/watch/home").size < 2 && System.nanoTime() < deadline) Thread.sleep(10)
+        assertEquals("DELETE", server.requestsTo("/playback/continue/movie/${card.id}").single().method)
+        assertEquals(2, server.requestsTo("/watch/home").size)
+    }
+
+    @Test
+    fun aCardTheServerKeepsComesBackWithAMessage() {
+        server.onFixture("GET", "/watch/home", "watch_home")
+        val viewModel = HomeViewModel(server.api, queue)
+        val before = loaded(viewModel)
+        val card = before.first { it.id == "continue" }.items.single()
+        server.on("DELETE", "/playback/continue/movie/${card.id}", code = 403) { """{"detail":"No permission to view movies"}""" }
+        viewModel.removeFromContinue(card)
+        val state = viewModel.uiState.await { it.message != null }
+        assertEquals("No permission to view movies", state.message)
+        assertEquals(before, (state.rows as LoadState.Ready).value)
+    }
+
+    @Test
     fun shuffleQueuesThePlayableCards() = runBlocking {
         server.onFixture("GET", "/watch/home", "watch_home")
         server.onFixture("GET", "/watch/shuffle", "watch_shuffle")

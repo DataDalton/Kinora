@@ -20,6 +20,7 @@ import { arrangeDetailPanels } from "@/lib/detailPanels";
 import { watchImageUrl } from "@/lib/api/watch";
 import DeleteConfirmModal from "@/components/DeleteConfirmModal";
 import InteractiveSearchModal from "@/components/InteractiveSearchModal";
+import FixMatchModal from "@/components/FixMatchModal";
 import ManualImportModal from "@/components/ManualImportModal";
 import MonitoringOptionsDropdown from "@/components/MonitoringOptionsDropdown";
 import DownloadHistoryPanel from "@/components/DownloadHistoryPanel";
@@ -37,6 +38,7 @@ import {
 	Search,
 	ExternalLink,
 	Upload,
+	FileSearch,
 	Download,
 	Clock,
 	Calendar,
@@ -129,6 +131,7 @@ export default function ShowDetailPage() {
 	// The release title a better-release hint opened the interactive search with.
 	const [hintQuery, setHintQuery] = useState<string | null>(null);
 	const [showManualImport, setShowManualImport] = useState(false);
+	const [showFixMatch, setShowFixMatch] = useState(false);
 	const { canManage: canManageMedia, hasPermission } = usePermissions();
 
 	const { data: show, isLoading: showLoading } = useQuery({
@@ -559,15 +562,29 @@ export default function ShowDetailPage() {
 										</button>
 
 										{canManageMedia("shows") && (
-											<button
-												onClick={() =>
-													setShowManualImport(true)
-												}
-												className="w-full flex items-center justify-center gap-2 px-4 py-3 bg-card text-foreground border-2 border-border rounded-lg hover:bg-accent transition font-medium cursor-pointer"
-											>
-												<Upload className="w-5 h-5" />
-												Manual Import
-											</button>
+											<>
+												<button
+													onClick={() =>
+														setShowManualImport(
+															true,
+														)
+													}
+													className="w-full flex items-center justify-center gap-2 px-4 py-3 bg-card text-foreground border-2 border-border rounded-lg hover:bg-accent transition font-medium cursor-pointer"
+												>
+													<Upload className="w-5 h-5" />
+													Manual Import
+												</button>
+												<button
+													onClick={() =>
+														setShowFixMatch(true)
+													}
+													className="w-full flex items-center justify-center gap-2 px-4 py-3 bg-card text-foreground border-2 border-border rounded-lg hover:bg-accent transition font-medium cursor-pointer"
+													title="Match to another title"
+												>
+													<FileSearch className="w-5 h-5" />
+													Fix match
+												</button>
+											</>
 										)}
 
 										<div className="flex gap-2">
@@ -790,6 +807,15 @@ export default function ShowDetailPage() {
 				mediaPoster={show.poster_path}
 				searchQuery={hintQuery ?? show.title}
 			/>
+
+			{showFixMatch && (
+				<FixMatchModal
+					mediaType="show"
+					mediaId={show.id}
+					mediaTitle={show.title}
+					onClose={() => setShowFixMatch(false)}
+				/>
+			)}
 
 			<ManualImportModal
 				isOpen={showManualImport}

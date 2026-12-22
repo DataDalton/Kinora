@@ -7,7 +7,7 @@ play session routes live in their own module under the same prefix.
 from typing import Any, Dict, List, Literal, Optional
 
 import asyncpg
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import BaseModel
 
 from app.api.v1.endpoints.auth import get_current_user
@@ -168,3 +168,17 @@ async def getContinueWatching(
     """Unfinished items of the libraries the user may view, newest first."""
     profile = await profiles.activeProfile(conn, currentUser)
     return await watch_progress.continueWatching(conn, profile["id"], viewableScopes(currentUser), limit)
+
+
+@router.delete("/continue/{mediaType}/{mediaId}", status_code=status.HTTP_204_NO_CONTENT)
+async def removeFromContinue(
+    mediaType: PlayableMediaType,
+    mediaId: int,
+    currentUser: UserWithPermissions = Depends(get_current_user),
+    conn: asyncpg.Connection = Depends(get_db),
+) -> Response:
+    """Take an item off Continue Watching without marking it watched. Playing it again brings it back."""
+    requireView(currentUser, watch_progress.scopeOf(mediaType))
+    profile = await profiles.activeProfile(conn, currentUser)
+    await watch_progress.hideFromContinue(conn, profile["id"], mediaType, mediaId)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

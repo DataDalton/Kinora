@@ -21,6 +21,7 @@ import { arrangeDetailPanels } from "@/lib/detailPanels";
 import { watchImageUrl } from "@/lib/api/watch";
 import DeleteConfirmModal from "@/components/DeleteConfirmModal";
 import InteractiveSearchModal from "@/components/InteractiveSearchModal";
+import FixMatchModal from "@/components/FixMatchModal";
 import ManualImportModal from "@/components/ManualImportModal";
 import MonitoringOptionsDropdown from "@/components/MonitoringOptionsDropdown";
 import DownloadHistoryPanel from "@/components/DownloadHistoryPanel";
@@ -37,6 +38,7 @@ import {
 	Search,
 	ExternalLink,
 	Upload,
+	FileSearch,
 	Download,
 	Clock,
 	Calendar,
@@ -166,6 +168,7 @@ export default function AnimeDetailPage() {
 	// The release title a better-release hint opened the interactive search with.
 	const [hintQuery, setHintQuery] = useState<string | null>(null);
 	const [showManualImport, setShowManualImport] = useState(false);
+	const [showFixMatch, setShowFixMatch] = useState(false);
 	const { canManage: canManageMedia, hasPermission } = usePermissions();
 	const canPlayAnime = hasPermission("anime.play");
 	const [expandedEpisodes, setExpandedEpisodes] = useState(true);
@@ -696,15 +699,29 @@ export default function AnimeDetailPage() {
 										</button>
 
 										{canManageMedia("anime") && (
-											<button
-												onClick={() =>
-													setShowManualImport(true)
-												}
-												className="w-full flex items-center justify-center gap-2 px-4 py-3 bg-card text-foreground border-2 border-border rounded-lg hover:bg-accent transition font-medium cursor-pointer"
-											>
-												<Upload className="w-5 h-5" />
-												Manual Import
-											</button>
+											<>
+												<button
+													onClick={() =>
+														setShowManualImport(
+															true,
+														)
+													}
+													className="w-full flex items-center justify-center gap-2 px-4 py-3 bg-card text-foreground border-2 border-border rounded-lg hover:bg-accent transition font-medium cursor-pointer"
+												>
+													<Upload className="w-5 h-5" />
+													Manual Import
+												</button>
+												<button
+													onClick={() =>
+														setShowFixMatch(true)
+													}
+													className="w-full flex items-center justify-center gap-2 px-4 py-3 bg-card text-foreground border-2 border-border rounded-lg hover:bg-accent transition font-medium cursor-pointer"
+													title="Match to another title"
+												>
+													<FileSearch className="w-5 h-5" />
+													Fix match
+												</button>
+											</>
 										)}
 
 										<div className="flex gap-2">
@@ -1195,6 +1212,15 @@ export default function AnimeDetailPage() {
 				mediaPoster={anime.poster_path}
 				searchQuery={hintQuery ?? anime.title}
 			/>
+
+			{showFixMatch && (
+				<FixMatchModal
+					mediaType="anime"
+					mediaId={anime.id}
+					mediaTitle={anime.title}
+					onClose={() => setShowFixMatch(false)}
+				/>
+			)}
 
 			<ManualImportModal
 				isOpen={showManualImport}

@@ -42,6 +42,7 @@ import com.kinora.tv.core.model.EqPresets
 import com.kinora.tv.core.model.EqSettings
 import com.kinora.tv.core.model.Leveling
 import com.kinora.tv.core.model.MediaTypes
+import com.kinora.tv.core.model.MeshSubtitleOffset
 import com.kinora.tv.core.model.MusicSettings
 import com.kinora.tv.core.model.PartyMember
 import com.kinora.tv.core.model.PartyReaction
@@ -153,6 +154,8 @@ data class PlayerUiState(
     val subtitleLoading: Boolean = false,
     val subtitleOffsetMs: Int = 0,
     val subtitleOffsetError: String? = null,
+    /** The delays mesh members use for this release, by track key. */
+    val meshOffsets: Map<String, MeshSubtitleOffset> = emptyMap(),
     val variants: List<VideoVariant> = emptyList(),
     val pinnedVariant: Int? = null,
     val playingHeight: Int? = null,
@@ -645,6 +648,7 @@ class PlayerViewModel(
                 ended = false,
                 variants = emptyList(),
                 pinnedVariant = null,
+                meshOffsets = emptyMap(),
                 nextItem = next,
                 showAutoplay = if (showKey != null) autoplay else null,
                 error = null,
@@ -663,6 +667,7 @@ class PlayerViewModel(
             OffsetTarget(session.media.mediaType, session.media.mediaId, session.fileId, session.playSessionId),
             session.subtitleTracks,
         )
+        loadMeshOffsets(session)
         loadSubtitle()
         loadSecondSubtitle()
         loadGain(session)
@@ -2095,6 +2100,19 @@ class PlayerViewModel(
     /** A new session of the same file keeps the loaded subtitle, since its tracks are the same. */
     private fun sameFiles(session: PlaybackSession) = loadedFileKey == fileKey(session)
 
+    /** Reads the delays mesh members use for this release. A failed read leaves the delay page without them. */
+    private fun loadMeshOffsets(session: PlaybackSession) {
+        if (session.subtitleTracks.none { it.trackKey != null }) return
+        viewModelScope.launch {
+            val found = try {
+                services.playback.meshSubtitleOffsets(session.playSessionId).tracks
+            } catch (_: IOException) {
+                return@launch
+            }
+            state.update { if (it.session?.playSessionId == session.playSessionId) it.copy(meshOffsets = found) else it }
+        }
+    }
+
     private fun syncSubtitleOffset() {
         val index = state.value.textSubtitleIndex
         val offset = index?.let(delays::offsetOf) ?: 0
@@ -2107,9 +2125,11 @@ class PlayerViewModel(
         delays.nudge(index, deltaMs)
     }
 
-    override fun resetSubtitleDelay() {
+    override fun resetSubtitleDelay() = setSubtitleDelay(0)
+
+    override fun setSubtitleDelay(offsetMs: Int) {
         val index = state.value.textSubtitleIndex ?: return
-        delays.set(index, 0)
+        delays.set(index, offsetMs)
     }
 
     /**

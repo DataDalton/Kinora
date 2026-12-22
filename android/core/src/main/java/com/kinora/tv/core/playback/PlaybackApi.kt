@@ -7,6 +7,7 @@ import com.kinora.tv.core.model.AudioSettings
 import com.kinora.tv.core.model.CinemaTrailer
 import com.kinora.tv.core.model.CinemaTrailers
 import com.kinora.tv.core.model.DeviceCapabilities
+import com.kinora.tv.core.model.MeshSubtitleOffsets
 import com.kinora.tv.core.model.PartialReadiness
 import com.kinora.tv.core.model.PartialStatus
 import com.kinora.tv.core.model.PlaybackSession
@@ -259,6 +260,12 @@ class PlaybackApi(private val transport: ApiTransport) {
         val body = transport.jsonBody(JsonObject.serializer(), json)
         return transport.decode(transport.execute(Request.Builder().url(url).post(body).build()), Screenshot.serializer())
     }
+
+    /** The subtitle delays mesh members agree on for the tracks of the file a session plays. */
+    suspend fun meshSubtitleOffsets(playSessionId: String): MeshSubtitleOffsets = transport.get(
+        transport.url("library-tie-ins", "subtitle-offsets", query = mapOf("playSessionId" to playSessionId)),
+        MeshSubtitleOffsets.serializer(),
+    )
 
     /** Stores the profile's subtitle delay for one track of the file. The answer holds the delay the server kept. */
     suspend fun saveSubtitleOffset(request: SubtitleOffsetRequest): SavedSubtitleOffset {

@@ -56,6 +56,7 @@ from app.api.v1.endpoints import music_library_features
 from app.api.v1.endpoints import player_extras
 from app.api.v1.endpoints import screenshots
 from app.api.v1.endpoints import discovery
+from app.api.v1.endpoints import library_match
 from app.api.v1.endpoints import library_tie_ins
 from app.api.v1.endpoints import compute_pool
 from app.api.v1.endpoints import server as server_endpoints
@@ -81,6 +82,7 @@ api_router.include_router(settings.router, prefix="/settings", tags=["settings"]
 api_router.include_router(media_profiles.router, prefix="/media-profiles", tags=["media-profiles"])
 api_router.include_router(transcoding.router, prefix="/transcoding", tags=["transcoding"])
 api_router.include_router(library_import.router, prefix="/library-import", tags=["library-import"])
+api_router.include_router(library_match.router, prefix="/library-match", tags=["library-match"])
 api_router.include_router(tags.router, prefix="/tags", tags=["tags"])
 api_router.include_router(history.router, prefix="/history", tags=["history"])
 api_router.include_router(blocklist.router, prefix="/blocklist", tags=["blocklist"])

@@ -168,6 +168,14 @@ data class PlaybackSubtitleTrack(
 @Serializable
 data class SavedSubtitleOffset(val fileId: Long? = null, val track: Int, val trackKey: String? = null, val offsetMs: Int = 0)
 
+/** The subtitle delay mesh members agree on for one track of this release, and how many of them use it. */
+@Serializable
+data class MeshSubtitleOffset(val offsetMs: Int, val members: Int = 1)
+
+/** The mesh delays of a session's tracks by track key. */
+@Serializable
+data class MeshSubtitleOffsets(val tracks: Map<String, MeshSubtitleOffset> = emptyMap())
+
 /** A font attached to the media file, which ASS subtitles name in their styles. url downloads it. */
 @Serializable
 data class PlaybackFont(val name: String? = null, val mimetype: String? = null, val url: String)

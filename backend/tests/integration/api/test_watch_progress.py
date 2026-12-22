@@ -389,6 +389,7 @@ async def test_continue_lists_unfinished_items_newest_first_with_artwork(conn, w
         ("get", "/playback/next/anime/1", None),
         ("get", "/playback/progress/series/show/1", None),
         ("get", "/playback/progress/series/anime/1", None),
+        ("delete", "/playback/continue/movie/1", None),
     ],
 )
 async def test_routes_refuse_a_user_who_cannot_view_the_library(watcher, method, path, body):
@@ -404,6 +405,45 @@ async def test_continue_lists_nothing_without_a_viewable_library(watcher, librar
         response = await client.get("/playback/continue")
         assert response.status_code == 200
         assert response.json() == []
+
+
+@pytest.mark.parametrize("flushed", [True, False], ids=["stored", "buffered"])
+async def test_an_item_taken_off_continue_returns_once_played_again(conn, watcher, library, flushed):
+    movieId = library["movie"]
+    earlier = datetime.now(timezone.utc).timestamp() - 60
+    await watch_progress.recordProgress(watcher, "movie", movieId, 600.0, DURATION, at=earlier)
+    await watch_progress.recordProgress(watcher, "episode", library["episodes"]["s2e1"], 800.0, DURATION, at=earlier)
+    if flushed:
+        await watch_progress.flushBuffer(conn)
+
+    async with clientAs(watcher, VIEW_ALL) as client:
+
+        async def listed():
+            return [item["mediaType"] for item in (await client.get("/playback/continue")).json()]
+
+        assert sorted(await listed()) == ["episode", "movie"]
+        response = await client.delete(f"/playback/continue/movie/{movieId}")
+        assert response.status_code == 204, response.text
+        assert await listed() == ["episode"]
+        # The flush of a report made before the removal does not bring the item back.
+        await watch_progress.flushBuffer(conn)
+        assert await listed() == ["episode"]
+        # It is still unwatched and resumes where it stopped.
+        progress = (await client.get("/playback/progress", params={"items": f"movie:{movieId}"})).json()
+        assert progress[f"movie:{movieId}"]["watched"] is False
+        assert await watch_progress.resumePosition(conn, watcher, "movie", movieId) == 600.0
+
+        await watch_progress.recordProgress(watcher, "movie", movieId, 700.0, DURATION)
+        assert await listed() == ["movie", "episode"]
+        await watch_progress.flushBuffer(conn)
+        assert await listed() == ["movie", "episode"]
+
+
+async def test_taking_an_unplayed_item_off_continue_stores_nothing(conn, watcher, library):
+    async with clientAs(watcher, VIEW_ALL) as client:
+        assert (await client.delete(f"/playback/continue/movie/{library['movie']}")).status_code == 204
+        assert (await client.delete(f"/playback/continue/album/{library['movie']}")).status_code == 422
+    assert await conn.fetchval("SELECT count(*) FROM watch_progress WHERE profile_id = $1", watcher) == 0
 
 
 async def test_progress_refuses_malformed_items(watcher):

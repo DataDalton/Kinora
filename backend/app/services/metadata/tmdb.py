@@ -234,6 +234,11 @@ class TMDBService:
                     seasons[number] = season
         return seasons
 
+    async def findByImdbId(self, imdbId: str, kind: str) -> List[Dict[str, Any]]:
+        """The TMDB movies or shows an IMDb id such as tt0133093 names, as search results. kind is movie or tv."""
+        data = await self._request(f"find/{imdbId}", {"external_source": "imdb_id"})
+        return data.get(f"{kind}_results") or []
+
     async def getPerson(self, personId: int) -> Dict[str, Any]:
         """
         A person's details with their movie and TV filmography in combined_credits.

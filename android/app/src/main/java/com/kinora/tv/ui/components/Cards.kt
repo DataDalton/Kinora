@@ -12,7 +12,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -42,8 +46,20 @@ fun cardShapeFor(card: WatchCard, rowKind: String?): CardShape = when {
 
 private val cardCorner = RoundedCornerShape(10.dp)
 
+/**
+ * One title. onHold runs while OK is still held down and onHoldEnd once it is let go or the focus
+ * leaves the card. The release has to reach the card, so whatever onHold opens takes the focus
+ * only after onHoldEnd.
+ */
 @Composable
-fun WatchCardView(card: WatchCard, shape: CardShape, onClick: () -> Unit, modifier: Modifier = Modifier) {
+fun WatchCardView(
+    card: WatchCard,
+    shape: CardShape,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    onHold: (() -> Unit)? = null,
+    onHoldEnd: () -> Unit = {},
+) {
     val server = rememberServer()
     val imageUrl = if (shape == CardShape.Wide) {
         ImageUrls.episodeImage(card.stillPath, card.frameUrl, server)
@@ -51,9 +67,18 @@ fun WatchCardView(card: WatchCard, shape: CardShape, onClick: () -> Unit, modifi
     } else {
         ImageUrls.watchImage(card.posterPath, ImageUrls.POSTER)
     }
-    Column(modifier.width(shape.width)) {
+    val holdEnd = if (onHold == null) {
+        Modifier
+    } else {
+        Modifier.onFocusChanged { if (!it.hasFocus) onHoldEnd() }.onPreviewKeyEvent { event ->
+            if (event.type == KeyEventType.KeyUp) onHoldEnd()
+            false
+        }
+    }
+    Column(modifier.then(holdEnd).width(shape.width)) {
         Surface(
             onClick = onClick,
+            onLongClick = onHold,
             shape = ClickableSurfaceDefaults.shape(cardCorner),
             scale = ClickableSurfaceDefaults.scale(focusedScale = 1.08f),
             border = focusBorder(cardCorner),

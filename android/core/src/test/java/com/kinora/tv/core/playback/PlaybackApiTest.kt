@@ -200,6 +200,17 @@ class PlaybackApiTest {
         assertEquals("""{"mediaType":"movie","mediaId":9,"track":3,"offsetMs":-100}""", test.server.takeRequest().body!!.utf8())
     }
 
+    @Test
+    fun meshSubtitleOffsetsAreReadByTrackKey() = runBlocking {
+        test.server.enqueue(MockResponse.Builder().code(200).body("""{"tracks":{"text:eng:0":{"offsetMs":250,"members":3}}}""").build())
+        val found = api.meshSubtitleOffsets("abc").tracks
+        val request = test.server.takeRequest()
+        assertEquals("/api/v1/library-tie-ins/subtitle-offsets", request.url.encodedPath)
+        assertEquals("abc", request.url.queryParameter("playSessionId"))
+        assertEquals(250, found.getValue("text:eng:0").offsetMs)
+        assertEquals(3, found.getValue("text:eng:0").members)
+    }
+
     /** A player position the reporter reads. */
     private class FakeMedia(@Volatile var position: Double = 0.0, @Volatile var paused: Boolean = false) : ReportedMedia {
         override fun position() = position

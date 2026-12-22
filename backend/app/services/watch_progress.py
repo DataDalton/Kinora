@@ -984,12 +984,62 @@ async def _itemDetails(conn, items: List[Tuple[str, int]]) -> Dict[Tuple[str, in
     return details
 
 
+async def hideFromContinue(conn, profileId: int, mediaType: str, mediaId: int) -> None:
+    """
+    Take an item off Continue Watching until it is played again. Its position stays, so playing
+    it still resumes. An item whose only report is still in the buffer gets its row here, and the
+    flush then updates that row without touching the hidden time.
+    """
+    progress = (await _progressRows(conn, profileId, [(mediaType, mediaId)])).get((mediaType, mediaId))
+    if progress is None:
+        return
+    await conn.execute(
+        """
+        INSERT INTO watch_progress (
+            profile_id, user_id, media_type, media_id, position_seconds, duration_seconds, watched, play_count,
+            last_watched_at, continue_hidden_at
+        )
+        SELECT $1, vp.user_id, $2, $3, $4, $5, $6, 0, $7, $8 FROM viewer_profiles vp WHERE vp.id = $1
+        ON CONFLICT (profile_id, media_type, media_id) DO UPDATE SET
+            continue_hidden_at = EXCLUDED.continue_hidden_at, updated_at = now()
+        """,
+        profileId,
+        mediaType,
+        mediaId,
+        progress["position"],
+        progress["duration"],
+        progress["watched"],
+        progress["lastWatchedAt"],
+        max(utcNowNaive(), progress["lastWatchedAt"] or datetime.min),
+    )
+
+
+async def _hiddenTimes(conn, profileId: int, items: List[Tuple[str, int]]) -> Dict[Tuple[str, int], datetime]:
+    """When each of the items was taken off Continue Watching, for those that were."""
+    if not items:
+        return {}
+    rows = await conn.fetch(
+        """
+        SELECT wp.media_type, wp.media_id, wp.continue_hidden_at
+        FROM watch_progress wp
+        JOIN unnest($2::text[], $3::int[]) AS i(media_type, media_id)
+          ON i.media_type = wp.media_type AND i.media_id = wp.media_id
+        WHERE wp.profile_id = $1 AND wp.continue_hidden_at IS NOT NULL
+        """,
+        profileId,
+        [mediaType for mediaType, _ in items],
+        [mediaId for _, mediaId in items],
+    )
+    return {(row["media_type"], row["media_id"]): row["continue_hidden_at"] for row in rows}
+
+
 async def continueWatching(
     conn, profileId: int, allowedScopes: Iterable[str], limit: int = 20
 ) -> List[Dict[str, Any]]:
     """
     Unfinished items the profile played, newest first, with title and artwork. Only items of the
-    given libraries are listed, and watched items or ones under a minute in are left out.
+    given libraries are listed. Watched items, ones under a minute in, and ones taken off the
+    list since they were last played are left out.
     """
     scopes = set(allowedScopes)
     types = [key for key, playable in PLAYABLE_TYPES.items() if playable.scope in scopes]
@@ -999,6 +1049,7 @@ async def continueWatching(
         """
         SELECT media_type, media_id FROM watch_progress
         WHERE profile_id = $1 AND NOT watched AND position_seconds >= $2 AND media_type = ANY($3::text[])
+          AND (continue_hidden_at IS NULL OR last_watched_at > continue_hidden_at)
         ORDER BY last_watched_at DESC
         LIMIT $4
         """,
@@ -1008,12 +1059,16 @@ async def continueWatching(
         limit * 2,
     )
     candidates = [(row["media_type"], row["media_id"]) for row in rows]
-    candidates += [item for item in await _bufferedItemsOf(profileId) if item[0] in types]
-    merged = await _progressRows(conn, profileId, candidates)
+    listed = set(candidates)
+    buffered = [item for item in await _bufferedItemsOf(profileId) if item[0] in types and item not in listed]
+    # The query above left out the hidden stored items. A buffered report may be older or newer than the hiding.
+    hiddenAt = await _hiddenTimes(conn, profileId, buffered)
+    merged = await _progressRows(conn, profileId, candidates + buffered)
     unfinished = [
         (item, progress)
         for item, progress in merged.items()
         if resumeFrom(progress["position"], progress["duration"], progress["watched"]) > 0
+        and not (item in hiddenAt and progress["lastWatchedAt"] <= hiddenAt[item])
     ]
     unfinished.sort(key=lambda pair: pair[1]["lastWatchedAt"] or datetime.min, reverse=True)
     details = await _itemDetails(conn, [item for item, _progress in unfinished[: limit * 2]])

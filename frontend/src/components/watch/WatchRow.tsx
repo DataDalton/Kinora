@@ -18,6 +18,7 @@ import {
 	type WatchRow as Row,
 } from "@/lib/api/watch";
 import WatchCard, { cardVariantFor, usePlayCard } from "./WatchCard";
+import ContinueCard from "./ContinueCard";
 import ScrollRow from "./ScrollRow";
 import { withCleanup } from "@/lib/withCleanup";
 
@@ -363,16 +364,25 @@ export default function WatchRow({ row }: { row: Row }) {
 				style={{ paddingInline: "var(--watch-gutter)" }}
 				rowId={row.id}
 			>
-				{cards.map((card) => (
-					<WatchCard
-						key={`${card.mediaType}:${card.id}`}
-						card={card}
-						variant={cardVariantFor(card, row.kind)}
-						siblings={
-							card.mediaType === "track" ? cards : undefined
-						}
-					/>
-				))}
+				{cards.map((card) => {
+					const key = `${card.mediaType}:${card.id}`;
+					const siblings =
+						card.mediaType === "track" ? cards : undefined;
+					return row.kind === "continue" ? (
+						<ContinueCard
+							key={key}
+							card={card}
+							siblings={siblings}
+						/>
+					) : (
+						<WatchCard
+							key={key}
+							card={card}
+							variant={cardVariantFor(card, row.kind)}
+							siblings={siblings}
+						/>
+					);
+				})}
 				{hasNextPage && (
 					<div
 						ref={sentinelRef}

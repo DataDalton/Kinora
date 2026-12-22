@@ -321,13 +321,21 @@ fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit, modi
 /**
  * A confirm dialog over the page, the title, a message and the confirm button, which is red as
  * on the web. Cancel takes the focus first, so a stray press does not confirm, and Back cancels.
+ * With takesFocus off it only shows, for a dialog opened while the button that opened it is held.
  */
 @Composable
-fun ConfirmDialog(title: String, message: String, confirmLabel: String, onConfirm: () -> Unit, onDismiss: () -> Unit) {
+fun ConfirmDialog(
+    title: String,
+    message: String,
+    confirmLabel: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+    takesFocus: Boolean = true,
+) {
     val cancel = remember { FocusRequester() }
     var cancelFocused by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { cancel.requestFocusWhenPlaced { cancelFocused } }
-    Popup(alignment = Alignment.Center, onDismissRequest = onDismiss, properties = PopupProperties(focusable = true)) {
+    LaunchedEffect(takesFocus) { if (takesFocus) cancel.requestFocusWhenPlaced { cancelFocused } }
+    Popup(alignment = Alignment.Center, onDismissRequest = onDismiss, properties = PopupProperties(focusable = takesFocus)) {
         Column(
             Modifier
                 .width(440.dp)

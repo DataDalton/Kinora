@@ -204,6 +204,28 @@ class HomeViewModel(private val api: KinoraApi, private val playQueue: PlayQueue
         cardTarget(card, rowKind)?.let { targets.trySend(it) }
     }
 
+    /**
+     * Takes a card off Continue Watching without marking it watched. It leaves the row at once
+     * and comes back with a message when the server could not be told.
+     */
+    fun removeFromContinue(card: WatchCard) {
+        val before = currentRows()
+        val after = before.map { row ->
+            if (row.kind != WatchRow.KIND_CONTINUE) return@map row
+            row.copy(items = row.items.filterNot { it.mediaType == card.mediaType && it.id == card.id })
+        }
+        state.update { it.copy(rows = LoadState.Ready(after.filter { row -> row.items.isNotEmpty() }), message = null) }
+        viewModelScope.launch {
+            try {
+                api.removeFromContinue(card.mediaType, card.id)
+                load()
+            } catch (error: IOException) {
+                val message = describeError(error, "It could not be removed. Try again.")
+                state.update { it.copy(rows = LoadState.Ready(before), message = message) }
+            }
+        }
+    }
+
     /** Plays one random title from the whole library. */
     fun playSomething() = runAction(PLAY_SOMETHING) {
         val card = api.random(RandomScopes.LIBRARY)

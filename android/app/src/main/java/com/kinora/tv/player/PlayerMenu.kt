@@ -41,6 +41,7 @@ import com.kinora.tv.core.model.AudioSettings
 import com.kinora.tv.core.model.Bookmark
 import com.kinora.tv.core.model.EqPresets
 import com.kinora.tv.core.model.MediaTypes
+import com.kinora.tv.core.model.MeshSubtitleOffset
 import com.kinora.tv.core.model.MusicSettings
 import com.kinora.tv.core.model.PartyMember
 import com.kinora.tv.core.model.PartyReactions
@@ -100,6 +101,9 @@ interface PlayerMenuActions {
     fun nudgeSubtitleDelay(deltaMs: Int)
 
     fun resetSubtitleDelay()
+
+    /** Sets the delay of the drawn subtitle, such as the one mesh members use. */
+    fun setSubtitleDelay(offsetMs: Int) = Unit
 
     fun setSubtitleStyle(key: String, value: String)
 
@@ -462,7 +466,7 @@ fun menuItems(
             // The delay and style apply to subtitles the TV draws. The server times the ones it draws into the video.
             if (state.textSubtitleIndex != null) {
                 add(
-                    MenuItem("Delay", SubtitleOffsets.format(state.subtitleOffsetMs), LucideIcons.Clock, chevron = true) {
+                    MenuItem("Delay", delaySummary(state), LucideIcons.Clock, chevron = true) {
                         open(MenuPage.SUBTITLE_DELAY)
                     },
                 )
@@ -847,6 +851,19 @@ private val DELAY_STEPS = listOf(DELAY_FINE_MS, DELAY_COARSE_MS)
 private const val DELAY_FINE_MS = SubtitleOffsets.STEP_MS
 private const val DELAY_COARSE_MS = 500
 
+/** The delay mesh members use for the drawn subtitle, rounded to the steps of the player. Null without one. */
+private fun meshDelay(state: PlayerUiState): MeshSubtitleOffset? {
+    val track = state.session?.subtitleTracks?.firstOrNull { it.index == state.textSubtitleIndex }
+    val found = track?.trackKey?.let(state.meshOffsets::get) ?: return null
+    return found.copy(offsetMs = SubtitleOffsets.clamp(found.offsetMs))
+}
+
+private fun delaySummary(state: PlayerUiState): String {
+    val current = SubtitleOffsets.format(state.subtitleOffsetMs)
+    val mesh = meshDelay(state)?.takeIf { it.offsetMs != state.subtitleOffsetMs } ?: return current
+    return "$current, mesh members use ${SubtitleOffsets.format(mesh.offsetMs)}"
+}
+
 private fun delayItems(state: PlayerUiState, viewModel: PlayerMenuActions): List<MenuItem> = buildList {
     add(
         MenuItem(
@@ -855,6 +872,18 @@ private fun delayItems(state: PlayerUiState, viewModel: PlayerMenuActions): List
             heading = true,
         ),
     )
+    // The row stays once its delay is in use, so the focus keeps its place.
+    meshDelay(state)?.let { mesh ->
+        val members = if (mesh.members == 1) "A mesh member uses this" else "${mesh.members} mesh members use this"
+        add(
+            MenuItem(
+                "Use ${SubtitleOffsets.format(mesh.offsetMs)}",
+                "$members for this release",
+                LucideIcons.Users,
+                selected = mesh.offsetMs == state.subtitleOffsetMs,
+            ) { viewModel.setSubtitleDelay(mesh.offsetMs) },
+        )
+    }
     DELAY_STEPS.forEach { step ->
         add(
             MenuItem("Show ${SubtitleOffsets.format(step).removePrefix("+")} later", icon = PlayerIcons.FastForward) {
