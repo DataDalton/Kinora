@@ -23,7 +23,9 @@ import DeleteConfirmModal from "@/components/DeleteConfirmModal";
 import InteractiveSearchModal from "@/components/InteractiveSearchModal";
 import FixMatchModal from "@/components/FixMatchModal";
 import ManualImportModal from "@/components/ManualImportModal";
-import MonitoringOptionsDropdown from "@/components/MonitoringOptionsDropdown";
+import MonitoringOptionsDropdown, {
+	type SeriesChoice,
+} from "@/components/MonitoringOptionsDropdown";
 import DownloadHistoryPanel from "@/components/DownloadHistoryPanel";
 import { SoundtrackRow } from "@/components/music/Soundtracks";
 import MeshHintsPanel from "@/components/MeshHintsPanel";
@@ -540,21 +542,41 @@ export default function ShowDetailPage() {
 												/>
 											)}
 										</div>
-										<div className="flex justify-between items-center">
+										<div className="flex justify-between items-center gap-3">
 											<span className="text-sm text-muted-foreground">
 												Monitoring
 											</span>
 											<MonitoringOptionsDropdown
 												mediaType="show"
 												mediaId={show.id}
+												section="monitoring"
 												currentState={{
 													monitored: show.monitored,
 													upgradeAllowed:
 														show.upgrade_allowed,
-													seasonMonitoring:
-														show.season_monitoring as any,
+													seriesChoice:
+														show.season_monitoring as SeriesChoice,
 												}}
-												showSeasonOptions={true}
+												onUpdate={
+													handleMonitoringUpdate
+												}
+											/>
+										</div>
+										<div className="flex justify-between items-center gap-3">
+											<span className="text-sm text-muted-foreground">
+												Quality Upgrades
+											</span>
+											<MonitoringOptionsDropdown
+												mediaType="show"
+												mediaId={show.id}
+												section="upgrades"
+												currentState={{
+													monitored: show.monitored,
+													upgradeAllowed:
+														show.upgrade_allowed,
+													seriesChoice:
+														show.season_monitoring as SeriesChoice,
+												}}
 												onUpdate={
 													handleMonitoringUpdate
 												}

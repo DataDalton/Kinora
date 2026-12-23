@@ -10,8 +10,10 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
 import com.kinora.tv.core.model.PlaybackSession
 import com.kinora.tv.core.music.GainPlan
+import com.kinora.tv.player.audio.FlacDecoding
 import com.kinora.tv.player.audio.SoundAudioProcessor
 import com.kinora.tv.player.audio.SoundConfig
 import kotlinx.coroutines.CoroutineScope
@@ -48,6 +50,8 @@ class CrossfadeTail(
         val gain = GainAudioProcessor().also { it.setPlan(plan) }
         val processor = SoundAudioProcessor().also { it.setConfig(sound) }
         val renderers = object : DefaultRenderersFactory(context) {
+            override fun getCodecAdapterFactory(): MediaCodecAdapter.Factory = FlacDecoding(super.getCodecAdapterFactory())
+
             override fun buildAudioSink(
                 context: Context,
                 enableFloatOutput: Boolean,

@@ -95,6 +95,8 @@ class DeviceCapabilitiesBody(BaseModel):
     hdrDecode: HdrCapabilities = HdrCapabilities()
     maxHeight: Optional[int] = None
     maxAudioChannels: int = 2
+    # Whether a player outside a browser corrects FLAC for its decoder, see decision.DeviceCapabilities.
+    flacStreams: bool = False
 
 
 class SessionRequest(BaseModel):

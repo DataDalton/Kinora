@@ -49,6 +49,7 @@ import com.kinora.tv.core.model.PlaybackNextItem
 import com.kinora.tv.core.model.PlaybackSession
 import com.kinora.tv.core.model.PlaybackSessionStats
 import com.kinora.tv.core.model.PlaybackSubtitleTrack
+import com.kinora.tv.core.model.PlaybackThumbnails
 import com.kinora.tv.core.model.PlaybackVersion
 import com.kinora.tv.core.model.PlaybackVideoInfo
 import com.kinora.tv.core.model.PlayerSettings
@@ -99,6 +100,7 @@ import com.kinora.tv.ui.describeError
 import com.kinora.tv.ui.theme.KinoraTheme
 import com.kinora.tv.ui.theme.Overscan
 import kotlinx.coroutines.flow.MutableSharedFlow
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -565,6 +567,20 @@ class PlayerScreenshotTest {
         listOf("laugh", "heart", "fire").forEach { reactions.tryEmit(PartyReaction(it, 812.0)) }
         compose.mainClock.advanceTimeBy(REACTION_RISE_MILLIS)
         compose.onRoot().captureRoboImage("build/outputs/roborazzi/tv-player-reaction-replay.png")
+    }
+
+    @Test
+    fun seekPreview() {
+        val base = playerState()
+        val thumbnails = PlaybackThumbnails(interval = 10.0, columns = 1, rows = 1, tileWidth = 320, tileHeight = 180, sheets = List(400) { "/sheet.jpg" })
+        val state = base.copy(session = base.session?.copy(thumbnails = thumbnails), seekPreview = 900.0)
+        show {
+            Box(Modifier.fillMaxSize()) {
+                RemoteImage(state.session?.media?.backdropUrl, contentDescription = null, modifier = Modifier.fillMaxSize())
+                ControlsBar(state, { playerTime }, server = "http://kinora.invalid".toHttpUrl(), modifier = Modifier.align(Alignment.BottomCenter))
+            }
+        }
+        compose.onRoot().captureRoboImage("build/outputs/roborazzi/tv-player-seek-preview.png")
     }
 
     @Test

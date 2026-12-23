@@ -24,7 +24,9 @@ import DeleteConfirmModal from "@/components/DeleteConfirmModal";
 import InteractiveSearchModal from "@/components/InteractiveSearchModal";
 import FixMatchModal from "@/components/FixMatchModal";
 import ManualImportModal from "@/components/ManualImportModal";
-import MonitoringOptionsDropdown from "@/components/MonitoringOptionsDropdown";
+import MonitoringOptionsDropdown, {
+	type SeriesChoice,
+} from "@/components/MonitoringOptionsDropdown";
 import DownloadHistoryPanel from "@/components/DownloadHistoryPanel";
 import MeshHintsPanel from "@/components/MeshHintsPanel";
 import FileQualityInfo from "@/components/FileQualityInfo";
@@ -683,17 +685,40 @@ export default function AnimeDetailPage() {
 												/>
 											}
 										</div>
-										<div className="flex justify-between items-center">
+										<div className="flex justify-between items-center gap-3">
 											<span className="text-sm text-muted-foreground">
 												Monitoring
 											</span>
 											<MonitoringOptionsDropdown
 												mediaType="anime"
 												mediaId={anime.id}
+												section="monitoring"
 												currentState={{
 													monitored: anime.monitored,
 													upgradeAllowed:
 														anime.upgrade_allowed,
+													seriesChoice:
+														anime.episode_monitoring as SeriesChoice,
+												}}
+												onUpdate={
+													handleMonitoringUpdate
+												}
+											/>
+										</div>
+										<div className="flex justify-between items-center gap-3">
+											<span className="text-sm text-muted-foreground">
+												Quality Upgrades
+											</span>
+											<MonitoringOptionsDropdown
+												mediaType="anime"
+												mediaId={anime.id}
+												section="upgrades"
+												currentState={{
+													monitored: anime.monitored,
+													upgradeAllowed:
+														anime.upgrade_allowed,
+													seriesChoice:
+														anime.episode_monitoring as SeriesChoice,
 												}}
 												onUpdate={
 													handleMonitoringUpdate

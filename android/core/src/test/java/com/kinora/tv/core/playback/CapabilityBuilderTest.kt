@@ -109,8 +109,9 @@ class CapabilityBuilderTest {
     @Test
     fun theBodyHasTheFieldsTheServerReads() {
         val json = KinoraJson.encodeToJsonElement(DeviceCapabilities.serializer(), CapabilityBuilder.build(dolbyVisionTv)).jsonObject
-        val keys =
-            listOf("videoCodecs", "audioCodecs", "containers", "nativeHls", "mse", "hdr", "hdrDecode", "maxHeight", "maxAudioChannels")
+        val keys = listOf(
+            "videoCodecs", "audioCodecs", "containers", "nativeHls", "mse", "hdr", "hdrDecode", "maxHeight", "maxAudioChannels", "flacStreams",
+        )
         for (key in keys) {
             assertTrue("missing $key", key in json)
         }

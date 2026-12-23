@@ -88,6 +88,7 @@ TV_CAPABILITIES = {
     "hdrDecode": {"hdr10": True, "hlg": True, "dolbyVision": False},
     "maxHeight": 2160,
     "maxAudioChannels": 6,
+    "flacStreams": True,
 }
 
 

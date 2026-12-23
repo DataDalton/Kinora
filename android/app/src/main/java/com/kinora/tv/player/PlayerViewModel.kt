@@ -21,11 +21,13 @@ import androidx.media3.common.util.Util
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
 import com.kinora.tv.core.api.ApiException
 import com.kinora.tv.core.api.KinoraJson
 import com.kinora.tv.core.model.AudioSettings
@@ -64,6 +66,7 @@ import com.kinora.tv.core.model.TrackLyrics
 import com.kinora.tv.core.model.ViewerProfile
 import com.kinora.tv.core.music.GainPlan
 import com.kinora.tv.core.music.MusicPreferences
+import com.kinora.tv.core.playback.AudioFallback
 import com.kinora.tv.core.playback.AudioOutputInfo
 import com.kinora.tv.core.party.PartyPlayer
 import com.kinora.tv.core.party.PartyRoom
@@ -95,6 +98,7 @@ import com.kinora.tv.core.remote.RemotePlayerControls
 import com.kinora.tv.core.remote.asPresenceTransport
 import com.kinora.tv.core.remote.dispatchRemoteCommand
 import com.kinora.tv.player.audio.DecodeSwitchSink
+import com.kinora.tv.player.audio.FlacDecoding
 import com.kinora.tv.player.audio.SoundAudioProcessor
 import com.kinora.tv.player.audio.SoundConfig
 import com.kinora.tv.ui.describeError
@@ -353,6 +357,9 @@ class PlayerViewModel(
     private var lastRenewalAt = 0L
     private val reconnect = StreamReconnect(viewModelScope, SystemClock::elapsedRealtime) { reopenStream() }
 
+    /** The audio formats this TV failed to play, which the server then converts. */
+    private val audioFallback = AudioFallback(SystemClock::elapsedRealtime)
+
     /** The next song's session, already in the playlist after the playing one. */
     private var upcoming: PlaybackSession? = null
     private var upcomingJob: Job? = null
@@ -410,6 +417,7 @@ class PlayerViewModel(
         player.addAnalyticsListener(GainSwitcher())
         player.addAnalyticsListener(BandwidthListener())
         player.addAnalyticsListener(AudioRouteListener())
+        player.addAnalyticsListener(AudioFailureListener())
         viewModelScope.launch { positionLoop() }
         viewModelScope.launch { subtitleTools.search.collect { search -> state.update { it.copy(subtitleSearch = search) } } }
         viewModelScope.launch { subtitleTools.sync.collect { sync -> state.update { it.copy(subtitleSync = sync) } } }
@@ -442,6 +450,8 @@ class PlayerViewModel(
         // them, and decodes them otherwise. Float output stays off so passthrough is never skipped.
         // The decode switch turns passthrough off only while the audio settings process the sound.
         val renderers = object : DefaultRenderersFactory(app) {
+            override fun getCodecAdapterFactory(): MediaCodecAdapter.Factory = FlacDecoding(super.getCodecAdapterFactory())
+
             override fun buildAudioSink(
                 context: android.content.Context,
                 enableFloatOutput: Boolean,
@@ -521,8 +531,9 @@ class PlayerViewModel(
                 audioRoute = DeviceProbe.audioRoute(app)
                 audioDecoders = DeviceProbe.audioDecoders()
                 DeviceProbe.capabilities(app)
-            }
-            val serverAudio = if (request.mediaType == MediaTypes.TRACK) null else AudioRouting.serverAudioFor(settingsFor(request), audioRoute)
+            }.let(audioFallback::narrow)
+            val convertsToDolby = request.mediaType != MediaTypes.TRACK && !audioFallback.refuses(SERVER_AUDIO_CODEC)
+            val serverAudio = if (!convertsToDolby) null else AudioRouting.serverAudioFor(settingsFor(request), audioRoute)
             val opened = try {
                 SubtitlePicks.open(choice, pick, request.fileId ?: playingFile, ::discardSession) { wanted ->
                     val body = SessionRequest(
@@ -671,6 +682,28 @@ class PlayerViewModel(
                 else -> showError(failure)
             }
         }
+        return true
+    }
+
+    /**
+     * Follows a decision about failing audio. The stream opens again at the same position with its
+     * audio converted, or the player says that nothing is left to try.
+     */
+    private fun followAudioFallback(step: AudioFallback.Step) {
+        if (step == AudioFallback.Step.KEEP) return
+        player.stop()
+        if (step == AudioFallback.Step.REOPEN) reopenStream() else showError(AudioFallback.FAILED_MESSAGE)
+    }
+
+    /** Continues after an error of the audio decoder or output. False when it was another error, or no format is left. */
+    private fun recoverAudio(error: PlaybackException): Boolean {
+        val session = state.value.session ?: return false
+        val failure = (error as? ExoPlaybackException)?.takeIf { it.type == ExoPlaybackException.TYPE_RENDERER } ?: return false
+        val mimeType = failure.rendererFormat?.sampleMimeType
+        if (!MimeTypes.isAudio(mimeType)) return false
+        val step = audioFallback.onAudioFailure(session.playSessionId, DeviceProbe.audioCodecName(mimeType))
+        if (step == AudioFallback.Step.GIVE_UP) return false
+        followAudioFallback(step)
         return true
     }
 
@@ -863,7 +896,7 @@ class PlayerViewModel(
         val server = services.client.server.value ?: return
         val seq = requestSeq
         upcomingJob = viewModelScope.launch {
-            val capabilities = withContext(Dispatchers.Default) { DeviceProbe.capabilities(app) }
+            val capabilities = audioFallback.narrow(withContext(Dispatchers.Default) { DeviceProbe.capabilities(app) })
             val created = try {
                 services.playback.createSession(SessionRequest(next.mediaType, next.mediaId, null, 0.0, StreamChoice(), capabilities))
             } catch (_: IOException) {
@@ -2534,7 +2567,7 @@ class PlayerViewModel(
         }
 
         override fun onPlayerError(error: PlaybackException) {
-            if (recoverStream(error)) return
+            if (recoverStream(error) || recoverAudio(error)) return
             FileHealthKinds.of(error)?.let { health?.onProblem(it, time.value.position, error.errorCodeName) }
             showError("This TV could not play the stream. ${error.errorCodeName}")
         }
@@ -2562,6 +2595,15 @@ class PlayerViewModel(
         override fun onAudioTrackInitialized(eventTime: AnalyticsListener.EventTime, audioTrackConfig: AudioSink.AudioTrackConfig) {
             passthroughActive = !Util.isEncodingLinearPcm(audioTrackConfig.encoding)
             refreshAudioOutput()
+        }
+    }
+
+    /** Hears of the input an audio decoder rejects, which ExoPlayer skips without failing. */
+    private inner class AudioFailureListener : AnalyticsListener {
+        override fun onAudioCodecError(eventTime: AnalyticsListener.EventTime, audioCodecError: Exception) {
+            val session = state.value.session ?: return
+            val codec = DeviceProbe.audioCodecName(player.audioFormat?.sampleMimeType)
+            followAudioFallback(audioFallback.onDecoderRestart(session.playSessionId, codec))
         }
     }
 
@@ -2594,6 +2636,9 @@ class PlayerViewModel(
             PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
             PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
         )
+
+        /** What the server converts to when it applies the audio settings itself. */
+        private const val SERVER_AUDIO_CODEC = "ac3"
 
         /** Why ExoPlayer pauses on its own. */
         private val SYSTEM_PAUSES = setOf(

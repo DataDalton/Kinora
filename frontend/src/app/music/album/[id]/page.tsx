@@ -336,10 +336,7 @@ export default function AlbumDetailPage() {
 		deleteAlbumMutation.mutate(deleteFiles);
 	};
 
-	const handleMonitoringUpdate = (newState: {
-		monitored: boolean;
-		upgradeAllowed: boolean | null;
-	}) => {
+	const handleMonitoringUpdate = () => {
 		queryClient.invalidateQueries({ queryKey: ["album", albumId] });
 	};
 
@@ -557,13 +554,30 @@ export default function AlbumDetailPage() {
 											/>
 										}
 									</div>
-									<div className="flex justify-between items-center">
+									<div className="flex justify-between items-center gap-3">
 										<span className="text-sm text-muted-foreground">
 											Monitoring
 										</span>
 										<MonitoringOptionsDropdown
 											mediaType="album"
 											mediaId={album.id}
+											section="monitoring"
+											currentState={{
+												monitored: album.monitored,
+												upgradeAllowed:
+													album.upgrade_allowed,
+											}}
+											onUpdate={handleMonitoringUpdate}
+										/>
+									</div>
+									<div className="flex justify-between items-center gap-3">
+										<span className="text-sm text-muted-foreground">
+											Quality Upgrades
+										</span>
+										<MonitoringOptionsDropdown
+											mediaType="album"
+											mediaId={album.id}
+											section="upgrades"
 											currentState={{
 												monitored: album.monitored,
 												upgradeAllowed:

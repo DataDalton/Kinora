@@ -2,6 +2,7 @@ package com.kinora.tv.player
 
 import android.app.Application
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Composer
@@ -13,8 +14,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -25,11 +28,13 @@ import com.kinora.tv.core.model.LyricsLine
 import com.kinora.tv.core.model.PlaybackChapter
 import com.kinora.tv.core.model.PlaybackMediaInfo
 import com.kinora.tv.core.model.PlaybackSession
+import com.kinora.tv.core.model.PlaybackThumbnails
 import com.kinora.tv.core.model.TrackLyrics
 import com.kinora.tv.core.playback.SleepTimer
 import com.kinora.tv.ui.theme.KinoraTheme
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -149,6 +154,27 @@ class PlayerTickCostTest {
         assertEquals(emptyList<String>(), composedBy { moveTo(500.0) })
         val after = filledPixels()
         assertTrue("the played part grew from $before to $after", after > before * 4)
+    }
+
+    @Test
+    fun theSeekPreviewLeavesTheBarWhereItWas() {
+        val server = "http://kinora.invalid".toHttpUrl()
+        val thumbnails = PlaybackThumbnails(interval = 10.0, columns = 5, rows = 5, tileWidth = 320, tileHeight = 180, sheets = listOf("/sheet.jpg"))
+        val preview = mutableStateOf<Double?>(null)
+        show {
+            Column {
+                Box(Modifier.testTag("bar")) { SeekBar({ time.value }, emptyList(), emptyList(), preview.value, "Arrival", thumbnails, server) }
+                Box(Modifier.testTag("controls")) {
+                    val session = checkNotNull(state.session).copy(thumbnails = thumbnails)
+                    ControlsBar(state.copy(session = session, seekPreview = preview.value), { time.value }, server)
+                }
+            }
+        }
+        val before = compose.onNodeWithTag("controls").getUnclippedBoundsInRoot()
+        compose.runOnIdle { preview.value = 300.0 }
+        compose.waitForIdle()
+        compose.onNodeWithTag("bar").assertHeightIsEqualTo(6.dp)
+        assertEquals(before, compose.onNodeWithTag("controls").getUnclippedBoundsInRoot())
     }
 
     /** How many pixels along the middle of the bar have the color of the played part. */

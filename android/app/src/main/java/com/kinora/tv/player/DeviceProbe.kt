@@ -205,6 +205,9 @@ object DeviceProbe {
     /** The server names of the audio codecs this TV decodes, such as ac3, eac3 and truehd. */
     fun audioDecoders(): Set<String> = (decoders ?: readDecoders().also { decoders = it }).second
 
+    /** The server's name of an audio format ExoPlayer reports, null for one the server doesn't send. */
+    fun audioCodecName(mimeType: String?): String? = mimeType?.lowercase()?.substringBefore(';')?.let(AUDIO_CODECS::get)
+
     /** The passthrough encodings and decoded channel limit of the current audio route. */
     fun audioRoute(context: Context): AudioOutputInfo = audioOutput(context)
 

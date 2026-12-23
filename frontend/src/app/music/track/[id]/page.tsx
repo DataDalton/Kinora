@@ -500,13 +500,37 @@ export default function TrackDetailPage() {
 										</span>
 										{getStatusBadge(track.has_file)}
 									</div>
-									<div className="flex justify-between items-center">
+									<div className="flex justify-between items-center gap-3">
 										<span className="text-sm text-muted-foreground">
 											Monitoring
 										</span>
 										<MonitoringOptionsDropdown
 											mediaType="track"
 											mediaId={track.id}
+											section="monitoring"
+											currentState={{
+												monitored: track.monitored,
+												upgradeAllowed:
+													track.upgrade_allowed,
+											}}
+											onUpdate={() => {
+												queryClient.invalidateQueries({
+													queryKey: [
+														"track",
+														trackId,
+													],
+												});
+											}}
+										/>
+									</div>
+									<div className="flex justify-between items-center gap-3">
+										<span className="text-sm text-muted-foreground">
+											Quality Upgrades
+										</span>
+										<MonitoringOptionsDropdown
+											mediaType="track"
+											mediaId={track.id}
+											section="upgrades"
 											currentState={{
 												monitored: track.monitored,
 												upgradeAllowed:

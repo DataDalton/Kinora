@@ -141,8 +141,15 @@ async def _compute_quality_cutoff(conn, media_type: str, media_id: int) -> Optio
             f"(SELECT quality_detected FROM {mediaType.episodeTable} WHERE {mediaType.episodeParentColumn} = $1 "
             "AND has_file ORDER BY updated_at DESC LIMIT 1) AS quality_detected"
         )
+    # An album without its own upgrade setting goes by its artist's.
+    upgradeColumn = "upgrade_allowed"
+    if media_type == "album":
+        upgradeColumn = (
+            "COALESCE(upgrade_allowed, (SELECT ar.upgrade_allowed FROM artists ar WHERE ar.id = albums.artist_id)) "
+            "AS upgrade_allowed"
+        )
     item = await conn.fetchrow(
-        f"SELECT media_profile_id, {qualityColumn}, upgrade_allowed FROM {table} WHERE id = $1",
+        f"SELECT media_profile_id, {qualityColumn}, {upgradeColumn} FROM {table} WHERE id = $1",
         media_id,
     )
     if not item or not item["media_profile_id"]:

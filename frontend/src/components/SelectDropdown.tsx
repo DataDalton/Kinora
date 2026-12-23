@@ -5,7 +5,6 @@ import {
 	useId,
 	useRef,
 	useState,
-	type CSSProperties,
 	type KeyboardEvent,
 	type ReactNode,
 } from "react";
@@ -13,6 +12,7 @@ import { createPortal } from "react-dom";
 import { Check, ChevronDown } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { useModalDismiss } from "@/hooks/useModalDismiss";
+import { anchoredMenuStyle, menuContentHeight } from "@/lib/anchoredMenu";
 
 export interface SelectOption<T extends string | number> {
 	value: T;
@@ -41,10 +41,7 @@ const DEFAULT_BUTTON_CLASS =
 	"w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-background border border-border focus:border-primary/50 focus:outline-none text-sm text-left cursor-pointer disabled:opacity-50";
 
 // Space kept between the button and the list, and between the list and the window edge.
-const MENU_GAP = 4;
-const EDGE_GAP = 16;
 const MENU_MAX_HEIGHT = 320;
-const MENU_MIN_HEIGHT = 150;
 
 // A select in the style of the other app menus. The list opens in a portal so dialogs and
 // scrolling cards do not clip it. Arrow keys, Home, End, Enter and Space work on the
@@ -65,6 +62,7 @@ export default function SelectDropdown<T extends string | number>({
 	const [buttonRect, setButtonRect] = useState<DOMRect | null>(null);
 	const buttonRef = useRef<HTMLButtonElement>(null);
 	const menuRef = useRef<HTMLDivElement>(null);
+	const [menuHeight, setMenuHeight] = useState(0);
 	const listId = useId();
 
 	const selectedIndex = options.findIndex((option) => option.value === value);
@@ -178,34 +176,25 @@ export default function SelectDropdown<T extends string | number>({
 		}
 	};
 
-	const menuStyle = (): CSSProperties => {
-		if (!buttonRect) return {};
-		const spaceBelow = window.innerHeight - buttonRect.bottom - EDGE_GAP;
-		const spaceAbove = buttonRect.top - EDGE_GAP;
-		const above = spaceBelow < MENU_MIN_HEIGHT && spaceAbove > spaceBelow;
-		const room = above ? spaceAbove : spaceBelow;
-		return {
-			left: buttonRect.left,
-			width: menuWidth ?? buttonRect.width,
-			maxHeight: Math.max(Math.min(room, MENU_MAX_HEIGHT), 120),
-			...(above
-				? { bottom: window.innerHeight - buttonRect.top + MENU_GAP }
-				: { top: buttonRect.bottom + MENU_GAP }),
-		};
-	};
-
 	const SelectedIcon = selected?.icon;
 
 	const menu =
 		isOpen && buttonRect && typeof document !== "undefined"
 			? createPortal(
 					<div
-						ref={menuRef}
+						ref={(menu) => {
+							menuRef.current = menu;
+							if (menu) setMenuHeight(menuContentHeight(menu));
+						}}
 						id={listId}
 						role="listbox"
 						aria-label={ariaLabel}
 						className="fixed z-[80] bg-background rounded-lg border border-border shadow-xl overflow-y-auto p-1"
-						style={menuStyle()}
+						style={anchoredMenuStyle(buttonRect, {
+							width: menuWidth ?? buttonRect.width,
+							maxHeight: MENU_MAX_HEIGHT,
+							contentHeight: menuHeight,
+						})}
 					>
 						{options.map((option, index) => {
 							const Icon = option.icon;

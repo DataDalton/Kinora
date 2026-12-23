@@ -1140,7 +1140,8 @@ async def update_artist_monitoring(
     updateData = {}
     if data.monitored is not None:
         updateData["monitored"] = data.monitored
-    if data.upgradeAllowed is not None:
+    # Sent as null, it goes back to the media profile's setting.
+    if "upgradeAllowed" in data.model_fields_set:
         updateData["upgrade_allowed"] = data.upgradeAllowed
 
     if not updateData:
@@ -1170,7 +1171,8 @@ async def update_album_monitoring(
     updateData = {}
     if data.monitored is not None:
         updateData["monitored"] = data.monitored
-    if data.upgradeAllowed is not None:
+    # Sent as null, it goes back to the media profile's setting.
+    if "upgradeAllowed" in data.model_fields_set:
         updateData["upgrade_allowed"] = data.upgradeAllowed
 
     if not updateData:
@@ -1200,7 +1202,8 @@ async def update_track_monitoring(
     updateData = {}
     if data.monitored is not None:
         updateData["monitored"] = data.monitored
-    if data.upgradeAllowed is not None:
+    # Sent as null, it goes back to the media profile's setting.
+    if "upgradeAllowed" in data.model_fields_set:
         updateData["upgrade_allowed"] = data.upgradeAllowed
 
     if updateData:

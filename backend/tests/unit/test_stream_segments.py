@@ -386,6 +386,12 @@ def test_audio_only_conversion_cuts_on_time():
     assert args[args.index("-af") + 1] == commands.FLAC_FRAME_FILTER
 
 
+def test_flac_frames_fit_the_input_buffer_of_android_decoders():
+    channels, bytesPerSample, bufferBytes = 8, 3, 32 * 1024
+    assert commands.FLAC_FRAME_SAMPLES * channels * bytesPerSample < bufferBytes
+    assert f"n={commands.FLAC_FRAME_SAMPLES}:" in commands.FLAC_FRAME_FILTER
+
+
 def test_subtitle_command():
     args = commands.buildSubtitleCommand("/media/a.mkv", 4, "/cache/x.vtt")
     assert args[args.index("-map") + 1] == "0:4"

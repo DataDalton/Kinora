@@ -23,6 +23,8 @@ data class DeviceCapabilities(
     val hdrDecode: HdrSupport = HdrSupport(),
     val maxHeight: Int? = null,
     val maxAudioChannels: Int = 2,
+    // Whether the player takes surround FLAC and FLAC the server converted in several runs, see FlacNumbering.
+    val flacStreams: Boolean = false,
     val details: CapabilityDetails? = null,
 )
 

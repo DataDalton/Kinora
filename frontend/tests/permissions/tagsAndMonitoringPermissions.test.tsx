@@ -77,6 +77,7 @@ describe("monitoring control", () => {
 			<MonitoringOptionsDropdown
 				mediaType="track"
 				mediaId={1}
+				section="monitoring"
 				currentState={state}
 			/>,
 		);
@@ -90,6 +91,7 @@ describe("monitoring control", () => {
 			<MonitoringOptionsDropdown
 				mediaType="track"
 				mediaId={1}
+				section="monitoring"
 				currentState={state}
 			/>,
 		);

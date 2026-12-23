@@ -26,6 +26,7 @@ def caps(
     nativeHls=False,
     maxHeight=2160,
     channels=2,
+    flacStreams=False,
 ):
     return DeviceCapabilities.fromDict(
         {
@@ -37,6 +38,7 @@ def caps(
             "hdr": {"hdr10": hdr10, "hlg": hlg, "dolbyVision": dv},
             "maxHeight": maxHeight,
             "maxAudioChannels": channels,
+            "flacStreams": flacStreams,
         }
     )
 
@@ -596,6 +598,48 @@ def test_audio_conversion_targets():
     assert quad["channels"] == 2
     mono = planAudioConversion({"codec": "mp2", "channels": 1}, caps())
     assert mono["channels"] == 1
+
+
+def tvCaps(channels=6, flacStreams=False):
+    return caps(
+        audio=("aac", "ac3", "eac3", "flac"),
+        containers=("mp4", "mkv", "webm"),
+        mse=False,
+        nativeHls=True,
+        channels=channels,
+        flacStreams=flacStreams,
+    )
+
+
+@pytest.mark.parametrize(
+    "codec, profile", [("dts", "DTS-HD MA"), ("truehd", None), ("pcm_s24le", None), ("flac", None)]
+)
+@pytest.mark.parametrize("channels", [6, 8])
+def test_a_tv_that_does_not_correct_flac_gets_aac(codec, profile, channels):
+    target = planAudioConversion({"codec": codec, "channels": channels, "profile": profile}, tvCaps(channels))
+    assert target["codec"] == "aac" and target["channels"] == 6
+    row = videoRow(audio=((codec, channels),))
+    row["streams"][1]["profile"] = profile
+    decision = decide(row, tvCaps(channels))
+    assert (decision.videoAction, decision.audioAction, decision.audioCodec) == ("copy", "convert", "aac")
+    assert decision.audioChannels == 6
+
+
+def test_a_tv_plays_stereo_flac_as_it_is():
+    assert decide(videoRow(audio=(("flac", 2),)), tvCaps()).method == "direct"
+    assert planAudioConversion({"codec": "alac", "channels": 2}, tvCaps())["codec"] == "aac"
+
+
+def test_a_tv_that_corrects_flac_keeps_lossless_surround():
+    tv = tvCaps(flacStreams=True)
+    assert decide(videoRow(audio=(("flac", 6),)), tv).method == "direct"
+    target = planAudioConversion({"codec": "dts", "channels": 6, "profile": "DTS-HD MA"}, tv)
+    assert target == {"codec": "flac", "channels": 6, "bitrate": None}
+
+
+def test_a_browser_keeps_surround_flac():
+    decision = decide(videoRow(audio=(("flac", 6),)), caps(channels=6))
+    assert (decision.audioAction, decision.audioCodec) == ("copy", "flac")
 
 
 def test_capabilities_from_dict():

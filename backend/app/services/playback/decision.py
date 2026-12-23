@@ -145,6 +145,8 @@ class DeviceCapabilities:
     hdr10Decode: bool = False
     hlgDecode: bool = False
     dolbyVisionDecode: bool = False
+    # Whether a player outside a browser corrects FLAC for its decoder, see playsAudio.
+    flacStreams: bool = False
 
     @classmethod
     def fromDict(cls, data: Optional[Dict[str, Any]]) -> "DeviceCapabilities":
@@ -171,6 +173,7 @@ class DeviceCapabilities:
             hdr10Decode=bool(decode.get("hdr10")),
             hlgDecode=bool(decode.get("hlg")),
             dolbyVisionDecode=bool(decode.get("dolbyVision")),
+            flacStreams=bool(data.get("flacStreams")),
         )
 
     def withHdrMode(self, hdrMode: Optional[str]) -> "DeviceCapabilities":
@@ -189,6 +192,25 @@ class DeviceCapabilities:
     @property
     def streamsHls(self) -> bool:
         return self.mse or self.nativeHls
+
+    def playsAudio(self, codec: Optional[str], channels: Optional[int]) -> bool:
+        """
+        Whether an audio track of a file plays without a conversion. Android's FLAC decoder has too
+        little room for the frames of a surround track unless the player asks for more, so other
+        players outside a browser get FLAC as stored only in mono and stereo.
+        """
+        if not codec or codec not in self.audioCodecs:
+            return False
+        return codec != "flac" or self.takesConvertedFlac or (channels or 2) <= 2
+
+    @property
+    def takesConvertedFlac(self) -> bool:
+        """
+        Whether a conversion can produce FLAC. Each ffmpeg run numbers its frames from zero, and
+        Android's decoder stops where the numbers jump ahead between two runs, so a player outside
+        a browser has to say that it corrects them.
+        """
+        return "flac" in self.audioCodecs and (self.mse or self.flacStreams)
 
 
 @dataclass
@@ -406,15 +428,15 @@ def heightLabel(height: int) -> str:
 
 def planAudioConversion(source: Dict[str, Any], caps: DeviceCapabilities) -> Dict[str, Any]:
     """
-    Target of an audio conversion. A lossless source becomes FLAC when the device plays FLAC
-    in MP4, and anything else AAC. Channels stay up to what the output device takes.
+    Target of an audio conversion. A lossless source becomes FLAC when the device takes
+    converted FLAC, and anything else AAC. Channels stay up to what the output device takes.
     """
     codec = normalizeAudioCodec(source.get("codec"))
     channels = int(source.get("channels") or 2)
     deviceChannels = max(1, caps.maxAudioChannels or 2)
     profile = (source.get("profile") or "").lower()
     lossless = codec in LOSSLESS_AUDIO_CODECS or (codec == "dts" and "ma" in profile.split())
-    if lossless and "flac" in caps.audioCodecs:
+    if lossless and caps.takesConvertedFlac:
         return {"codec": "flac", "channels": min(channels, deviceChannels, 8), "bitrate": None}
     outputChannels = min(channels, deviceChannels, AAC_MAX_CHANNELS)
     if outputChannels > 2 and outputChannels < 6:
@@ -441,7 +463,8 @@ def decideTrack(
     codec = normalizeAudioCodec((audio or {}).get("codec") or row.get("audio_codec"))
     extension = fileExtension(row.get("file_path"))
     containerCodecs = AUDIO_FILE_CONTAINERS.get(extension, set())
-    if codec and codec in caps.audioCodecs and codec in containerCodecs:
+    playable = caps.playsAudio(codec, (audio or {}).get("channels"))
+    if playable and codec in containerCodecs:
         return PlaybackDecision(
             method=METHOD_DIRECT,
             streamType=STREAM_FILE,
@@ -452,7 +475,7 @@ def decideTrack(
         )
     if audio is None:
         raise PlaybackRefused(404, "This file has no audio track to play.")
-    if codec and codec in caps.audioCodecs:
+    if playable:
         reason = f"This device can't open .{extension} files, so the audio is converted"
     else:
         reason = f"This device can't play {label(codec)} audio, so the audio is converted"
@@ -608,7 +631,7 @@ def decidePlayback(
     burn = isImageSubtitle(subtitle)
 
     audioCodec = normalizeAudioCodec((audio or {}).get("codec"))
-    audioPlayable = audio is None or (audioCodec in caps.audioCodecs and audioCodec != "pcm")
+    audioPlayable = audio is None or (caps.playsAudio(audioCodec, audio.get("channels")) and audioCodec != "pcm")
     audioCopyable = audio is None or (audioPlayable and audioCodec in FMP4_AUDIO_CODECS)
     firstAudio = audioStreams(streams)[:1]
     chosenIsFirst = audio is None or not firstAudio or firstAudio[0].get("index") == audio.get("index")

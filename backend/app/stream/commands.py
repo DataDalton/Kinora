@@ -30,8 +30,11 @@ COPY_SEEK_MARGIN = 0.001
 # A segment length shorter than any keyframe interval, so the HLS muxer cuts at every keyframe.
 CUT_EVERY_KEYFRAME = 0.001
 # Samples per FLAC frame. The encoder otherwise takes over the frame length of its source, and
-# TrueHD frames are a few dozen samples long, which browsers refuse to decode.
-FLAC_FRAME_FILTER = "asetnsamples=n=4096:p=0"
+# TrueHD frames are a few dozen samples long, which browsers refuse to decode. Android decoders
+# take frames of up to 32 KiB, which 8 channels of 24 bit samples stay under at this length even
+# when nothing compresses.
+FLAC_FRAME_SAMPLES = 1024
+FLAC_FRAME_FILTER = f"asetnsamples=n={FLAC_FRAME_SAMPLES}:p=0"
 
 
 @dataclass

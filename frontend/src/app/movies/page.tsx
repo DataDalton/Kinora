@@ -542,12 +542,11 @@ export default function MoviesPage() {
 																].monitored,
 															upgradeAllowed:
 																null,
-															seasonMonitoring:
+															seriesChoice:
 																seriesById[
 																	collectionId
 																].monitoring,
 														}}
-														showSeasonOptions={true}
 														section="monitoring"
 														movieSeries={true}
 													/>

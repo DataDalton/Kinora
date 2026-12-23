@@ -23,21 +23,35 @@ _ITEM_SQL = {
     """,
     "album": """
         SELECT t.id, t.title, t.media_profile_id, t.quality_detected, t.release_date, ar.name AS artist_name,
-               COALESCE(t.upgrade_allowed, mp.upgrade_allowed) AS effective_upgrade
+               COALESCE(t.upgrade_allowed, ar.upgrade_allowed, mp.upgrade_allowed) AS effective_upgrade
         FROM albums t
         INNER JOIN media_profiles mp ON t.media_profile_id = mp.id
         LEFT JOIN artists ar ON t.artist_id = ar.id
         WHERE t.has_file = TRUE AND t.quality_detected IS NOT NULL
     """,
 }
-# Narrows _ITEM_SQL to the monitored items due for a scheduled search, the longest waiting first.
-_ITEMS_DUE_SQL = f"""
-          AND t.monitored = TRUE AND t.status NOT IN {ACTIVE_DOWNLOAD_SQL}
-          AND COALESCE(t.upgrade_allowed, mp.upgrade_allowed) = TRUE
+# An item's own upgrade setting. An album without one goes by its artist's.
+_OWN_UPGRADE_SQL = {
+    "movie": "t.upgrade_allowed",
+    "album": "COALESCE(t.upgrade_allowed, ar.upgrade_allowed)",
+}
+
+
+def _itemsDueSql(mediaType: str) -> str:
+    """
+    Narrows _ITEM_SQL to the items due for a scheduled search, the longest waiting first.
+    Upgrades allowed on the item itself run whether or not it is monitored. An item that goes
+    by its media profile is upgraded only while it is monitored.
+    """
+    own = _OWN_UPGRADE_SQL[mediaType]
+    return f"""
+          AND (t.monitored = TRUE OR {own} = TRUE) AND t.status NOT IN {ACTIVE_DOWNLOAD_SQL}
+          AND COALESCE({own}, mp.upgrade_allowed) = TRUE
           AND {eligibilityClause("t", "release_date")}
         ORDER BY t.last_search_at ASC NULLS FIRST
         LIMIT 50
-"""
+    """
+
 
 # Episodes searched per run, and per series in one run, so one long series cannot use the
 # whole run while the rest wait.
@@ -52,10 +66,11 @@ def _episodeSql(
     """
     SQL selecting episodes for an upgrade search, ranked within each series so no more than
     EPISODES_PER_SERIES of one series are picked. With chosen, $4 lists the episodes to take,
-    otherwise the monitored ones due are taken. A series with a download in progress is
-    skipped, so an episode is never downloaded twice at once.
+    otherwise the ones due are taken, those of a series that allows upgrades itself and the
+    monitored ones of a series that goes by its media profile. A series with a download in
+    progress is skipped, so an episode is never downloaded twice at once.
     """
-    due = f"""{seriesAlias}.monitored = TRUE AND {alias}.monitored = TRUE
+    due = f"""({seriesAlias}.upgrade_allowed = TRUE OR ({seriesAlias}.monitored = TRUE AND {alias}.monitored = TRUE))
               AND COALESCE({seriesAlias}.upgrade_allowed, mp.upgrade_allowed) = TRUE
               AND {eligibilityClause(alias, "air_date")}"""
     picked = f"{alias}.id = ANY($4::int[])" if chosen else due
@@ -218,7 +233,7 @@ async def _searchItemUpgrade(conn, mediaType: str, item: dict, profile):
 
 async def _searchDueItems(conn, mediaType: str) -> int:
     """Search for a better release of each movie or album due. Returns the downloads started."""
-    rows = await conn.fetch(_ITEM_SQL[mediaType] + _ITEMS_DUE_SQL)
+    rows = await conn.fetch(_ITEM_SQL[mediaType] + _itemsDueSql(mediaType))
     if not rows:
         return 0
     profiles = await _loadProfiles(conn, rows)
@@ -231,7 +246,7 @@ async def _searchDueItems(conn, mediaType: str) -> int:
 
 async def _searchEpisodeUpgrades(conn, mediaType: str, episodeIds=None) -> int:
     """
-    Search for a better release of each due episode of monitored shows or anime, or of the
+    Search for a better release of each due episode of shows or anime, or of the
     given episodes, one episode at a time. A season pack or batch is accepted only when every episode of the
     series it holds would get a better file, so an upgrade never replaces an episode with
     the same or a lower quality. A download sets the series to downloading, and the

@@ -101,6 +101,7 @@ object CapabilityBuilder {
             hdrDecode = decode,
             maxHeight = maxHeight(displayHeight, decoders),
             maxAudioChannels = probe.audio.maxPcmChannels.coerceAtLeast(2),
+            flacStreams = "flac" in audioCodecs,
             details = CapabilityDetails(
                 decoders = decoders.map {
                     VideoDecoderDetail(it.codec, it.hardware, it.maxWidth, it.maxHeight, it.profiles.distinct().sorted(), it.maxLevel)

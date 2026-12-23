@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -28,6 +27,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
@@ -40,9 +40,11 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
@@ -92,8 +94,8 @@ fun ControlsBar(state: PlayerUiState, time: () -> PlaybackTime, server: HttpUrl?
             .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.85f))))
             .padding(horizontal = Overscan.horizontal, vertical = Overscan.vertical),
     ) {
-        // The seek preview takes the place of the title while it shows.
-        if (previewTime == null) {
+        // The seek preview shows in place of the title. The title keeps its space, so nothing on the bar moves.
+        Column(Modifier.alpha(if (previewTime == null) 1f else 0f)) {
             Text(
                 session.media.title,
                 style = MaterialTheme.typography.headlineSmall,
@@ -168,8 +170,9 @@ private fun barTags(state: PlayerUiState, sleepLabel: String): List<Pair<ImageVe
 
 /**
  * The seek bar with the buffered range, chapter ticks and marked parts. A preview time shows
- * the thumbnail from the sprite sheets above its spot on the bar. The bar reads the time only
- * while it draws, so playback moving on draws it again without composing or measuring anything.
+ * the thumbnail from the sprite sheets above its spot on the bar, without adding to the height
+ * of the bar. The bar reads the time only while it draws, so playback moving on draws it again
+ * without composing or measuring anything.
  */
 @Composable
 fun SeekBar(
@@ -190,7 +193,14 @@ fun SeekBar(
             val left = (maxWidth * barFraction(previewTime, duration) - tileWidth / 2)
                 .coerceIn(0.dp, (maxWidth - tileWidth).coerceAtLeast(0.dp))
             Column(
-                Modifier.offset(x = left, y = -(tileHeight + 64.dp)).width(tileWidth),
+                Modifier
+                    .layout { measurable, constraints ->
+                        val preview = measurable.measure(constraints.copy(minHeight = 0, maxHeight = Constraints.Infinity))
+                        layout(preview.width, 0) {
+                            preview.placeRelative(left.roundToPx(), -preview.height - PREVIEW_GAP.roundToPx())
+                        }
+                    }
+                    .width(tileWidth),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 val tile = Modifier.width(tileWidth).height(tileHeight)
@@ -225,6 +235,9 @@ fun SeekBar(
         }
     }
 }
+
+/** The space between the seek preview and the bar under it. */
+private val PREVIEW_GAP = 16.dp
 
 private val markerColor = Color(0xFFFACC15).copy(alpha = 0.6f)
 

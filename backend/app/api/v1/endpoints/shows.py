@@ -19,7 +19,7 @@ from app.services.metadata.tmdb import tmdb_service
 from app.services.metadata.extras import withDetailExtras
 from app.services.library_genres import addGenreConditions, libraryGenres
 from app.services.folder_selector import resolve_media_folder
-from app.services import library_paths, show_health, show_sync
+from app.services import library_paths, monitoring_choice, show_health, show_sync
 from app.core.permissions import userHasPermission
 from app.services.playback.active_streams import removePath
 
@@ -293,6 +293,17 @@ async def delete_show(
         )
 
     return {"message": "Show removed from library successfully"}
+
+
+@router.get("/{show_id}/monitoring/missing")
+async def count_missing_for_monitoring(
+    show_id: int,
+    choice: str = Query(..., description="The monitoring choice to count for"),
+    current_user: UserWithPermissions = Depends(require_permission("shows.manage")),
+    conn: asyncpg.Connection = Depends(get_db),
+):
+    """How many missing episodes a monitoring choice would start downloading, for the question asked before saving it."""
+    return {"missing": await monitoring_choice.missingCount(conn, "show", show_id, choice)}
 
 
 @router.put("/{show_id}/monitoring")

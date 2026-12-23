@@ -18,7 +18,7 @@ from app.services.metadata.tmdb import tmdb_service
 from app.services.metadata.extras import withDetailExtras
 from app.services.library_genres import libraryGenres
 from app.core.permissions import userHasPermission
-from app.services import library_paths, movie_series
+from app.services import library_paths, monitoring_choice, movie_series
 from app.services.show_sync import MONITOR_ALL, MONITOR_EXISTING, MONITOR_FUTURE, MONITOR_NONE
 from app.services.playback.active_streams import removePath
 
@@ -106,6 +106,17 @@ async def get_movie_series(
 ):
     """Every movie series the library owns a movie of, with its monitoring choice and movie counts."""
     return {"series": await movie_series.listSeries(conn)}
+
+
+@router.get("/series/{tmdb_collection_id}/monitoring/missing")
+async def count_missing_for_monitoring(
+    tmdb_collection_id: int,
+    choice: str = Query(..., description="The monitoring choice to count for"),
+    current_user: UserWithPermissions = Depends(require_permission("movies.manage")),
+    conn: asyncpg.Connection = Depends(get_db),
+):
+    """How many missing movies a monitoring choice would start downloading, for the question asked before saving it."""
+    return {"missing": await monitoring_choice.missingCount(conn, "movieSeries", tmdb_collection_id, choice)}
 
 
 @router.put("/series/{tmdb_collection_id}/monitoring")

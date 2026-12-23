@@ -364,10 +364,7 @@ export default function ArtistDetailPage() {
 		deleteArtistMutation.mutate(deleteFiles);
 	};
 
-	const handleMonitoringUpdate = (newState: {
-		monitored: boolean;
-		upgradeAllowed: boolean | null;
-	}) => {
+	const handleMonitoringUpdate = () => {
 		queryClient.invalidateQueries({ queryKey: ["artist", artistId] });
 	};
 
@@ -489,8 +486,8 @@ export default function ArtistDetailPage() {
 							/>
 						</div>
 						<div className="flex-1">
-							<div className="flex items-start justify-between mb-4">
-								<div>
+							<div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-4 mb-4">
+								<div className="min-w-0">
 									<h2 className="text-3xl font-bold mb-2">
 										{artist.name}
 									</h2>
@@ -533,15 +530,40 @@ export default function ArtistDetailPage() {
 										/>
 									</div>
 								</div>
-								<MonitoringOptionsDropdown
-									mediaType="artist"
-									mediaId={artist.id}
-									currentState={{
-										monitored: artist.monitored,
-										upgradeAllowed: artist.upgrade_allowed,
-									}}
-									onUpdate={handleMonitoringUpdate}
-								/>
+								<div className="space-y-2 shrink-0">
+									<div className="flex items-center justify-between gap-3">
+										<span className="text-sm text-muted-foreground">
+											Monitoring
+										</span>
+										<MonitoringOptionsDropdown
+											mediaType="artist"
+											mediaId={artist.id}
+											section="monitoring"
+											currentState={{
+												monitored: artist.monitored,
+												upgradeAllowed:
+													artist.upgrade_allowed,
+											}}
+											onUpdate={handleMonitoringUpdate}
+										/>
+									</div>
+									<div className="flex items-center justify-between gap-3">
+										<span className="text-sm text-muted-foreground">
+											Quality Upgrades
+										</span>
+										<MonitoringOptionsDropdown
+											mediaType="artist"
+											mediaId={artist.id}
+											section="upgrades"
+											currentState={{
+												monitored: artist.monitored,
+												upgradeAllowed:
+													artist.upgrade_allowed,
+											}}
+											onUpdate={handleMonitoringUpdate}
+										/>
+									</div>
+								</div>
 							</div>
 
 							{/* Action Buttons */}
@@ -613,7 +635,7 @@ export default function ArtistDetailPage() {
 							</div>
 
 							{/* Batch Album Monitoring */}
-							<div className="flex items-center gap-3 mt-4 pt-4 border-t border-border">
+							<div className="flex flex-wrap items-center gap-3 mt-4 pt-4 border-t border-border">
 								<span className="text-sm text-muted-foreground">
 									Album Monitoring:
 								</span>
@@ -791,8 +813,8 @@ export default function ArtistDetailPage() {
 
 						{/* Record Type Filter */}
 						<div className="flex items-center gap-2">
-							<Filter className="w-4 h-4 text-muted-foreground" />
-							<div className="flex items-center bg-muted rounded-lg p-1">
+							<Filter className="w-4 h-4 shrink-0 text-muted-foreground" />
+							<div className="flex flex-wrap items-center bg-muted rounded-lg p-1">
 								{recordTypeFilters.map((filter) => (
 									<button
 										key={filter.value}
