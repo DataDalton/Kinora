@@ -82,9 +82,9 @@ async def test_indexer_routes_reload_and_test_without_a_second_connection(
     assertNothingHeld(recorder)
 
 
-async def test_the_full_export_and_status_hold_no_connection_during_outside_work(systemAdminClient):  # noqa: F811
+async def test_the_backup_download_and_status_hold_no_connection_during_outside_work(systemAdminClient):  # noqa: F811
     with recordConnectionNesting() as recorder:
-        exported = await systemAdminClient.get("/admin/export/full")
+        exported = await systemAdminClient.post("/admin/backups/download", json={"password": "a password"})
         assert exported.status_code == 200, exported.text
         await cacheDelete("health:system_status")
         assert (await systemAdminClient.get("/system/status/")).status_code == 200

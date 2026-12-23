@@ -5,6 +5,9 @@ import { getUnreadCount } from "@/lib/api/notifications";
 import { addShellCover } from "@/lib/shellCover";
 import { renderWithClient } from "../renderWithClient";
 
+vi.mock("next/navigation", () => ({
+	useRouter: () => ({ push: vi.fn() }),
+}));
 vi.mock("@/lib/api/notifications", () => ({
 	listNotifications: vi.fn(async () => ({
 		notifications: [],

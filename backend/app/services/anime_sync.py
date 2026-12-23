@@ -40,6 +40,19 @@ def episodeTotal(schedule: Dict[str, Any]) -> Optional[int]:
     return max(known) if known else None
 
 
+# AniList airing statuses of anime whose every episode has aired.
+ENDED_STATUSES = ("FINISHED", "CANCELLED")
+
+# The condition for an anime_episodes row aliased e without an air date that has aired all the same.
+# AniList gives no dates for most older episodes.
+UNDATED_AIRED_SQL = """(e.air_date IS NULL AND (
+    EXISTS (SELECT 1 FROM anime ended WHERE ended.id = e.anime_id
+        AND UPPER(ended.metadata_status) IN ('FINISHED', 'CANCELLED'))
+    OR EXISTS (SELECT 1 FROM anime_episodes later WHERE later.anime_id = e.anime_id
+        AND later.episode_number > e.episode_number AND later.air_date <= CURRENT_DATE)
+))"""
+
+
 async def applyEpisodeMonitoring(conn, animeId: int, today: Optional[date] = None) -> None:
     """
     Set the monitored flag of the episodes an anime already has from its monitored flag and its
@@ -48,14 +61,16 @@ async def applyEpisodeMonitoring(conn, animeId: int, today: Optional[date] = Non
     anime = await conn.fetchrow("SELECT monitored, episode_monitoring FROM anime WHERE id = $1", animeId)
     if anime is None:
         return
-    every, wanted = existingRowsRule(anime["monitored"], anime["episode_monitoring"])
+    # An episode that aired without a known date counts as an old one.
+    airedOn = f"(CASE WHEN {UNDATED_AIRED_SQL} THEN DATE '0001-01-01' ELSE e.air_date END)"
+    every, wanted = existingRowsRule(anime["monitored"], anime["episode_monitoring"], airedOn)
     if every is not None:
         await conn.execute(
             "UPDATE anime_episodes SET monitored = $2, updated_at = NOW() WHERE anime_id = $1", animeId, every
         )
         return
     await conn.execute(
-        f"UPDATE anime_episodes SET monitored = {wanted}, updated_at = NOW() WHERE anime_id = $1",
+        f"UPDATE anime_episodes e SET monitored = {wanted}, updated_at = NOW() WHERE e.anime_id = $1",
         animeId,
         today or date.today(),
     )
@@ -111,12 +126,18 @@ async def _applySync(conn, anime: Dict[str, Any], schedule: Dict[str, Any]) -> D
             "SELECT id, episode_number, has_file FROM anime_episodes WHERE anime_id = $1", animeId
         )
     }
+    ended = str(schedule.get("status") or "").upper() in ENDED_STATUSES
+    lastAired = max(
+        (number for number, aired in airDates.items() if aired and _asDate(aired) <= date.today()), default=0
+    )
     for number in range(1, (total or 0) + 1):
         airDate = airDates.get(number)
         row = existing.get(number)
         if row is None:
+            # An episode that aired without a known date counts as an old one.
+            airedOn = date.min if airDate is None and (ended or number < lastAired) else airDate
             monitored = newRowMonitored(
-                anime["monitored"], anime.get("episode_monitoring"), addedOn, REGULAR_SEASON, airDate
+                anime["monitored"], anime.get("episode_monitoring"), addedOn, REGULAR_SEASON, airedOn
             )
             await conn.execute(
                 """

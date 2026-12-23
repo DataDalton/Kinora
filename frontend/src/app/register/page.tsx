@@ -19,6 +19,7 @@ import { apiErrorMessage } from "@/lib/apiError";
 import { cn } from "@/lib/utils";
 import TwoFactorSettings from "@/components/TwoFactorSettings";
 import HolographicGrid from "@/components/HolographicGrid";
+import { BackupRestoreDialog } from "@/components/settings/BackupDialogs";
 import { useAccountRules } from "@/hooks/useAccountRules";
 
 type RegistrationStep = "credentials" | "setup" | "2fa";
@@ -52,6 +53,7 @@ export default function RegisterPage() {
 		use_ssl: false,
 	});
 	const [setupError, setSetupError] = useState("");
+	const [restoring, setRestoring] = useState(false);
 	// "manual" when the VPN provider assigns static ports in its own dashboard (AirVPN), so
 	// the port is asked for here. Providers gluetun forwards for itself need nothing.
 	const [portForwardingMode, setPortForwardingMode] = useState<string | null>(
@@ -483,6 +485,22 @@ export default function RegisterPage() {
 								up automatically. Add your TMDB API key to
 								enable search and metadata.
 							</p>
+							<div className="mb-6 text-center">
+								<button
+									type="button"
+									onClick={() => setRestoring(true)}
+									className="text-sm font-medium text-primary hover:underline cursor-pointer"
+								>
+									Moving from another machine? Restore a
+									backup
+								</button>
+							</div>
+							{restoring && (
+								<BackupRestoreDialog
+									stored={null}
+									onClose={() => setRestoring(false)}
+								/>
+							)}
 							<form className="space-y-6" onSubmit={handleSetup}>
 								{setupError && (
 									<div className="rounded-lg bg-destructive/10 border border-destructive/50 p-4">

@@ -17,7 +17,7 @@ router = APIRouter()
 @router.get("/", response_model=SystemStatusResponse)
 async def getSystemStatus(
     conn: asyncpg.Pool = Depends(get_statement_db),
-    currentUser: UserWithPermissions = Depends(get_current_user),
+    currentUser: UserWithPermissions = Depends(require_permission("system.settings")),
 ):
     """Get comprehensive system health status."""
     return await systemHealthMonitor.getFullSystemStatus(conn)
@@ -25,7 +25,7 @@ async def getSystemStatus(
 
 @router.get("/celery/tasks", response_model=List[CeleryTaskStatus])
 async def getCeleryTasksStatus(
-    currentUser: UserWithPermissions = Depends(get_current_user),
+    currentUser: UserWithPermissions = Depends(require_permission("system.settings")),
 ):
     """Get detailed Celery task execution status."""
     return await systemHealthMonitor.getCeleryTasksStatus()

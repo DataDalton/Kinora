@@ -424,8 +424,9 @@ ADMIN_PERMISSION = "system.admin"
 
 # Group the first account joins, through the register form or an auth provider.
 FIRST_USER_GROUP = "administrator"
-# Group every later self-registered account joins.
-SELF_REGISTERED_GROUP = "media_manager"
+# Group every later self-registered account joins. It can watch and request, and cannot change or
+# delete anything.
+SELF_REGISTERED_GROUP = "requester"
 
 
 async def syncSystemGroups(conn: asyncpg.Connection) -> None:

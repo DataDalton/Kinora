@@ -101,6 +101,82 @@ async def viewerClient(adminUser):
     app.dependency_overrides.pop(get_current_user, None)
 
 
+REGISTRATION_KEY = "allow_user_registration"
+
+
+async def setRegistration(pool, value):
+    if value is None:
+        await pool.execute("DELETE FROM app_settings WHERE key = $1", REGISTRATION_KEY)
+        return
+    await pool.execute(
+        "INSERT INTO app_settings (key, value, value_type, category, is_encrypted) "
+        "VALUES ($1, $2, 'boolean', 'system', false) ON CONFLICT (key) DO UPDATE SET value = $2",
+        REGISTRATION_KEY,
+        value,
+    )
+
+
+@pytest.fixture
+async def openRegistration(pool):
+    before = await pool.fetchval("SELECT value FROM app_settings WHERE key = $1", REGISTRATION_KEY)
+    await setRegistration(pool, "true")
+    yield
+    await setRegistration(pool, before)
+
+
+async def test_the_first_account_is_an_administrator_and_closes_registration(pool):
+    """Inside a transaction that is rolled back, since the session's other accounts have to come back."""
+    from fastapi import HTTPException
+
+    from app.api.v1.endpoints.auth import createSelfServiceUser, isRegistrationOpen
+
+    async with pool.acquire() as conn:
+        transaction = conn.transaction()
+        await transaction.start()
+        try:
+            await conn.execute("DELETE FROM users")
+            await conn.execute("UPDATE app_settings SET value = 'true' WHERE key = $1", REGISTRATION_KEY)
+            await conn.execute("DELETE FROM app_settings WHERE key = $1", REGISTRATION_KEY)
+            assert await isRegistrationOpen(conn), "the first account cannot be made"
+            first = await createSelfServiceUser(conn, "first-account", None, takenDetail="", markLoggedIn=False)
+            group = await conn.fetchval(
+                "SELECT g.name FROM user_groups ug JOIN permission_groups g ON g.id = ug.group_id WHERE user_id = $1",
+                first["id"],
+            )
+            assert group == "administrator"
+            assert not await isRegistrationOpen(conn)
+            with pytest.raises(HTTPException) as refused:
+                await createSelfServiceUser(conn, "second-account", None, takenDetail="", markLoggedIn=False)
+            assert refused.value.status_code == 403
+        finally:
+            await transaction.rollback()
+
+
+async def test_one_address_can_only_create_some_accounts(
+    anonymousClient, adminUser, pool, openRegistration, monkeypatch
+):
+    from app.core import login_limits
+    from app.core.cache import getCacheClient
+
+    monkeypatch.setattr(login_limits, "SIGN_UP_LIMIT", 2)
+    client = await getCacheClient()
+
+    async def clearCounters():
+        async for key in client.scan_iter(match=f"{login_limits.KEY_PREFIX}:sign-up:*"):
+            await client.delete(key)
+
+    await clearCounters()
+    try:
+        codes = []
+        for index in range(3):
+            body = {"username": f"many-{index}", "password": PASSWORD}
+            codes.append((await anonymousClient.post("/auth/register", json=body)).status_code)
+        assert codes == [201, 201, 429]
+    finally:
+        await clearCounters()
+        await pool.execute("DELETE FROM users WHERE username LIKE 'many-%'")
+
+
 @pytest.mark.parametrize(
     "method, path, body",
     [
@@ -116,7 +192,9 @@ async def test_endpoints_refuse_a_user_without_the_permission(viewerClient, pool
     assert await pool.fetchval("SELECT count(*) FROM media_profiles WHERE name = 'Not allowed'") == 0
 
 
-async def test_registration_after_the_first_user_joins_the_media_manager_group(anonymousClient, adminUser, pool):
+async def test_registration_after_the_first_user_joins_the_requester_group(
+    anonymousClient, adminUser, pool, openRegistration
+):
     response = await anonymousClient.post("/auth/register", json={"username": "second-user", "password": PASSWORD})
     try:
         assert response.status_code == 201, response.text
@@ -124,7 +202,7 @@ async def test_registration_after_the_first_user_joins_the_media_manager_group(a
             "SELECT g.name FROM user_groups ug JOIN permission_groups g ON g.id = ug.group_id "
             "JOIN users u ON u.id = ug.user_id WHERE u.username = 'second-user'"
         )
-        assert [row["name"] for row in groups] == ["media_manager"]
+        assert [row["name"] for row in groups] == ["requester"]
     finally:
         await pool.execute(
             "DELETE FROM user_groups WHERE user_id IN (SELECT id FROM users WHERE username = 'second-user')"

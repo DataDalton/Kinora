@@ -1,10 +1,9 @@
-import re
 import time
 from app.services import media_types, notifications
 from app.tasks.celery_app import celery_app, runAsync
 from app.tasks.jobs import recordTaskRun
 from app.db import get_pool
-from app.services import download_episodes, repacks, seeding_rules
+from app.services import download_episodes, hash_blocklist, release_titles, repacks, seeding_rules, storage_notices
 from app.services.automation.search_engine import search_engine, _resolve_download_folder
 from app.services.media_profile import MediaProfile, media_profile_service
 from app.services import music_quality
@@ -15,6 +14,11 @@ from app.services.torrent_validator import validate_and_resume_torrent, validati
 from app.core.webtransport import webtransport_manager
 from app.services.notifications import create_notification, SEVERITY_INFO
 from app.core.clock import utcNowIso
+
+# How long a release that was removed or failed is left alone before a feed may add it again.
+RELEASE_RETRY = "8 hours"
+# AniList's words for an anime that gets no more episodes.
+ENDED_ANIME = ("FINISHED", "CANCELLED")
 
 
 @celery_app.task(name="app.tasks.rss_monitor.monitor_rss_feeds")
@@ -27,30 +31,6 @@ def monitor_rss_feeds():
     return runAsync(async_monitor_rss_feeds())
 
 
-def _parse_season_episode(release_title: str):
-    """
-    Parse season and episode numbers from a release title. Supports S01E01, 1x01,
-    "Season 1 Episode 1", and the anime "Title - 05" style (assumed season 1).
-    Returns (season, episode) or (None, None).
-    """
-    title_lower = release_title.lower()
-
-    for pattern in (
-        r"s(\d{1,2})e(\d{1,4})",
-        r"(\d{1,2})x(\d{1,3})",
-        r"season\s*(\d{1,2})\s*episode\s*(\d{1,3})",
-    ):
-        match = re.search(pattern, title_lower)
-        if match:
-            return int(match.group(1)), int(match.group(2))
-
-    anime_match = re.search(r"[-_\s](\d{2,3})(?:v\d)?[\s\[\.]", release_title)
-    if anime_match:
-        return 1, int(anime_match.group(1))
-
-    return None, None
-
-
 async def _add_release_for_media(
     conn,
     release,
@@ -59,12 +39,14 @@ async def _add_release_for_media(
     profile,
     extra_tags,
     download_mode: str = "auto",
+    matchedEpisode=None,
 ):
     """
     Shared download path for a matched release: resolve the source, add it paused
     to qBittorrent with the paired root folder, record download history, and start
     validation. download_mode is upgrade for a release that replaces a library file, so the
-    import applies the profile's replace policy. Returns the torrent hash or None.
+    import applies the profile's replace policy. matchedEpisode is the season and episode the
+    release was matched to. Returns the torrent hash or None.
     """
     # A release that arrived from a mesh member polling a feed is found on the site the member
     # named first, so it is judged by this instance's own listing like any feed release.
@@ -90,12 +72,15 @@ async def _add_release_for_media(
     if not (release.magnet or release.torrent_url):
         return None
 
-    # A torrent that failed validation before is never added again.
-    from app.services import hash_blocklist
-
+    # A release that failed for this item before is never added again.
+    if await hash_blocklist.isTitleBlocked(conn, release.title, media_type, media_id):
+        return None
     infoHash = release.info_hash or hash_blocklist.infoHashFromSource(release.magnet)
     if await hash_blocklist.isHashBlocked(conn, infoHash, media_type, media_id):
         print(f"RSS: skipping blocklisted torrent {release.title}")
+        return None
+
+    if await _downloadedLately(conn, media_type, media_id, release.title, infoHash):
         return None
 
     # A torrent mesh members reported as malware is never added automatically once Kinora's
@@ -115,6 +100,7 @@ async def _add_release_for_media(
     folder = await _resolve_download_folder(conn, media_type, media_id)
     if not await seeding_rules.folderHasRoom(conn, folder, release.size):
         print(f"RSS: skipping {release.title}. The download folder would drop below the minimum free space")
+        await storage_notices.noteNoRoom(conn, folder, release.size, release.title)
         return None
     save_path = folder["download_path"] if folder else None
     root_folder_id = folder["id"] if folder else None
@@ -166,7 +152,15 @@ async def _add_release_for_media(
         download_mode,
         download_mode == "upgrade",
     )
-    await download_episodes.recordCoveredEpisodes(conn, torrent_hash, media_type, media_id, release.title)
+    matchedRow = await repacks.episodeFile(conn, media_type, media_id, *matchedEpisode) if matchedEpisode else None
+    await download_episodes.recordCoveredEpisodes(
+        conn,
+        torrent_hash,
+        media_type,
+        media_id,
+        release.title,
+        matchedId=matchedRow["id"] if matchedRow else None,
+    )
 
     report = await validate_and_resume_torrent(
         torrent_hash=torrent_hash,
@@ -179,6 +173,31 @@ async def _add_release_for_media(
         return None
 
     return torrent_hash
+
+
+async def _downloadedLately(conn, mediaType: str, mediaId: int, title: str, infoHash) -> bool:
+    """
+    Whether the item already took this release, by its title or torrent, and it is downloading,
+    was imported, or ended within RELEASE_RETRY. A feed lists a release for hours, so one that was
+    removed or failed through no fault of its own would otherwise be added again every cycle.
+    """
+    return bool(
+        await conn.fetchval(
+            f"""
+            SELECT EXISTS (
+                SELECT 1 FROM download_history
+                WHERE media_type = $1 AND media_id = $2
+                  AND (lower(torrent_title) = lower($3) OR lower(torrent_hash) = $4 OR lower(info_hash) = $4)
+                  AND (status IN {ACTIVE_DOWNLOAD_SQL} OR status = 'completed'
+                       OR updated_at > NOW() - INTERVAL '{RELEASE_RETRY}')
+            )
+            """,
+            mediaType,
+            mediaId,
+            title,
+            hash_blocklist.normalizeHash(infoHash),
+        )
+    )
 
 
 def _meshSite(release) -> str | None:
@@ -194,7 +213,7 @@ async def _confirmMeshArrival(release):
     instance's own listing of the same torrent, indexed as its own, or None when the site
     does not list it.
     """
-    from app.services import hash_blocklist, release_index, release_trust
+    from app.services import release_index, release_trust
     from app.services.mesh.records import SEARCH_SITES
 
     site = _meshSite(release)
@@ -331,7 +350,7 @@ async def async_monitor_rss_feeds():
         wantedAlbums = await conn.fetch("""
             SELECT al.* FROM albums al
             INNER JOIN media_profiles mp ON al.media_profile_id = mp.id
-            WHERE al.monitored = TRUE AND al.status = 'wanted'
+            WHERE al.monitored = TRUE AND al.status = 'wanted' AND NOT al.has_file
             """)
 
         # Batch-load the referenced profiles once, then look them up per item.
@@ -355,8 +374,12 @@ async def async_monitor_rss_feeds():
         titles = {
             "movies": TitleIndex(monitoredMovies),
             "owned": TitleIndex(ownedMovies),
-            "shows": TitleIndex(monitoredShows),
-            "anime": TitleIndex(monitoredAnime),
+            "shows": TitleIndex(
+                await release_titles.ensureTitlesOfAll(conn, "show", monitoredShows), release_titles.knownTitles
+            ),
+            "anime": TitleIndex(
+                await release_titles.ensureTitlesOfAll(conn, "anime", monitoredAnime), release_titles.knownTitles
+            ),
             "albums": TitleIndex(wantedAlbums),
         }
 
@@ -513,6 +536,52 @@ async def check_and_download_movie_repack(conn, release, movie, profile):
     return False
 
 
+# An episode number past this is counted from the start of the series even beside a season, as in S21E1000.
+LONGEST_SEASON = 100
+
+
+async def _releaseEpisode(conn, release, mediaType: str, item):
+    """
+    The season and episode of a series a feed release holds, or None when it is of another
+    series, or does not say which one episode it is. A daily show's release is placed by its air
+    date. An anime episode counted from the start of the series has no season.
+    """
+    from app.services import release_matching
+
+    episodes = await download_episodes.seriesEpisodes(conn, mediaType, item["id"])
+    started = item.get(media_types.BY_KEY[mediaType].dateColumn)
+    target = release_matching.MatchTarget(
+        kind=mediaType,
+        titles=release_titles.knownTitles(item),
+        year=getattr(started, "year", started),
+        episodes=episodes,
+        animeFormat=item.get("format") if mediaType == "anime" else None,
+    )
+    if not release_matching.seriesTitleMatches(release.title, target):
+        return None
+    numbers = release_matching.readEpisode(release.title, target)
+    if numbers.airDate is not None:
+        aired = release_matching.episodesOn(episodes, numbers.airDate)
+        return (aired[0]["season"], aired[0]["episode"]) if len(aired) == 1 else None
+    if numbers.episode is None:
+        return (None, 1) if release_matching.isOneEpisodeAnime(target) else None
+    if mediaType == "show":
+        # A show's episode number without a season is only certain when the show has one season.
+        season = numbers.season if numbers.season is not None else 1
+        return (season, numbers.episode) if season and numbers.episode else None
+    if not numbers.episode:
+        return None
+    # A number past the end of an ended anime belongs to a later season, which is another anime.
+    if episodes and str(item.get("metadata_status") or "").upper() in ENDED_ANIME:
+        if numbers.episode > max(max(e["episode"] or 0, e["absolute"] or 0) for e in episodes):
+            return None
+    # AniList lists each season as an anime of its own, so another season is another anime.
+    known = {e["season"] for e in episodes} or {1}
+    if numbers.season is not None and numbers.season not in known:
+        return (None, numbers.episode) if numbers.episode > LONGEST_SEASON else None
+    return numbers.season, numbers.episode
+
+
 async def _episodeDownloadMode(conn, release, mediaType: str, seriesId: int, profile, season, episode):
     """
     How an episode release is downloaded: auto for an episode without a file, upgrade for a
@@ -606,12 +675,10 @@ async def check_and_download_show(conn, release, show, profile, cycleEpisodes=No
     if not _profileUsesIndexer(profile, "show", release):
         return False
 
-    if not titleMatches(release.title, show["title"]):
+    matched = await _releaseEpisode(conn, release, "show", show)
+    if matched is None:
         return False
-
-    matchedSeason, matchedEpisode = _parse_season_episode(release.title)
-    if not matchedSeason or not matchedEpisode:
-        return False
+    matchedSeason, matchedEpisode = matched
     episodeKey = (show["id"], matchedSeason, matchedEpisode)
     if cycleEpisodes is not None and episodeKey in cycleEpisodes:
         return False
@@ -637,6 +704,7 @@ async def check_and_download_show(conn, release, show, profile, cycleEpisodes=No
             profile,
             extra_tags=[f"show-{show['id']}", f"s{matchedSeason:02d}e{matchedEpisode:02d}"],
             download_mode=downloadMode,
+            matchedEpisode=matched,
         )
         if not torrentHash:
             return False
@@ -676,12 +744,10 @@ async def check_and_download_anime(conn, release, anime, profile, cycleEpisodes=
     if not _profileUsesIndexer(profile, "anime", release):
         return False
 
-    if not titleMatches(release.title, anime["title"]):
+    matched = await _releaseEpisode(conn, release, "anime", anime)
+    if matched is None:
         return False
-
-    matchedSeason, matchedEpisode = _parse_season_episode(release.title)
-    if not matchedEpisode:
-        return False
+    matchedSeason, matchedEpisode = matched
     episodeKey = (anime["id"], matchedSeason, matchedEpisode)
     if cycleEpisodes is not None and episodeKey in cycleEpisodes:
         return False
@@ -708,6 +774,7 @@ async def check_and_download_anime(conn, release, anime, profile, cycleEpisodes=
             profile,
             extra_tags=[f"anime-{anime['id']}", f"e{matchedEpisode:03d}"],
             download_mode=downloadMode,
+            matchedEpisode=matched,
         )
         if not torrentHash:
             return False

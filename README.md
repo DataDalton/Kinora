@@ -18,7 +18,7 @@ Kinora is a self-hosted manager for movies, TV shows, anime and music. It search
 - **Transcoding.** Rules convert files after import, run on a separate queue.
 - **Jellyfin.** The bundled install sets up Jellyfin on first start, creates one library per root folder and tells Jellyfin to rescan after each import.
 - **Accounts and sign-in.** Users, permission groups, two-factor authentication, passkeys, OIDC providers and forward auth. Each user sees their signed-in devices and can sign any of them out. Invite links create an account even while registration is closed, and reset links let someone choose a new password.
-- **Backups and updates.** The database is backed up every night, keeping the newest copies, and System Status says when a newer release is out.
+- **Backups and updates.** Everything except the media files is backed up every night, keeping the newest copies. A backup can be downloaded as one password-locked file and restored on the same or a new machine. System Status says when a newer release is out.
 - **Notifications.** In-app notifications and browser push notifications, with per-user preferences.
 - **Mesh (optional, off by default).** Kinora instances can share facts about torrents, such as malware reports, dead torrents and release details, with private meshes of people you choose or with a global mesh. Torrents from private trackers stay out of the mesh, and mesh traffic goes through the VPN.
 

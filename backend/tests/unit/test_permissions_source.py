@@ -36,10 +36,12 @@ def test_administrator_implies_every_other_permission():
     assert expandPermissions({"system.admin"}) == set(PERMISSIONS)
 
 
-def test_self_registered_accounts_join_a_group_that_holds_system_downloads():
+def test_self_registered_accounts_can_watch_and_request_and_change_nothing():
     groups = {group["name"]: group for group in DEFAULT_GROUPS}
     assert FIRST_USER_GROUP in groups
-    assert "system.downloads" in groups[SELF_REGISTERED_GROUP]["permissions"]
+    held = expandPermissions(set(groups[SELF_REGISTERED_GROUP]["permissions"]))
+    assert {"movies.view", "movies.play", "movies.request"} <= held
+    assert not [name for name in held if name.startswith("system.") or name.endswith((".manage", ".approve"))]
 
 
 @pytest.mark.parametrize("prefix", sorted(set(MEDIA_PERMISSION_PREFIX.values())))

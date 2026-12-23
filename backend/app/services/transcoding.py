@@ -349,12 +349,8 @@ class HardwareAccelerationService:
     @staticmethod
     def renderNodeName(vendor: str, path: str, model: Optional[str] = None) -> str:
         """The GPU's model with the vendor in front, such as Intel Arc A770, and its render node."""
-        label = ffmpeg_hardware.VENDOR_LABELS[vendor]
-        model = model or ffmpeg_hardware.gpuModel(path)
-        if not model:
-            return f"{label} GPU ({path})"
-        named = model if model.lower().startswith(label.lower()) else f"{label} {model}"
-        return f"{named} ({path})"
+        title = ffmpeg_hardware.gpuTitle(vendor, path, model)
+        return f"{title or f'{ffmpeg_hardware.VENDOR_LABELS[vendor]} GPU'} ({path})"
 
     async def _render_node_gpus(self, vendor: str) -> List[Dict[str, Any]]:
         """

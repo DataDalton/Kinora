@@ -306,6 +306,8 @@ async def itemDetail(conn, viewer: Viewer, mediaType: str, itemId: int) -> Optio
         "artist": row["artist_display"] if isAlbum else None,
         "progress": None,
         "next": None,
+        # The first episode of a show or anime with nothing left to watch, for playing it again.
+        "again": None,
         "collections": await watchCollections.collectionsOfItem(conn, viewer, mediaType, itemId),
         "playable": bool(row["has_media"]) and viewer.canPlay(mediaType),
         "inLibrary": True,
@@ -326,7 +328,19 @@ async def itemDetail(conn, viewer: Viewer, mediaType: str, itemId: int) -> Optio
             detail["versions"] = await _movieVersions(conn, itemId)
     elif mediaType in ("show", "anime"):
         detail["seasons"] = await _seasons(conn, viewer, mediaType, itemId)
-        upcoming = await watch_progress.nextEpisode(conn, viewer.profileId, mediaType, itemId)
+        episodes = await watch_progress._seriesEpisodes(conn, mediaType, itemId)
+        upcoming = await watch_progress.nextEpisode(conn, viewer.profileId, mediaType, itemId, episodes)
+        first = watch_progress.firstEpisode(episodes)
+        if upcoming is None and first is not None:
+            detail["again"] = {
+                "mediaType": watch_progress.SERIES_TYPES[mediaType][1],
+                "id": first["id"],
+                "title": " ".join(part for part in (watch_progress.episodeCode(first), first["title"]) if part),
+                "resumePosition": 0.0,
+            }
+            fileRow = await media_info.storedFileRow(conn, detail["again"]["mediaType"], first["id"])
+            detail["badges"] = media_info.badgesOf(fileRow)
+            detail["duration"] = fileRow["duration_seconds"] if fileRow else None
         if upcoming is not None:
             name = upcoming.get("episodeTitle")
             detail["next"] = {

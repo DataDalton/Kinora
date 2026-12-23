@@ -94,6 +94,9 @@ export default function MonitoringOptionsDropdown({
 	const queryClient = useQueryClient();
 
 	const updateMonitoringMutation = useMutation({
+		meta: {
+			errorTitle: "Couldn't change monitoring",
+		},
 		mutationFn: async (payload: Partial<MonitoringState>) => {
 			// Music types (artist, album, track) are under /music prefix
 			const isMusicType = ["artist", "album", "track"].includes(

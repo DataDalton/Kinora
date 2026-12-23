@@ -3,9 +3,12 @@
 import { useState } from "react";
 import { useModalDismiss } from "@/hooks/useModalDismiss";
 import { AlertTriangle, X } from "lucide-react";
+import { apiErrorMessage } from "@/lib/apiError";
+import type { LibraryMatch } from "@/lib/api/librarySearch";
 import { isMeshMalwareRefusal } from "@/lib/meshMalware";
 import { downloadCategories, useMediaTypes } from "@/lib/mediaTypes";
 import SelectDropdown from "@/components/SelectDropdown";
+import TitlePicker from "./TitlePicker";
 import type { AddTorrentInput } from "../../../types/downloads";
 
 interface AddTorrentModalProps {
@@ -18,6 +21,8 @@ export default function AddTorrentModal({
 	onSubmit,
 }: AddTorrentModalProps) {
 	const [url, setUrl] = useState("");
+	// The library title the torrent belongs to. It decides the folder, profile and category.
+	const [title, setTitle] = useState<LibraryMatch | null>(null);
 	const [category, setCategory] = useState("");
 	const [savePath, setSavePath] = useState("");
 	const [submitting, setSubmitting] = useState(false);
@@ -46,8 +51,12 @@ export default function AddTorrentModal({
 		try {
 			await onSubmit({
 				url: url.trim(),
-				category: category || undefined,
-				save_path: savePath.trim() || undefined,
+				...(title
+					? { media_type: title.media_type, media_id: title.id }
+					: {
+							category: category || undefined,
+							save_path: savePath.trim() || undefined,
+						}),
 				confirmed_mesh_warning: meshWarning && meshWarningConfirmed,
 			});
 			onClose();
@@ -58,9 +67,7 @@ export default function AddTorrentModal({
 				setSubmitting(false);
 				return;
 			}
-			setError(
-				err instanceof Error ? err.message : "Failed to add torrent",
-			);
+			setError(apiErrorMessage(err, "Failed to add torrent"));
 			setSubmitting(false);
 		}
 	};
@@ -98,30 +105,52 @@ export default function AddTorrentModal({
 							className="w-full px-3 py-2 rounded-lg bg-background border border-border focus:border-primary/50 focus:outline-none text-sm"
 						/>
 					</div>
-					<div className="grid grid-cols-2 gap-3">
-						<div>
-							<label className="block text-sm font-medium mb-1">
-								Category (optional)
-							</label>
-							<SelectDropdown
-								value={category}
-								options={categoryOptions}
-								onChange={setCategory}
-								ariaLabel="Category"
-							/>
-						</div>
-						<div>
-							<label className="block text-sm font-medium mb-1">
-								Save path (optional)
-							</label>
-							<input
-								value={savePath}
-								onChange={(e) => setSavePath(e.target.value)}
-								placeholder="/downloads/movies"
-								className="w-full px-3 py-2 rounded-lg bg-background border border-border focus:border-primary/50 focus:outline-none text-sm"
-							/>
-						</div>
+					<div>
+						<label
+							htmlFor="add-torrent-title"
+							className="block text-sm font-medium mb-1"
+						>
+							Library title (optional)
+						</label>
+						<TitlePicker
+							id="add-torrent-title"
+							selected={title}
+							onSelect={setTitle}
+						/>
+						<p className="mt-1 text-xs text-muted-foreground">
+							{title
+								? "It downloads to this title's folder and is added to your library when it finishes."
+								: "Without a title, it downloads but isn't added to your library."}
+						</p>
 					</div>
+					{!title && (
+						<div className="grid grid-cols-2 gap-3">
+							<div>
+								<label className="block text-sm font-medium mb-1">
+									Category (optional)
+								</label>
+								<SelectDropdown
+									value={category}
+									options={categoryOptions}
+									onChange={setCategory}
+									ariaLabel="Category"
+								/>
+							</div>
+							<div>
+								<label className="block text-sm font-medium mb-1">
+									Save path (optional)
+								</label>
+								<input
+									value={savePath}
+									onChange={(e) =>
+										setSavePath(e.target.value)
+									}
+									placeholder="/downloads/movies"
+									className="w-full px-3 py-2 rounded-lg bg-background border border-border focus:border-primary/50 focus:outline-none text-sm"
+								/>
+							</div>
+						</div>
+					)}
 					{meshWarning && (
 						<div className="rounded-lg border border-destructive/50 bg-destructive/10 p-3 text-sm">
 							<p className="flex items-center gap-2 font-medium text-destructive mb-1">

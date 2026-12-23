@@ -1187,6 +1187,15 @@ def gpuModel(path: str, idsFiles: tuple = PCI_IDS_FILES) -> Optional[str]:
     return None
 
 
+def gpuTitle(vendor: str, path: str, model: Optional[str] = None) -> Optional[str]:
+    """The GPU's model with the vendor in front once, such as Intel Arc A770. None when the model is unknown."""
+    model = model or gpuModel(path)
+    if not model:
+        return None
+    label = VENDOR_LABELS[vendor]
+    return model if model.lower().startswith(label.lower()) else f"{label} {model}"
+
+
 def gpuPreference(node: RenderNode) -> tuple:
     """Sort key putting graphics cards before built-in graphics, then more graphics memory first."""
     return (node.integrated is True, -(node.memoryBytes or 0))

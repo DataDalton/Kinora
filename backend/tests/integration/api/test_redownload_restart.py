@@ -39,7 +39,9 @@ async def _assertRestarted(pool) -> None:
 
 
 @pytest.mark.parametrize("previous", ["completed", "failed", "removed"])
-async def test_manual_add_of_a_known_hash_restarts_tracking(systemAdminClient, fakeClient, pool, movie, previous):
+async def test_manual_add_of_a_known_hash_restarts_tracking(
+    systemAdminClient, fakeClient, pool, movie, rootFolders, previous
+):
     await _finishedHistory(pool, movie, previous)
     response = await systemAdminClient.post(
         "/downloads/add", json={"url": MAGNET, "media_type": "movie", "media_id": movie}
@@ -68,7 +70,7 @@ async def test_search_download_of_a_known_hash_restarts_tracking(
     await _assertRestarted(pool)
 
 
-async def test_a_download_still_active_keeps_its_state(systemAdminClient, fakeClient, pool, movie):
+async def test_a_download_still_active_keeps_its_state(systemAdminClient, fakeClient, pool, movie, rootFolders):
     await pool.execute(
         "INSERT INTO download_history (torrent_hash, media_type, media_id, torrent_title, indexer, status, progress) "
         "VALUES ($1, 'movie', $2, 'Active', 'YTS', 'processing', 1.0)",

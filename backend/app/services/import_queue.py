@@ -28,8 +28,9 @@ async def queue_unmatched_file(
     media_type: str,
     media_id: int,
     root_folder_id: Optional[int],
+    reason: Optional[str] = None,
 ) -> None:
-    """Insert a file into the import queue if not already present."""
+    """Insert a file into the import queue if not already present, with why it was not imported."""
     try:
         size = os.path.getsize(file_path) if os.path.exists(file_path) else None
     except OSError:
@@ -39,9 +40,9 @@ async def queue_unmatched_file(
         """
         INSERT INTO import_queue (
             torrent_hash, torrent_name, file_path, size, media_type, media_id,
-            root_folder_id, status
+            root_folder_id, error_message, status
         )
-        SELECT $1, $2, $3, $4, $5, $6, $7, 'pending'
+        SELECT $1::varchar, $2::text, $3::text, $4::bigint, $5::varchar, $6::integer, $7::integer, $8::text, 'pending'
         WHERE NOT EXISTS (
             SELECT 1 FROM import_queue WHERE torrent_hash = $1 AND file_path = $3
         )
@@ -53,6 +54,7 @@ async def queue_unmatched_file(
         media_type,
         media_id,
         root_folder_id,
+        reason,
     )
 
 

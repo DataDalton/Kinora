@@ -78,6 +78,8 @@ export interface Torrent {
 	up_limit: number;
 	last_activity: number | null;
 	tracker: string | null;
+	// Whether a download of a library title made no progress for the stall timeout, or failed.
+	stalled: boolean;
 	// Merged Kinora history context
 	media_id: number | null;
 	media_type: string | null;

@@ -810,6 +810,7 @@ function ShareControls({
 	const queryClient = useQueryClient();
 	const [copied, setCopied] = useState(false);
 	const share = useMutation({
+		meta: { inlineError: true },
 		mutationFn: (shared: boolean) => shareYearReview(review.year, shared),
 		onSuccess: (next) =>
 			queryClient.setQueryData(queryKey, (current?: Review) =>

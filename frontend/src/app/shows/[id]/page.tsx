@@ -10,6 +10,7 @@ import { apiErrorMessage } from "@/lib/apiError";
 import { api } from "@/lib/api";
 import { invalidateMediaItem, showSeasonsKey } from "@/lib/mediaQueries";
 import PageHeader from "@/components/PageHeader";
+import { isMissing, LoadError } from "@/components/ListState";
 import {
 	DETAIL_LAYOUT_CLASS,
 	DETAIL_PANELS_CLASS,
@@ -134,7 +135,13 @@ export default function ShowDetailPage() {
 	const [showFixMatch, setShowFixMatch] = useState(false);
 	const { canManage: canManageMedia, hasPermission } = usePermissions();
 
-	const { data: show, isLoading: showLoading } = useQuery({
+	const {
+		data: show,
+		isLoading: showLoading,
+		error: showError,
+		refetch: refetchShow,
+		isFetching: showFetching,
+	} = useQuery({
 		queryKey: ["show", showId],
 		queryFn: async () => {
 			const response = await api.get(`/shows/${showId}`);
@@ -182,6 +189,10 @@ export default function ShowDetailPage() {
 	});
 
 	const refreshMetadataMutation = useMutation({
+		meta: {
+			successMessage: "Metadata refreshed",
+			errorTitle: "Couldn't refresh the metadata",
+		},
 		mutationFn: async () => {
 			const response = await api.post(
 				`/shows/${showId}/refresh-metadata`,
@@ -197,6 +208,10 @@ export default function ShowDetailPage() {
 	});
 
 	const rescanFilesMutation = useMutation({
+		meta: {
+			successMessage: "Files scanned again",
+			errorTitle: "Couldn't scan the files",
+		},
 		mutationFn: async () => {
 			const response = await api.post(`/shows/${showId}/rescan`);
 			return response.data;
@@ -207,6 +222,10 @@ export default function ShowDetailPage() {
 	});
 
 	const deleteShowMutation = useMutation({
+		meta: {
+			successMessage: "Removed from your library",
+			errorTitle: "Couldn't remove the show",
+		},
 		mutationFn: async (deleteFiles: boolean) => {
 			const response = await api.delete(
 				`/shows/${showId}/delete?delete_files=${deleteFiles}`,
@@ -311,29 +330,43 @@ export default function ShowDetailPage() {
 	}
 
 	if (!show) {
+		const loadFailed = showError !== null && !isMissing(showError);
 		return (
 			<div className="min-h-screen">
 				<PageHeader
-					title="Not Found"
-					description="Show not found"
+					title={loadFailed ? "Show" : "Not Found"}
+					description={
+						loadFailed
+							? "The show could not be loaded"
+							: "Show not found"
+					}
 					gradientFrom="green-600/10"
 					gradientVia="teal-600/10"
 					gradientTo="cyan-600/10"
 					width="wide"
 				/>
 				<div className={`${pageWidthClass("wide")} py-8`}>
-					<div className="text-center py-12">
-						<p className="text-muted-foreground mb-4">
-							Show not found
-						</p>
-						<Link
-							href="/shows"
-							className="inline-flex items-center gap-2 px-6 py-3 bg-primary text-primary-foreground rounded-lg hover:opacity-90 transition font-medium"
-						>
-							<ArrowLeft className="w-5 h-5" />
-							Back to Shows
-						</Link>
-					</div>
+					{loadFailed ? (
+						<LoadError
+							what="this show"
+							error={showError}
+							onRetry={() => refetchShow()}
+							isRetrying={showFetching}
+						/>
+					) : (
+						<div className="text-center py-12">
+							<p className="text-muted-foreground mb-4">
+								Show not found
+							</p>
+							<Link
+								href="/shows"
+								className="inline-flex items-center gap-2 px-6 py-3 bg-primary text-primary-foreground rounded-lg hover:opacity-90 transition font-medium"
+							>
+								<ArrowLeft className="w-5 h-5" />
+								Back to Shows
+							</Link>
+						</div>
+					)}
 				</div>
 			</div>
 		);

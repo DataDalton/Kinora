@@ -11,7 +11,9 @@ import com.kinora.tv.RecordedIds.TRACK_ONE
 import com.kinora.tv.RecordedIds.TRACK_TWO
 import com.kinora.tv.await
 import com.kinora.tv.core.api.KinoraJson
+import com.kinora.tv.core.model.CardProgress
 import com.kinora.tv.core.model.WatchDetail
+import com.kinora.tv.core.model.WatchNext
 import com.kinora.tv.fixture
 import com.kinora.tv.player.PlayQueue
 import com.kinora.tv.player.PlayerRequest
@@ -58,10 +60,21 @@ class DetailViewModelTest {
     }
 
     @Test
+    fun aFullyWatchedSeriesPlaysAgainFromItsFirstEpisode() {
+        val done = detail("watch_item_show").copy(next = null, again = WatchNext("episode", EPISODE_ONE, "S1E1"))
+        val again = DetailViewModel.playActions(done).single()
+        assertEquals("Play again", again.label)
+        assertEquals(PlayerRequest("episode", EPISODE_ONE, 0.0), again.request)
+    }
+
+    @Test
     fun episodesResumeUnlessFinished() {
-        assertEquals(0.0, DetailViewModel.startFor(true, 2500.0)!!, 0.0)
-        assertEquals(120.0, DetailViewModel.startFor(false, 120.0)!!, 0.0)
-        assertNull(DetailViewModel.startFor(null, null))
+        assertEquals(0.0, DetailViewModel.startFor(CardProgress(2500.0, 2600.0, true))!!, 0.0)
+        assertEquals(120.0, DetailViewModel.startFor(CardProgress(120.0, 2600.0, false))!!, 0.0)
+        // A watched episode played again continues, and one barely started begins again.
+        assertEquals(120.0, DetailViewModel.startFor(CardProgress(120.0, 2600.0, true))!!, 0.0)
+        assertEquals(0.0, DetailViewModel.startFor(CardProgress(59.0, 2600.0, false))!!, 0.0)
+        assertNull(DetailViewModel.startFor(null))
         assertEquals("1:02:03", DetailViewModel.formatClock(3723.0))
     }
 

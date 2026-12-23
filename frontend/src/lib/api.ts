@@ -5,7 +5,7 @@ const API_URL =
 	process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api/v1";
 
 // No default Content-Type. axios sends plain objects as JSON and lets the browser set the
-// multipart boundary for FormData bodies such as backup restores and settings imports.
+// multipart boundary for FormData bodies such as backup restores.
 export const api = axios.create({
 	baseURL: API_URL,
 });
@@ -97,6 +97,13 @@ type RetriableConfig = InternalAxiosRequestConfig & {
 api.interceptors.response.use(
 	(response) => response,
 	async (error) => {
+		// A request for a file gets its error as a file too, so its JSON is read back first.
+		if (error.response?.data instanceof Blob) {
+			error.response.data = await error.response.data
+				.text()
+				.then(JSON.parse)
+				.catch(() => undefined);
+		}
 		// Replaces the generic "Request failed with status code N" so any handler that
 		// shows error.message shows the server's reason instead.
 		const detail = serverDetail(error.response?.data);

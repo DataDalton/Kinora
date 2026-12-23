@@ -45,6 +45,7 @@ import com.kinora.tv.core.model.QuoteResults
 import com.kinora.tv.core.model.RatingAnswer
 import com.kinora.tv.core.model.ReviewShare
 import com.kinora.tv.core.model.SelectProfileRequest
+import com.kinora.tv.core.model.SeriesMark
 import com.kinora.tv.core.model.ShowPreferences
 import com.kinora.tv.core.model.SimilarTitles
 import com.kinora.tv.core.model.SoundtrackAlbums
@@ -150,6 +151,12 @@ class KinoraApi(private val transport: ApiTransport) {
     suspend fun setWatched(mediaType: String, mediaId: Long, watched: Boolean) {
         val body = transport.jsonBody(WatchedMark.serializer(), WatchedMark(mediaType, mediaId, watched))
         transport.send(Request.Builder().url(transport.url("playback", "watched")).post(body).build())
+    }
+
+    /** Marks many episodes of a series watched or unwatched. Episodes that have not aired stay as they are. */
+    suspend fun setSeriesWatched(mark: SeriesMark) {
+        val body = transport.jsonBody(SeriesMark.serializer(), mark)
+        transport.send(Request.Builder().url(transport.url("playback", "watched", "series")).post(body).build())
     }
 
     // Pick something

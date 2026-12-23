@@ -15,6 +15,7 @@ import {
 	type PlayerSettingsPatch,
 } from "./playerSettings";
 import { DEFAULT_STILL_WATCHING_AFTER } from "../playback/markers";
+import { resumePercent } from "../playback/resume";
 import type { Bookmark, Clip } from "./playerExtras";
 
 export type CardMediaType =
@@ -195,6 +196,8 @@ export interface WatchDetail {
 	artist: string | null;
 	progress: CardProgress | null;
 	next: WatchNext | null;
+	// The first episode of a show with nothing left to watch. Absent from older servers.
+	again?: WatchNext | null;
 	collections: WatchCollectionRef[];
 	playable: boolean;
 	inLibrary: boolean;
@@ -437,6 +440,8 @@ export interface ViewerProfile {
 	// HH:MM in the server's time zone.
 	bedtimeStart: string | null;
 	bedtimeEnd: string | null;
+	// Minutes counted against dailyMinutes today. Only the active profile has it.
+	minutesWatchedToday?: number;
 	autoplayNext: boolean;
 	// Jump past intros and recaps, and past credits, without pressing the skip button.
 	autoSkipIntro: boolean;
@@ -545,13 +550,11 @@ export function cardDetailHref(card: WatchCard): string | null {
 	return null;
 }
 
-// Share of the item watched, from 0 to 100, or null when nothing is saved.
+// Share of the item played, from 0 to 100, or null when there is nothing to continue.
 export function progressPercent(
 	progress: CardProgress | WatchProgress | null | undefined,
 ): number | null {
-	if (!progress || progress.watched || progress.duration <= 0) return null;
-	if (progress.position <= 0) return null;
-	return Math.min((progress.position / progress.duration) * 100, 100);
+	return resumePercent(progress);
 }
 
 function numberOr(value: unknown, fallback: number | null): number | null {
@@ -597,6 +600,9 @@ export function normalizeProfile(raw: Raw): ViewerProfile {
 		),
 		bedtimeStart: shortTime(field(raw, "bedtimeStart", "bedtime_start")),
 		bedtimeEnd: shortTime(field(raw, "bedtimeEnd", "bedtime_end")),
+		...(typeof raw.minutesWatchedToday === "number"
+			? { minutesWatchedToday: raw.minutesWatchedToday }
+			: {}),
 		autoplayNext: field(raw, "autoplayNext", "autoplay_next") !== false,
 		autoSkipIntro: Boolean(field(raw, "autoSkipIntro", "auto_skip_intro")),
 		autoSkipCredits: Boolean(
@@ -797,6 +803,7 @@ export async function getWatchDetail(
 		artist: stringOr(field(raw, "artist", "artistName")),
 		progress: (raw.progress as CardProgress | null) ?? null,
 		next: (raw.next as WatchNext | null) ?? null,
+		again: (raw.again as WatchNext | null) ?? null,
 		collections: listOf<Raw>(raw.collections).map((entry) => ({
 			id: Number(entry.id),
 			name: String(entry.name ?? entry.title ?? ""),

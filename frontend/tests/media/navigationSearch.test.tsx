@@ -57,7 +57,7 @@ beforeEach(() => {
 			});
 		}
 		if (url === "/media-types/")
-			return Promise.resolve({ data: { scopes: [] } });
+			return Promise.resolve({ data: { scopes: [], media_types: [] } });
 		return Promise.resolve({ data: {} });
 	});
 });

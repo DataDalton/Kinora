@@ -289,6 +289,14 @@ export default function MediaDetailModal({
 			onClose();
 			setShowAddModal(false);
 		},
+		// The interactive search shows the error of the add it asked for itself.
+		onError: (error) => {
+			if (deferredAddRef.current) return;
+			toast.error("Couldn't add this title", {
+				media: toastMedia(),
+				description: apiErrorMessage(error, "Try again."),
+			});
+		},
 	});
 
 	// Build the add payload from the current selections. Used both by the plain add and by

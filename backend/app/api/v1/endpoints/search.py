@@ -6,7 +6,7 @@ from pydantic import BaseModel
 import asyncpg
 from app.api.v1.endpoints.auth import get_current_user, check_media_permission
 from app.schemas.user import User
-from app.services import download_episodes
+from app.services import download_episodes, download_folder
 from app.services.media_status import DOWNLOAD_RESTART_SQL
 from app.services import media_types
 from app.db import get_db, get_pool, get_statement_db
@@ -23,7 +23,6 @@ from app.services import release_trust
 from app.services.indexers.extto import extto_indexer
 from app.services.indexers import search_context
 from app.services.indexers.custom import registry as custom_indexers
-from app.services.folder_selector import folderSelector
 from app.services import release_vocab
 
 router = APIRouter()
@@ -45,20 +44,6 @@ class InteractiveSearchRequest(BaseModel):
     # Profile whose safety template marks which results it allows. Falls back to the
     # media item's profile, then to allowing everything.
     profile_id: Optional[int] = None
-
-
-async def _downloadRecordTarget(conn: asyncpg.Connection, mediaType: str, mediaId: Optional[int]):
-    """
-    The media type and id a download is recorded under. A track is recorded as its album,
-    the way the import and the album's download history expect, and other types as given.
-    """
-    recordAs = media_types.downloadType(mediaType)
-    if recordAs is None or recordAs.key == mediaType or mediaId is None:
-        return mediaType, mediaId
-    if mediaType == media_types.TRACK.key:
-        albumId = await conn.fetchval("SELECT album_id FROM tracks WHERE id = $1", mediaId)
-        return recordAs.key, albumId
-    return mediaType, mediaId
 
 
 class DownloadReleaseRequest(BaseModel):
@@ -88,7 +73,7 @@ class DownloadReleaseRequest(BaseModel):
     confirmed_mesh_warning: bool = False
 
 
-async def _apply_manual_download_state(conn, data, profile):
+async def _apply_manual_download_state(conn, data, profile, mediaId):
     """
     After a manual download: mark the item downloading (prevents the background searcher from
     double-downloading) and set the satisfied/keep-monitoring default from whether the release
@@ -100,7 +85,7 @@ async def _apply_manual_download_state(conn, data, profile):
 
     await conn.execute(
         f"UPDATE {table} SET status = 'downloading', updated_at = NOW() WHERE id = $1",
-        data.media_id,
+        mediaId,
     )
 
     meets = None
@@ -129,7 +114,7 @@ async def _apply_manual_download_state(conn, data, profile):
         await conn.execute(
             f"UPDATE {table} SET upgrade_allowed = $1 WHERE id = $2",
             monitoring,
-            data.media_id,
+            mediaId,
         )
     return meets, monitoring
 
@@ -1223,9 +1208,9 @@ async def download_release(
         # Each statement takes a pool connection only while it runs, so none is held while
         # qBittorrent adds the torrent and answers for it.
         db = await get_pool()
-        # The item table and the root folder type for the media type
         tableName = media_types.itemTable(data.media_type)
-        folderMediaType = media_types.scopeOf(data.media_type) if tableName else None
+        # A track downloads as its album, whose folder, profile and history it uses.
+        recordType, recordId = await download_folder.recordTarget(db, data.media_type, data.media_id)
 
         # Get media item's assigned folder and profile
         mediaRootFolderId = None
@@ -1233,7 +1218,7 @@ async def download_release(
 
         if tableName and data.media_id:
             mediaRow = await db.fetchrow(
-                f"SELECT root_folder_id, media_profile_id FROM {tableName} WHERE id = $1", data.media_id
+                f"SELECT root_folder_id, media_profile_id FROM {tableName} WHERE id = $1", recordId
             )
             if mediaRow:
                 mediaRootFolderId = mediaRow.get("root_folder_id")
@@ -1244,52 +1229,13 @@ async def download_release(
                     if profileRow:
                         profile = MediaProfile.from_row(dict(profileRow))
 
-        # Determine which folder to use:
-        # 1. User override from request
-        # 2. Media item's assigned folder
-        # 3. Auto-select based on rules
-        overrideFolderId = data.root_folder_id or mediaRootFolderId
-
-        # Select folder using folder selector service
-        folder = await folderSelector.selectFolder(
-            db, mediaType=folderMediaType or data.media_type, overrideFolderId=overrideFolderId
+        folder = await download_folder.requireDownloadFolder(
+            db, data.media_type, mediaRootFolderId, data.root_folder_id, data.size
         )
 
-        if not folder:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"No active root folder configured for {data.media_type}",
-            )
-
-        # Check folder health before using
-        if folder.get("health_status") == "error":
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail=f"Root folder '{folder['name']}' is unhealthy: {folder.get('health_message', 'Unknown error')}",
-            )
-
-        # Free-space preflight. Refuses the download when the release would push the
-        # download folder below the minimum free space the disk-space rule keeps.
-        from app.services.automation_settings import BYTES_PER_GB, loadAutomation
-        from app.services.seeding_rules import hasFreeSpace, minFreeLabel
-
-        automation = await loadAutomation(db)
-        if data.size and not hasFreeSpace(folder["download_path"], automation, data.size):
-            raise HTTPException(
-                status_code=status.HTTP_507_INSUFFICIENT_STORAGE,
-                detail=(
-                    f"Not enough free space in '{folder['name']}' for this release "
-                    f"(needs {data.size // BYTES_PER_GB} GB, keeping {minFreeLabel(automation)} free)"
-                ),
-            )
-
-        if await hash_blocklist.isHashBlocked(
+        await hash_blocklist.requireUnblocked(
             db, hash_blocklist.infoHashFromSource(data.magnet_link), data.media_type, data.media_id
-        ):
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail="This torrent is blocklisted because it failed validation before",
-            )
+        )
 
         # A torrent mesh members reported as malware needs the user's confirmation.
         from app.services.mesh import reports as mesh_reports
@@ -1329,8 +1275,6 @@ async def download_release(
         )
 
         # Record in download_history with folder assignment and manual download mode. The
-        # A track downloads as its album, which the import and the album's history read.
-        recordType, recordId = await _downloadRecordTarget(db, data.media_type, data.media_id)
         # magnet/.torrent source and info hash are stored so it can be re-added later.
         await db.execute(
             f"""
@@ -1389,7 +1333,7 @@ async def download_release(
         # Fix double-download: mark the item as downloading so the background searcher
         # does not download it again. Also set the satisfied/keep-monitoring default from
         # whether the downloaded release meets the profile.
-        meetsProfile, monitoringMode = await _apply_manual_download_state(db, data, profile)
+        meetsProfile, monitoringMode = await _apply_manual_download_state(db, data, profile, recordId)
 
         # Validate immediately after adding. An item with no profile is checked with the
         # built-in default rules, so no manual download skips validation.

@@ -11,26 +11,41 @@ export interface LicenceTimes {
 	refreshAfter: number;
 }
 
-export function licenceTimes(licence: string | null): LicenceTimes | null {
-	if (!licence) return null;
-	const body = licence.split(".")[0];
+interface LicenceClaims {
+	exp?: unknown;
+	refreshAfter?: unknown;
+	p?: unknown;
+}
+
+function claimsOf(licence: string | null): LicenceClaims | null {
+	const body = licence?.split(".")[0];
 	if (!body) return null;
 	try {
 		const padded = body + "=".repeat((4 - (body.length % 4)) % 4);
-		const claims = JSON.parse(
+		return JSON.parse(
 			atob(padded.replace(/-/g, "+").replace(/_/g, "/")),
-		) as { exp?: unknown; refreshAfter?: unknown };
-		if (typeof claims.exp !== "number") return null;
-		return {
-			expiresAt: claims.exp,
-			refreshAfter:
-				typeof claims.refreshAfter === "number"
-					? claims.refreshAfter
-					: claims.exp,
-		};
+		) as LicenceClaims;
 	} catch {
 		return null;
 	}
+}
+
+export function licenceTimes(licence: string | null): LicenceTimes | null {
+	const claims = claimsOf(licence);
+	if (typeof claims?.exp !== "number") return null;
+	return {
+		expiresAt: claims.exp,
+		refreshAfter:
+			typeof claims.refreshAfter === "number"
+				? claims.refreshAfter
+				: claims.exp,
+	};
+}
+
+// The viewer profile a licence was given to.
+export function licenceProfileId(licence: string | null): number | null {
+	const profileId = claimsOf(licence)?.p;
+	return typeof profileId === "number" ? profileId : null;
 }
 
 export function nowSeconds(): number {
@@ -52,6 +67,17 @@ export function playRefusal(
 	const times = licenceTimes(download.licence);
 	if (!times || now >= times.expiresAt) return { kind: "expired" };
 	return null;
+}
+
+// Whether a refused licence can still be granted later. Signing in again or getting the
+// permission back does that. A download removed from the device list stays refused.
+export function canRecover(download: LocalDownload): boolean {
+	return (
+		!!download.refusal &&
+		!!download.licence &&
+		download.refusalReason !== "removed" &&
+		download.refusalReason !== "invalid"
+	);
 }
 
 export function needsRefresh(

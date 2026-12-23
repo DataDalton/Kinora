@@ -22,7 +22,7 @@ from app.services.indexers.extto import extto_indexer
 from app.services.indexers import search_context
 from app.services.indexers.custom import registry as custom_indexers
 from app.services.media_profile import MediaProfile, media_profile_service
-from app.services import music_quality, release_vocab, seeding_rules
+from app.services import music_quality, release_vocab, seeding_rules, storage_notices
 from app.services import release_index
 from app.services import search_log
 from app.services.mesh import convergence, titles
@@ -342,16 +342,16 @@ async def _load_match_target(conn, media_type, media_id, query, episode_target=N
     cannot be loaded, which leaves selection unchanged.
     """
     from app.db import get_pool
-    from app.services import release_matching
+    from app.services import release_matching, release_titles
 
     if not media_id or media_type not in ("movie", "show", "anime", "album"):
         return None
     sql = {
-        "movie": "SELECT title, original_title, release_date AS item_date, metadata, tmdb_id AS external_id FROM movies WHERE id = $1",
-        "show": "SELECT title, original_title, first_air_date AS item_date, metadata, tmdb_id AS external_id FROM shows WHERE id = $1",
-        "anime": "SELECT title, original_title, release_date AS item_date, metadata, anilist_id AS external_id FROM anime WHERE id = $1",
+        "movie": "SELECT id, title, original_title, release_date AS item_date, metadata, tmdb_id AS external_id FROM movies WHERE id = $1",
+        "show": "SELECT id, title, original_title, first_air_date AS item_date, metadata, tmdb_id, tmdb_id AS external_id FROM shows WHERE id = $1",
+        "anime": "SELECT id, title, original_title, release_date AS item_date, metadata, format, anilist_id, anilist_id AS external_id FROM anime WHERE id = $1",
         "album": (
-            "SELECT a.title, NULL AS original_title, a.release_date AS item_date, NULL::jsonb AS metadata, "
+            "SELECT a.id, a.title, NULL AS original_title, a.release_date AS item_date, NULL::jsonb AS metadata, "
             "ar.name AS artist, a.deezer_id AS external_id FROM albums a LEFT JOIN artists ar ON ar.id = a.artist_id WHERE a.id = $1"
         ),
     }[media_type]
@@ -369,16 +369,9 @@ async def _load_match_target(conn, media_type, media_id, query, episode_target=N
         return None
     if not row:
         return None
-    metadata = row["metadata"]
-    if isinstance(metadata, str):
-        try:
-            import json
-
-            metadata = json.loads(metadata)
-        except ValueError:
-            metadata = None
-    titles = [row["title"], row["original_title"]] + release_matching.alternativeTitles(metadata)
-    titles = list(dict.fromkeys(t for t in titles if t))
+    if media_type in ("show", "anime"):
+        row = await release_titles.ensureTitles(conn if conn is not None else await get_pool(), media_type, row)
+    titles = release_titles.knownTitles(row)
     season, episode = release_matching.seasonEpisodeFromQuery(query)
     absoluteEpisode = None
     singleEpisode = False
@@ -398,6 +391,7 @@ async def _load_match_target(conn, media_type, media_id, query, episode_target=N
         singleEpisode=singleEpisode,
         episodes=episodes,
         artist=row["artist"] if media_type == "album" else None,
+        animeFormat=row["format"] if media_type == "anime" else None,
         mediaKey=convergence.mediaKeyFor(media_type, row["external_id"]),
     )
 
@@ -1259,6 +1253,9 @@ class SearchEngine:
                     print(
                         f"Skipping {best_release.title}. The download folder would drop below the minimum free space"
                     )
+                    if search_stats is not None:
+                        search_stats["no_room"] = True
+                    await storage_notices.noteNoRoom(history_conn, folder, best_release.size, best_release.title)
                     return None
                 if folder:
                     save_path = folder["download_path"]
@@ -1719,6 +1716,9 @@ class SearchEngine:
                     print(
                         f"Skipping {best_release.title}. The download folder would drop below the minimum free space"
                     )
+                    if search_stats is not None:
+                        search_stats["no_room"] = True
+                    await storage_notices.noteNoRoom(history_conn, folder, best_release.size, best_release.title)
                     return None
                 if folder:
                     save_path = folder["download_path"]

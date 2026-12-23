@@ -2,7 +2,7 @@
 // public/sw-offline.js opens the same database with the same layout, so a change here
 // belongs there too.
 
-import type { DownloadQuality } from "../api/offline";
+import type { DownloadQuality, LicenceRefusal } from "../api/offline";
 import type { PlaybackMediaType } from "../api/playback";
 
 export const OFFLINE_DB_NAME = "kinora-offline";
@@ -33,6 +33,8 @@ export interface LocalSubtitle {
 export interface LocalDownload {
 	id: number;
 	sessionId: string;
+	// The viewer profile that asked for it. Records from older versions name it in the licence.
+	profileId?: number;
 	mediaType: PlaybackMediaType;
 	mediaId: number;
 	quality: DownloadQuality;
@@ -52,8 +54,10 @@ export interface LocalDownload {
 	fileUrl: string | null;
 	subtitles: LocalSubtitle[];
 	licence: string | null;
-	// Set once a licence refresh was refused. The download no longer plays.
+	// Set once a licence refresh was refused. The download does not play until a later refresh
+	// is granted, such as after signing in again.
 	refusal: string | null;
+	refusalReason?: LicenceRefusal | null;
 	error: string | null;
 	createdAt: number;
 	storedAt: number | null;

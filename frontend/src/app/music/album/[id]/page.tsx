@@ -7,6 +7,7 @@ import { useParams, useRouter } from "next/navigation";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import PageHeader from "@/components/PageHeader";
+import { isMissing, LoadError } from "@/components/ListState";
 import {
 	DETAIL_LAYOUT_CLASS,
 	DETAIL_PANELS_CLASS,
@@ -124,7 +125,13 @@ export default function AlbumDetailPage() {
 	const currentlyPlaying = preview.playingId;
 	const { volume, currentTime, duration } = preview;
 
-	const { data: album, isLoading: albumLoading } = useQuery({
+	const {
+		data: album,
+		isLoading: albumLoading,
+		error: albumError,
+		refetch: refetchAlbum,
+		isFetching: albumFetching,
+	} = useQuery({
 		queryKey: ["album", albumId],
 		queryFn: async () => {
 			const response = await api.get(`/music/albums/${albumId}`);
@@ -167,6 +174,10 @@ export default function AlbumDetailPage() {
 	});
 
 	const addTracksMutation = useMutation({
+		meta: {
+			successMessage: "Tracks added",
+			errorTitle: "Couldn't add the tracks",
+		},
 		mutationFn: async () => {
 			const response = await api.post(
 				`/music/albums/${albumId}/add-tracks`,
@@ -180,6 +191,11 @@ export default function AlbumDetailPage() {
 	});
 
 	const searchDownloadMutation = useMutation({
+		meta: {
+			successMessage:
+				"Search started. A download begins when a release is found.",
+			errorTitle: "Couldn't start the search",
+		},
 		mutationFn: async () => {
 			const response = await api.post(
 				`/music/albums/${albumId}/search-download`,
@@ -192,6 +208,9 @@ export default function AlbumDetailPage() {
 	});
 
 	const toggleMonitoredMutation = useMutation({
+		meta: {
+			errorTitle: "Couldn't change monitoring",
+		},
 		mutationFn: async (monitored: boolean) => {
 			const response = await api.put(`/music/albums/${albumId}`, {
 				monitored,
@@ -204,6 +223,10 @@ export default function AlbumDetailPage() {
 	});
 
 	const refreshMetadataMutation = useMutation({
+		meta: {
+			successMessage: "Metadata refreshed",
+			errorTitle: "Couldn't refresh the metadata",
+		},
 		mutationFn: async () => {
 			const response = await api.post(
 				`/music/albums/${albumId}/refresh-metadata`,
@@ -216,6 +239,10 @@ export default function AlbumDetailPage() {
 	});
 
 	const deleteAlbumMutation = useMutation({
+		meta: {
+			successMessage: "Removed from your library",
+			errorTitle: "Couldn't remove the album",
+		},
 		mutationFn: async (deleteFiles: boolean) => {
 			const response = await api.delete(
 				`/music/albums/${albumId}/delete?delete_files=${deleteFiles}`,
@@ -337,29 +364,43 @@ export default function AlbumDetailPage() {
 	}
 
 	if (!album) {
+		const loadFailed = albumError !== null && !isMissing(albumError);
 		return (
 			<div className="min-h-screen">
 				<PageHeader
-					title="Not Found"
-					description="Album not found"
+					title={loadFailed ? "Album" : "Not Found"}
+					description={
+						loadFailed
+							? "The album could not be loaded"
+							: "Album not found"
+					}
 					gradientFrom="purple-600/10"
 					gradientVia="pink-600/10"
 					gradientTo="rose-600/10"
 					width="wide"
 				/>
 				<div className={`${pageWidthClass("wide")} py-8`}>
-					<div className="text-center py-12">
-						<p className="text-muted-foreground mb-4">
-							Album not found
-						</p>
-						<Link
-							href="/music"
-							className="inline-flex items-center gap-2 px-6 py-3 bg-primary text-primary-foreground rounded-lg hover:opacity-90 transition font-medium"
-						>
-							<ArrowLeft className="w-5 h-5" />
-							Back to Music
-						</Link>
-					</div>
+					{loadFailed ? (
+						<LoadError
+							what="this album"
+							error={albumError}
+							onRetry={() => refetchAlbum()}
+							isRetrying={albumFetching}
+						/>
+					) : (
+						<div className="text-center py-12">
+							<p className="text-muted-foreground mb-4">
+								Album not found
+							</p>
+							<Link
+								href="/music"
+								className="inline-flex items-center gap-2 px-6 py-3 bg-primary text-primary-foreground rounded-lg hover:opacity-90 transition font-medium"
+							>
+								<ArrowLeft className="w-5 h-5" />
+								Back to Music
+							</Link>
+						</div>
+					)}
 				</div>
 			</div>
 		);

@@ -7,13 +7,24 @@ import {
 	useQueryClient,
 } from "@tanstack/react-query";
 import { api } from "@/lib/api";
-import { Search, Plus, Upload, Check, LayoutGrid, Layers } from "lucide-react";
+import {
+	Search,
+	Plus,
+	Upload,
+	Check,
+	LayoutGrid,
+	Layers,
+	Film,
+} from "lucide-react";
 import Link from "next/link";
 import Image from "next/image";
 import LibraryImportModal from "@/components/LibraryImportModal";
 import { usePermissions } from "@/contexts/PermissionContext";
 import PageHeader from "@/components/PageHeader";
 import BulkSelectionToolbar from "@/components/BulkSelectionToolbar";
+import { EmptyState, LoadError } from "@/components/ListState";
+import { useBulkSelection } from "@/hooks/useBulkSelection";
+import { loadMatchingItems, type ListParams } from "@/lib/librarySelection";
 import { MediaStatusBadge } from "@/components/StatusBadge";
 import { pageWidthClass, posterGridStyle } from "@/lib/pageLayout";
 import GenreFilter, { useGenreFilter } from "@/components/GenreFilter";
@@ -197,12 +208,25 @@ export default function MoviesPage() {
 	// Library import scans server folders, so the backend allows it for admins only.
 	const { isAdmin, canManage } = usePermissions();
 	const canBulkManage = canManage("movies");
-	const [isSelectionMode, setIsSelectionMode] = useState(false);
-	const [selectedIds, setSelectedIds] = useState<number[]>([]);
+	const {
+		isSelectionMode,
+		selectedIds,
+		setSelectedIds,
+		toggleItem: handleToggleSelection,
+		toggleSelectionMode,
+		leaveSelection,
+	} = useBulkSelection();
 	const [groupByCollection, setGroupByCollection] = useState(true);
 	const queryClient = useQueryClient();
 
-	const { data, isLoading } = useQuery({
+	// What the search, status and genre filters ask the server for, the same on every page.
+	const filters: ListParams = {};
+	if (statusFilter !== "all") filters.status = statusFilter;
+	if (searchTerm) filters.search = searchTerm;
+	if (genreFilter.length > 0) filters.genre = genreFilter;
+	const isFiltered = Object.keys(filters).length > 0;
+
+	const { data, isLoading, isError, error, isFetching, refetch } = useQuery({
 		queryKey: [
 			"movies",
 			page,
@@ -212,19 +236,10 @@ export default function MoviesPage() {
 			groupByCollection,
 		],
 		queryFn: async ({ signal }) => {
-			const params: any = { page, limit: 20 };
+			const params: ListParams = { ...filters, page, limit: 20 };
 			// A grouped page holds whole collections, so none is split over two pages.
 			if (groupByCollection) {
 				params.group_collections = true;
-			}
-			if (statusFilter !== "all") {
-				params.status = statusFilter;
-			}
-			if (searchTerm) {
-				params.search = searchTerm;
-			}
-			if (genreFilter.length > 0) {
-				params.genre = genreFilter;
 			}
 			const response = await api.get("/movies", {
 				params,
@@ -240,7 +255,9 @@ export default function MoviesPage() {
 	// The server filters by title and status, so the page holds only matching rows.
 	const filteredMovies: Movie[] = data?.movies || [];
 
+	// Grouped pages count collections, so the movies themselves are counted separately.
 	const totalItems = data?.total || 0;
+	const movieTotal = data?.movie_total ?? totalItems;
 	const limit = 20;
 	const totalPages = totalItems > 0 ? Math.ceil(totalItems / limit) : 1;
 
@@ -308,37 +325,9 @@ export default function MoviesPage() {
 		return { collections, standalone };
 	};
 
-	const handleToggleSelection = (movieId: number) => {
-		setSelectedIds((prev) =>
-			prev.includes(movieId)
-				? prev.filter((id) => id !== movieId)
-				: [...prev, movieId],
-		);
-	};
-
-	const handleSelectAll = () => {
-		setSelectedIds(filteredMovies.map((m: Movie) => m.id));
-	};
-
-	const handleDeselectAll = () => {
-		setSelectedIds([]);
-	};
-
-	const handleSelectionModeToggle = () => {
-		setIsSelectionMode(!isSelectionMode);
-		if (isSelectionMode) {
-			setSelectedIds([]);
-		}
-	};
-
 	const handleOperationComplete = () => {
-		setIsSelectionMode(false);
-		setSelectedIds([]);
+		leaveSelection();
 		queryClient.invalidateQueries({ queryKey: ["movies"] });
-	};
-
-	const handleSelectByTag = (ids: number[]) => {
-		setSelectedIds(ids);
 	};
 
 	return (
@@ -396,9 +385,9 @@ export default function MoviesPage() {
 							}`}
 						>
 							All
-							{data?.movies && (
+							{data && (
 								<span className="text-xs opacity-75">
-									({data.movies.length})
+									({movieTotal})
 								</span>
 							)}
 						</button>
@@ -460,26 +449,61 @@ export default function MoviesPage() {
 						<BulkSelectionToolbar
 							mediaType="movie"
 							selectedIds={selectedIds}
-							totalCount={filteredMovies.length}
-							onSelectAll={handleSelectAll}
-							onDeselectAll={handleDeselectAll}
-							onSelectionModeToggle={handleSelectionModeToggle}
+							onSelectionChange={setSelectedIds}
+							pageIds={filteredMovies.map((item) => item.id)}
+							totalCount={movieTotal}
+							loadMatching={() =>
+								loadMatchingItems("movies", filters)
+							}
+							onSelectionModeToggle={toggleSelectionMode}
 							isSelectionMode={isSelectionMode}
 							onOperationComplete={handleOperationComplete}
-							items={filteredMovies}
-							onSelectByTag={handleSelectByTag}
 						/>
 					</div>
 				)}
 
 				{isLoading ? (
 					<div className="text-center py-12">Loading movies...</div>
-				) : filteredMovies.length === 0 ? (
+				) : isError && !data ? (
+					<LoadError
+						what="your movies"
+						error={error}
+						onRetry={() => refetch()}
+						isRetrying={isFetching}
+					/>
+				) : filteredMovies.length === 0 && isFiltered ? (
 					<div className="text-center py-12">
 						<p className="text-muted-foreground">
 							No movies found matching your search.
 						</p>
 					</div>
+				) : filteredMovies.length === 0 ? (
+					<EmptyState
+						icon={<Film className="w-16 h-16" />}
+						title="Your movie library is empty"
+						description={
+							isAdmin
+								? "Add something new, or import the files you already have."
+								: "Find something to add to it."
+						}
+					>
+						{isAdmin && (
+							<button
+								onClick={() => setShowImportModal(true)}
+								className="flex items-center gap-2 px-6 py-3 bg-card border-2 border-border text-foreground rounded-lg hover:bg-accent transition font-medium whitespace-nowrap cursor-pointer"
+							>
+								<Upload className="w-5 h-5" />
+								Import Files
+							</button>
+						)}
+						<Link
+							href="/search?type=movie"
+							className="flex items-center gap-2 px-6 py-3 bg-primary text-primary-foreground rounded-lg hover:opacity-90 transition font-medium whitespace-nowrap"
+						>
+							<Plus className="w-5 h-5" />
+							Add Your First Movie
+						</Link>
+					</EmptyState>
 				) : (
 					<>
 						{groupByCollection ? (
@@ -651,7 +675,7 @@ export default function MoviesPage() {
 							{totalItems > 0 && (
 								<span className="text-sm text-muted-foreground">
 									Showing {filteredMovies.length} of{" "}
-									{totalItems} movies
+									{movieTotal} movies
 								</span>
 							)}
 						</div>

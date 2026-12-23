@@ -142,7 +142,19 @@ private fun DetailContent(detail: WatchDetail, state: DetailState, viewModel: De
     ) {
         item(key = "hero") { Hero(detail, state, viewModel, memory, firstButton) }
         if (season != null) {
-            item(key = "episodesHeader") { EpisodesHeader(detail, state.seasonIndex, viewModel::selectSeason, memory) }
+            item(key = "episodesHeader") {
+                EpisodesHeader(
+                    detail = detail,
+                    seasonIndex = state.seasonIndex,
+                    onSelect = viewModel::selectSeason,
+                    memory = memory,
+                    menuOpen = state.menu == MenuTarget.Season,
+                    menuEntries = DetailActions.seasonEntries(detail, season),
+                    onOpenMenu = { viewModel.openMenu(MenuTarget.Season) },
+                    onCloseMenu = viewModel::closeMenu,
+                    onMenuSelect = { viewModel.select(MenuTarget.Season, it) },
+                )
+            }
             items(season.episodes, key = { "episode:${it.mediaType}:${it.id}" }) { episode ->
                 val target = MenuTarget.Episode(episode)
                 EpisodeRow(

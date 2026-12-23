@@ -30,7 +30,7 @@ import {
 	writeDownload,
 	type LocalDownload,
 } from "./db";
-import { needsRefresh } from "./licence";
+import { canRecover, needsRefresh } from "./licence";
 import { deleteStoredFiles } from "./storage";
 
 // How often the agent looks for work while a download is being prepared or saved.
@@ -63,6 +63,7 @@ function recordFrom(
 	return {
 		id: download.id,
 		sessionId: download.sessionId,
+		profileId: download.profileId,
 		mediaType: download.mediaType,
 		mediaId: download.mediaId,
 		quality: download.quality,
@@ -81,6 +82,7 @@ function recordFrom(
 		subtitles: [],
 		licence: existing?.licence ?? null,
 		refusal: null,
+		refusalReason: null,
 		error: null,
 		createdAt: Date.now(),
 		storedAt: null,
@@ -102,6 +104,14 @@ async function pokeWorker(id: number): Promise<void> {
 		registration?.waiting ??
 		registration?.installing;
 	worker?.postMessage({ type: "offline-download", id });
+}
+
+// Has the service worker keep the downloads page and the files it needs, so it opens without a
+// network even when nobody opened it before.
+async function saveOfflinePage(): Promise<void> {
+	const registration = await workerRegistration();
+	const worker = registration?.active ?? registration?.waiting;
+	worker?.postMessage({ type: "offline-shell" });
 }
 
 async function cancelInWorker(id: number): Promise<void> {
@@ -130,6 +140,7 @@ export async function startDeviceDownload(
 		await writeDownload(recordFrom(download, existing));
 	}
 	notify();
+	void saveOfflinePage();
 	void syncOfflineDownloads();
 	return created;
 }
@@ -142,6 +153,7 @@ export async function adoptServerDownload(
 	await deleteStoredFiles(download.id);
 	await writeDownload(recordFrom(download, null));
 	notify();
+	void saveOfflinePage();
 	void syncOfflineDownloads();
 }
 
@@ -218,15 +230,19 @@ async function advanceDownloads(): Promise<void> {
 	}
 }
 
-// Renews licences that are due, or all of them when force is set. A refused licence stops
-// its download from playing.
+let refusedCheckedAt = 0;
+
+// Renews licences that are due, or all of them when force is set. A refused licence stops its
+// download from playing. One that can be granted again later is asked for once per idle pass.
 export async function renewLicences(force = false): Promise<void> {
-	const due = (await allDownloads()).filter(
-		(download) =>
-			download.licence &&
-			!download.refusal &&
-			(force || needsRefresh(download)),
+	const now = Date.now();
+	const checkRefused = force || now - refusedCheckedAt >= IDLE_POLL_MS;
+	const due = (await allDownloads()).filter((download) =>
+		download.refusal
+			? checkRefused && canRecover(download)
+			: download.licence && (force || needsRefresh(download)),
 	);
+	if (checkRefused) refusedCheckedAt = now;
 	if (due.length === 0) return;
 	const results = await refreshLicences(due.map((item) => item.licence!));
 	for (const [index, result] of results.entries()) {
@@ -234,12 +250,18 @@ export async function renewLicences(force = false): Promise<void> {
 		if (!download) continue;
 		await updateDownload(download.id, (current) =>
 			result.licence
-				? { ...current, licence: result.licence }
+				? {
+						...current,
+						licence: result.licence,
+						refusal: null,
+						refusalReason: null,
+					}
 				: {
 						...current,
 						refusal:
 							result.message ??
 							"This download is no longer allowed to play.",
+						refusalReason: result.refusal ?? null,
 					},
 		);
 	}
@@ -257,10 +279,14 @@ export async function flushOfflineProgress(): Promise<void> {
 			recordedAt: entry.recordedAt,
 		})),
 	);
-	// Every answered entry is done, applied or not. A newer position on the server wins.
-	for (const [index] of results.entries()) {
+	// An answered entry is done, applied or not, since a newer position on the server wins. One
+	// refused only until the device signs in again or gets its permission back waits for that.
+	for (const [index, result] of results.entries()) {
 		const entry = entries[index];
-		if (entry) await dropProgress(entry);
+		if (!entry) continue;
+		if (result.reason === "signedOut" || result.reason === "permission")
+			continue;
+		await dropProgress(entry);
 	}
 }
 
@@ -401,6 +427,12 @@ export function startOfflineAgent(): () => void {
 			}
 		}, BUSY_POLL_MS);
 		void syncOfflineDownloads();
+		// The page kept earlier may belong to an app version that was replaced since.
+		allDownloads()
+			.then((downloads) => {
+				if (downloads.length > 0 && isOnline()) void saveOfflinePage();
+			})
+			.catch(() => {});
 		stopAgent = () => {
 			navigator.serviceWorker?.removeEventListener("message", onMessage);
 			window.removeEventListener("online", onOnline);

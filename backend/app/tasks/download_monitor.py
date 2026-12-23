@@ -21,11 +21,12 @@ from app.services.folder_selector import folderSelector
 from app.services import naming_tokens
 from app.services import artwork
 from app.services import nfo
-from app.services import music_tagging
-from app.services import music_quality
+from app.services import album_tracks, music_import, music_quality, music_tagging
 from app.services import media_extras, media_files
-from app.services import episode_matching, media_status
-from app.services import media_types
+from app.services import episode_matching, media_status, release_matching
+from app.services.import_queue import queue_unmatched_file
+from app.services import failed_downloads, media_types, notifications, storage_notices
+from app.services.automation_settings import loadAutomation
 from app.services import file_types, torrent_contents
 from app.services.languages import languageFromFileName
 from app.services.library_tie_ins import imports as library_imports
@@ -34,6 +35,7 @@ from app.core.clock import utcNowIso
 from app.core.cache import cacheDelete, getCacheClient
 from app.services.notifications import SEVERITY_WARNING, create_notification
 from app.services.playback.active_streams import deferDeleteIfPlayingSync
+from app.services.search_backoff import MAX_COUNTED_ATTEMPTS
 from app.db.connection import oneConnection
 
 # Mark a download's history row completed. Used both for the terminal "media item is
@@ -114,38 +116,19 @@ async def get_profile_settings(conn, media_id: int, media_type: str) -> dict:
 
 def parse_episode_info(filename: str) -> dict:
     """
-    Parse season and episode numbers from filename.
-    Returns dict with season_number, episode_number, and episode_title (if found).
+    The season, episode and air date in a file name, read by release_matching.readEpisode. A name
+    with only an episode number belongs to season 1. A daily show's name gives an air date alone.
     """
-    result = {
-        "season_number": None,
-        "episode_number": None,
+    numbers = release_matching.readEpisode(re.sub(r"\.[A-Za-z][A-Za-z0-9]{1,3}$", "", filename))
+    season = numbers.season
+    if numbers.episode is not None and season is None:
+        season = 1
+    return {
+        "season_number": season if numbers.episode is not None else None,
+        "episode_number": numbers.episode,
         "episode_title": None,
+        "air_date": numbers.airDate,
     }
-
-    # Standard patterns: S01E01, S1E1, 1x01
-    patterns = [
-        r"[Ss](\d{1,2})[Ee](\d{1,3})",  # S01E01
-        r"(\d{1,2})x(\d{1,3})",  # 1x01
-        r"[Ss]eason\s*(\d{1,2}).*[Ee]pisode\s*(\d{1,3})",  # Season 1 Episode 1
-    ]
-
-    for pattern in patterns:
-        match = re.search(pattern, filename)
-        if match:
-            result["season_number"] = int(match.group(1))
-            result["episode_number"] = int(match.group(2))
-            break
-
-    # Anime-style: [Group] Title - 01 [Quality].mkv
-    if result["episode_number"] is None:
-        anime_pattern = r"[-_\s](\d{2,3})(?:v\d)?[\s\[\.]"
-        match = re.search(anime_pattern, filename)
-        if match:
-            result["episode_number"] = int(match.group(1))
-            result["season_number"] = 1  # Assume season 1 for anime
-
-    return result
 
 
 @celery_app.task(name="app.tasks.download_monitor.check_downloads")
@@ -245,7 +228,24 @@ async def async_check_downloads():
             to_process.extend(r["torrent_hash"] for r in claimed)
 
         if errored:
-            await _failDownloads(conn, errored, "Torrent error in download client")
+            # A full disk or a broken folder stops any torrent, so the release is not to blame there.
+            automation = await loadAutomation(conn)
+            rootFolders = await conn.fetch("SELECT download_path FROM root_folders WHERE is_active")
+            downloadPaths = [folder["download_path"] for folder in rootFolders]
+            folderAtFault = {
+                t.hash
+                for t in ourTorrents
+                if t.hash in errored and not storage_notices.folderCanTake(t.save_path, automation, downloadPaths)
+            }
+            await _failDownloads(
+                conn, [h for h in errored if h not in folderAtFault], "Torrent error in download client"
+            )
+            await _failDownloads(
+                conn,
+                list(folderAtFault),
+                "Torrent error in download client because its folder is full or cannot be written to",
+                releaseAtFault=False,
+            )
 
         # Downloads Kinora tracks as in the client that the client no longer lists, such
         # as a torrent deleted in qBittorrent, are marked removed.
@@ -300,20 +300,24 @@ def isFinished(torrent) -> bool:
     return torrent.progress >= 1.0 and torrent.state in FINISHED_STATES
 
 
-async def _failDownloads(conn, hashes, reason) -> None:
+async def _failDownloads(conn, hashes, reason, releaseAtFault=True) -> None:
     """
     Mark downloads still in the client as failed with a reason, and move each item out of
-    downloading once none of its downloads are active.
+    downloading once none of its downloads are active. See failed_downloads.downloadFailed for
+    what follows and for releaseAtFault.
     """
+    if not hashes:
+        return
     rows = await conn.fetch(
         "UPDATE download_history SET status = 'failed', error_message = $2, import_retry_started_at = NULL, updated_at = NOW() "
         f"WHERE torrent_hash = ANY($1) AND status IN {media_status.ACTIVE_DOWNLOAD_SQL} "
-        "RETURNING media_type, media_id",
+        "RETURNING torrent_hash, torrent_title, media_type, media_id, episode_ids",
         hashes,
         reason,
     )
     for row in rows:
         await media_status.releaseDownloadingStatus(conn, row["media_type"], row["media_id"])
+        await failed_downloads.downloadFailed(conn, dict(row), reason, releaseAtFault)
 
 
 async def _reconcileMissingDownloads(conn, client, missingHashes) -> None:
@@ -379,7 +383,7 @@ async def async_process_completed_download(torrent_hash: str):
     torrent = await client.get_torrent(torrent_hash)
     if not torrent:
         async with pool.acquire() as conn:
-            await _failDownloads(conn, [torrent_hash], "Torrent no longer in download client")
+            await _failDownloads(conn, [torrent_hash], "Torrent no longer in download client", releaseAtFault=False)
         return {"status": "failed", "reason": "torrent not found in client"}
     from app.services.download_clients.qbittorrent import SEED_HELP_TAG
 
@@ -495,33 +499,37 @@ def apply_replace_policy(download_mode, policy, old_file_path, new_file_path, ro
         print(f"Could not remove replaced path {old_file_path}: {e}")
 
 
-async def _markImportFailed(db, torrent_hash, media_type, media_id, reason):
+async def _markImportFailed(db, torrent_hash, media_type, media_id, reason, releaseAtFault=True):
     """
     Record an import that brought nothing into the library. The download history row gets
     the import_failed status and reason. Once no other download of the item is active, the
     item leaves downloading, back to completed when it already has a file (a failed
-    upgrade, or other episodes of a show) and to wanted otherwise.
+    upgrade, or other episodes of a show) and to wanted otherwise. See
+    failed_downloads.downloadFailed for what follows and for releaseAtFault.
     """
     async with oneConnection(db) as conn, conn.transaction():
-        await conn.execute(
+        download = await conn.fetchrow(
             "UPDATE download_history SET status = 'import_failed', error_message = $2, import_retry_started_at = NULL, "
-            "updated_at = NOW() WHERE torrent_hash = $1",
+            "updated_at = NOW() WHERE torrent_hash = $1 "
+            "RETURNING torrent_hash, torrent_title, media_type, media_id, episode_ids",
             torrent_hash,
             f"Import failed: {reason}",
         )
         await media_status.releaseDownloadingStatus(conn, media_type, media_id)
+    if download:
+        await failed_downloads.downloadFailed(db, dict(download), reason, releaseAtFault, whileImporting=True)
     print(f"Import failed for {torrent_hash}: {reason}")
 
 
-async def _shareOutcome(conn, torrent_hash, media_type, media_id, contents, episode_imports):
+async def _shareOutcome(conn, torrent_hash, media_type, media_id, contents, episode_imports, wrong=False):
     """
     Share with the mesh that a download was imported for its item, or that its files name a
     different title, when confirmations are shared. The import itself is never changed by it.
     The main video of a movie and every episode video of a series must name another title for
-    the download to count as wrong content. Never raises.
+    the download to count as wrong content, unless the import refused them for it already, which
+    wrong says. Never raises.
     """
     try:
-        from app.services import release_matching
         from app.services.automation.search_engine import _load_match_target
         from app.services.mesh import convergence
 
@@ -531,8 +539,7 @@ async def _shareOutcome(conn, torrent_hash, media_type, media_id, contents, epis
             names = [_mainMovieVideo(contents).relativePath]
         else:
             names = [v.relativePath for v in contents.videos if not torrent_contents.extrasFolderFor(v)]
-        wrong = False
-        if media_type in ("movie", "show", "anime") and names:
+        if not wrong and media_type in ("movie", "show", "anime") and names:
             target = await _load_match_target(conn, media_type, media_id, "")
             wrong = all(release_matching.namesOtherTitle(name, target) for name in names)
         season, episode = convergence.episodeScope((entry[0], entry[1]) for entry in episode_imports)
@@ -598,8 +605,64 @@ def _splitEpisodeVideos(contents):
     return episodes, extras
 
 
-def _noEpisodesReason(queued_count):
+async def _importTarget(conn, download_record, torrent, media_type, media_id):
+    """
+    What an import's files have to match, and whether files naming another title are refused.
+    They are kept for a release a person chose by hand, and for one mesh members agree belongs to
+    the item although its name differs.
+    """
+    from app.services.automation.search_engine import _load_match_target
+    from app.services.mesh import titles
+
+    target = await _load_match_target(conn, media_type, media_id, "")
+    if target is None or (download_record.get("download_mode") or "") == "manual":
+        return target, False
+    try:
+        names = [titles.nameDigest(name) for name in (download_record.get("torrent_title"), torrent.name)]
+        agreed = await titles.lookup(conn, [torrent.hash], names)
+        matches = [*agreed["hashes"].values(), *agreed["names"].values()]
+        return target, all(mediaKey != target.mediaKey for mediaKey, _members in matches)
+    except Exception as e:
+        print(f"Could not read the mesh title matches of {torrent.hash}: {e}")
+        return target, True
+
+
+OTHER_TITLE_PROBLEM = "The file name is of another title"
+
+
+def _episodeOfFile(fileName, torrentName, target, checkTitles, onlyVideo):
+    """
+    The episode a downloaded file holds, as a dict like parse_episode_info gives, and None. When
+    the file cannot be placed, None and why it goes to the manual import queue instead.
+    """
+    if checkTitles and release_matching.fileNamesOtherTitle(fileName, torrentName, target):
+        return None, OTHER_TITLE_PROBLEM
+    numbers = release_matching.readEpisode(Path(fileName).stem, target)
+    season, episode = numbers.season, numbers.episode
+    if numbers.airDate is not None:
+        aired = release_matching.episodesOn(target.episodes if target else None, numbers.airDate)
+        if len(aired) != 1:
+            found = "More than one episode" if aired else "No episode"
+            return None, f"{found} aired on {numbers.airDate}"
+        season, episode = aired[0]["season"], aired[0]["episode"]
+    elif episode is None and onlyVideo and release_matching.isOneEpisodeAnime(target):
+        season, episode = 1, 1
+    if episode is None:
+        return None, "The file name has no episode number"
+    if target is not None and target.kind == "anime" and season not in {e["season"] for e in target.episodes or []}:
+        season = 1
+    return {
+        # Season 0 holds the specials, so only a missing season becomes 1.
+        "season_number": season if season is not None else 1,
+        "episode_number": episode,
+        "episode_title": None,
+    }, None
+
+
+def _noEpisodesReason(queued_count, other_titles=0):
     """Failure reason when a show or anime torrent brought no episode into the library."""
+    if queued_count and queued_count == other_titles:
+        return f"the files are of another title, {queued_count} file(s) are waiting in the manual import queue"
     if queued_count:
         return (
             f"no episode could be matched automatically, {queued_count} file(s) are waiting in the manual import queue"
@@ -626,6 +689,56 @@ def _linkMedia(file_manager, source_path, destination_path, replace_existing, ke
     ):
         destination_path = _unique_destination(destination_path)
     return file_manager.link_into_library(source_path, destination_path, replace_existing)
+
+
+def _isFile(path):
+    return bool(path) and os.path.isfile(path)
+
+
+def _fileSize(path):
+    """The size of a file in bytes, or None when it cannot be read."""
+    try:
+        return os.path.getsize(path)
+    except OSError:
+        return None
+
+
+def _holdsTrack(source_path, destination_path):
+    """Whether the library file at the destination is this track, apart from its tags."""
+    return _isFile(destination_path) and music_tagging.sameAudio(source_path, destination_path)
+
+
+async def _noteMissingTracks(conn, download_record, torrent_hash, album_id):
+    """Blocklist a release that left its album incomplete, so the search for the rest tries another."""
+    await failed_downloads.blockRelease(
+        conn,
+        "album",
+        album_id,
+        download_record.get("torrent_title"),
+        "It lacks some of the album's tracks",
+        torrent_hash,
+    )
+
+
+async def _finishWithoutNewTracks(conn, download_record, torrent_hash, album_id, title):
+    """
+    End the import of a release that had no track its album lacks a file for. When tracks are still
+    missing, the release is blocklisted and the next search for them waits as long as a search can.
+    """
+    await conn.execute(_MARK_DOWNLOAD_COMPLETED, torrent_hash)
+    if not await media_status.albumMissesTracks(conn, album_id):
+        await media_status.releaseDownloadingStatus(conn, "album", album_id)
+        print(f"{title} already has every track that {download_record.get('torrent_title')} holds")
+        return
+    await _noteMissingTracks(conn, download_record, torrent_hash, album_id)
+    await media_status.releaseDownloadingStatus(conn, "album", album_id)
+    await conn.execute(
+        "UPDATE albums SET status = 'wanted', last_search_at = NOW(), search_attempts = $2 "
+        "WHERE id = $1 AND status <> 'downloading'",
+        album_id,
+        MAX_COUNTED_ATTEMPTS,
+    )
+    print(f"{download_record.get('torrent_title')} holds none of the tracks {title} still misses")
 
 
 def _linkSubtitles(file_manager, video, destination_video_path, subtitles):
@@ -709,7 +822,9 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
 
         root_folder = await folderSelector.getFolder(conn, root_folder_id) if root_folder_id else None
         if not root_folder:
-            await _markImportFailed(conn, torrent.hash, media_type, media_id, "the download has no root folder")
+            await _markImportFailed(
+                conn, torrent.hash, media_type, media_id, "the download has no root folder", releaseAtFault=False
+            )
             return
 
         root_path = root_folder["root_path"]
@@ -734,7 +849,7 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
                 if missingFiles
                 else "the download client returned no files for this torrent"
             )
-            await _markImportFailed(conn, torrent.hash, media_type, media_id, reason)
+            await _markImportFailed(conn, torrent.hash, media_type, media_id, reason, releaseAtFault=False)
             return
         import_extras = profile.get("import_extra_files")
         import_extras = True if import_extras is None else bool(import_extras)
@@ -785,6 +900,9 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
         subtitle_dispatch = []  # list of (media_type, path) to queue subtitle searches for
         transcode_dispatch = []  # list of (media_type, path) to evaluate transcoding rules against
         replace_new_path = None  # organized path for the upgrade replace policy
+        track_links = []  # (track id, library path, size) per imported track of an album
+        old_track_paths = {}  # the file each track of an album had before, by track id
+        incomplete_album = False  # whether the imported album still misses tracks
         episode_imports = []  # (season, episode, path, size, quality) per imported episode
         episodePlacements = []  # show files placed by title or as parts, noted for the health report
         truth_meta = None  # ffprobe metadata of the main or first episode video, for the mesh release truth
@@ -813,6 +931,23 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
                 return
             else:
                 source_path = mainVideo.absolutePath
+                matchTarget, checkTitles = await _importTarget(conn, download_record, torrent, media_type, media_id)
+                if checkTitles and release_matching.fileNamesOtherTitle(
+                    mainVideo.relativePath, torrent.name, matchTarget
+                ):
+                    await queue_unmatched_file(
+                        conn,
+                        torrent.hash,
+                        torrent.name,
+                        source_path,
+                        media_type,
+                        media_id,
+                        root_folder_id,
+                        OTHER_TITLE_PROBLEM,
+                    )
+                    await _shareOutcome(conn, torrent.hash, media_type, media_id, contents, [], wrong=True)
+                    await _markImportFailed(conn, torrent.hash, media_type, media_id, _noEpisodesReason(1, 1))
+                    return
                 file_metadata = await asyncio.to_thread(metadata_extractor.extract_metadata, source_path)
                 probeProblem = _videoProbeProblem(file_metadata)
                 if probeProblem:
@@ -919,17 +1054,27 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
                 quality_detected = None
                 first_meta = None
                 queued_count = 0
+                otherTitles = 0
+                matchTarget, checkTitles = await _importTarget(conn, download_record, torrent, media_type, media_id)
 
                 for episodeVideo in episodeVideos:
                     source_path = episodeVideo.absolutePath
-                    episode_info = parse_episode_info(Path(source_path).name)
-                    if episode_info["episode_number"] is None:
-                        from app.services.import_queue import queue_unmatched_file
-
+                    episode_info, problem = _episodeOfFile(
+                        Path(source_path).name, torrent.name, matchTarget, checkTitles, len(episodeVideos) == 1
+                    )
+                    if problem:
                         await queue_unmatched_file(
-                            conn, torrent.hash, torrent.name, source_path, media_type, media_id, root_folder_id
+                            conn,
+                            torrent.hash,
+                            torrent.name,
+                            source_path,
+                            media_type,
+                            media_id,
+                            root_folder_id,
+                            problem,
                         )
                         queued_count += 1
+                        otherTitles += problem == OTHER_TITLE_PROBLEM
                         continue
 
                     episodeMeta = await asyncio.to_thread(metadata_extractor.extract_metadata, source_path)
@@ -1032,7 +1177,11 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
                         )
 
                 if not organized_paths:
-                    await _markImportFailed(conn, torrent.hash, media_type, media_id, _noEpisodesReason(queued_count))
+                    if otherTitles and otherTitles == len(episodeVideos):
+                        await _shareOutcome(conn, torrent.hash, media_type, media_id, contents, [], wrong=True)
+                    await _markImportFailed(
+                        conn, torrent.hash, media_type, media_id, _noEpisodesReason(queued_count, otherTitles)
+                    )
                     return
 
                 final_path = organized_paths[0]
@@ -1094,17 +1243,27 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
                 quality_detected = None
                 first_meta = None
                 queued_count = 0
+                otherTitles = 0
+                matchTarget, checkTitles = await _importTarget(conn, download_record, torrent, media_type, media_id)
 
                 for episodeVideo in episodeVideos:
                     source_path = episodeVideo.absolutePath
-                    episode_info = parse_episode_info(Path(source_path).name)
-                    if episode_info["episode_number"] is None:
-                        from app.services.import_queue import queue_unmatched_file
-
+                    episode_info, problem = _episodeOfFile(
+                        Path(source_path).name, torrent.name, matchTarget, checkTitles, len(episodeVideos) == 1
+                    )
+                    if problem:
                         await queue_unmatched_file(
-                            conn, torrent.hash, torrent.name, source_path, media_type, media_id, root_folder_id
+                            conn,
+                            torrent.hash,
+                            torrent.name,
+                            source_path,
+                            media_type,
+                            media_id,
+                            root_folder_id,
+                            problem,
                         )
                         queued_count += 1
+                        otherTitles += problem == OTHER_TITLE_PROBLEM
                         continue
 
                     episodeMeta = await asyncio.to_thread(metadata_extractor.extract_metadata, source_path)
@@ -1176,7 +1335,11 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
                         )
 
                 if not organized_paths:
-                    await _markImportFailed(conn, torrent.hash, media_type, media_id, _noEpisodesReason(queued_count))
+                    if otherTitles and otherTitles == len(episodeVideos):
+                        await _shareOutcome(conn, torrent.hash, media_type, media_id, contents, [], wrong=True)
+                    await _markImportFailed(
+                        conn, torrent.hash, media_type, media_id, _noEpisodesReason(queued_count, otherTitles)
+                    )
                     return
 
                 final_path = organized_paths[0]
@@ -1237,14 +1400,19 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
             track_naming_pattern = naming_tokens.namingFormat(profile, "music_track_naming_format")
             multi_disc_pattern = naming_tokens.namingFormat(profile, "music_multi_disc_format")
 
-            track_rows = await conn.fetch(
-                """
-                SELECT disk_number, track_position, title, duration
-                FROM tracks
-                WHERE album_id = $1
-                ORDER BY disk_number, track_position
-                """,
-                media_id,
+            # The files the album already has are linked to their tracks first, so an upgrade knows
+            # what it replaces and a search for missing tracks knows which ones are there.
+            track_rows, track_count = await album_tracks.rowsForImport(conn, dict(album))
+            if album["has_file"]:
+                track_rows = await album_tracks.linkLibraryFiles(conn, dict(album), track_rows)
+            old_track_paths = await asyncio.to_thread(
+                lambda rows: {row["id"]: row["file_path"] for row in rows if _isFile(row["file_path"])}, track_rows
+            )
+            fill_missing = download_mode == "auto" and bool(album["has_file"])
+            existing_folder = (
+                album["file_path"]
+                if fill_missing and album["file_path"] and await asyncio.to_thread(os.path.isdir, album["file_path"])
+                else None
             )
             is_multi_disc = any((t["disk_number"] or 1) > 1 for t in track_rows)
 
@@ -1262,15 +1430,19 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
                 return
             else:
                 organized_paths = []
-                total_size = 0
                 detected_tiers = []
-                use_track_meta = len(track_rows) == len(audio_files)
+                scanned_files = await asyncio.to_thread(lambda: [music_import.scanFile(path) for path in audio_files])
+                track_of = album_tracks.pairFiles(scanned_files, track_rows)
                 # Source track stem to renamed track stem, used to rename matching .lrc files.
                 renamedTracks = {}
 
-                for idx, source_path in enumerate(audio_files, start=1):
+                for scanned in scanned_files:
+                    source_path = scanned["file_path"]
                     source_ext = Path(source_path).suffix
-                    track_filename = Path(source_path).stem
+                    track_row = track_of.get(source_path)
+                    if fill_missing and (track_row is None or track_row["id"] in old_track_paths):
+                        # A search for missing tracks adds those and leaves the ones already there.
+                        continue
 
                     src_meta = None
                     src_audio = None
@@ -1284,17 +1456,17 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
                     track_tier = music_quality.tier_from_audio_info(src_audio) if src_audio else None
                     if track_tier:
                         detected_tiers.append(track_tier)
-                    if use_track_meta:
-                        meta = track_rows[idx - 1]
-                        disc_number = meta["disk_number"] or 1
-                        track_number = meta["track_position"] or idx
-                        track_title = meta["title"] or track_filename
-                        track_duration = meta["duration"]
+                    if track_row:
+                        disc_number = track_row["disk_number"] or 1
+                        track_number = track_row["track_position"] or scanned["track"]
+                        track_title = track_row["title"] or scanned["title"]
+                        track_artist = track_row["artist_name"] or artist_name
                     else:
-                        disc_number = 1
-                        track_number = idx
-                        track_title = track_filename
-                        track_duration = None
+                        # A file no track fits, such as a bonus track, goes by its own tags and name.
+                        disc_number = scanned["disc"] or 1
+                        track_number = scanned["track"]
+                        track_title = scanned["title"] or Path(source_path).stem
+                        track_artist = scanned["artist"] or artist_name
 
                     nameContext = naming_tokens.build_music_context(
                         artist=artist_name,
@@ -1327,44 +1499,52 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
                         colon_replacement=colon_replacement,
                         extension=source_ext,
                     )
-                    destination_path = os.path.join(root_path, artist_folder, album_folder, track_name)
+                    destination_path = os.path.join(
+                        existing_folder or os.path.join(root_path, artist_folder, album_folder), track_name
+                    )
 
                     try:
-                        destination_path = _linkMedia(
-                            file_manager, source_path, destination_path, replace_existing, keep_versions
+                        # An earlier attempt at this import may have placed and tagged the track already.
+                        placed = not keep_versions and await asyncio.to_thread(
+                            _holdsTrack, source_path, destination_path
                         )
+                        if not placed:
+                            destination_path = _linkMedia(
+                                file_manager, source_path, destination_path, replace_existing, keep_versions
+                            )
                         organized_paths.append(destination_path)
                         renamedTracks[Path(source_path).stem.lower()] = Path(destination_path).stem
-                        if os.path.exists(destination_path):
-                            total_size += os.path.getsize(destination_path)
                     except Exception as e:
                         print(f"Could not place the audio file in the library because of {e}")
                         raise
 
-                    try:
-                        music_tagging.write_tags(
-                            destination_path,
-                            {
-                                "title": track_title,
-                                "artist": artist_name,
-                                "album": title,
-                                "albumartist": artist_name,
-                                "date": year,
-                                "track": track_number,
-                                "disc": disc_number,
-                                "genre": album_genre,
-                            },
+                    plain_lyrics = None
+                    if embed_lyrics:
+                        plain_lyrics, _synced = await music_tagging.fetch_lyrics(
+                            track_artist, track_title, title, track_row["duration"] if track_row else None
                         )
-                        if embed_artwork and cover_bytes:
-                            music_tagging.embed_artwork(destination_path, cover_bytes)
-                        if embed_lyrics:
-                            plain, _synced = await music_tagging.fetch_lyrics(
-                                artist_name, track_title, title, track_duration
-                            )
-                            if plain:
-                                music_tagging.embed_lyrics(destination_path, plain)
-                    except Exception as e:
-                        print(f"Could not tag audio file {destination_path}: {e}")
+                    # A file no track fits keeps the tags it came with.
+                    track_tags = (
+                        {
+                            "title": track_title,
+                            "artist": track_artist,
+                            "album": title,
+                            "albumartist": artist_name,
+                            "date": year,
+                            "track": track_number,
+                            "disc": disc_number,
+                            "genre": album_genre,
+                        }
+                        if track_row
+                        else {}
+                    )
+                    await asyncio.to_thread(
+                        music_tagging.writeTags, destination_path, track_tags, cover_bytes, plain_lyrics
+                    )
+
+                    track_size = await asyncio.to_thread(_fileSize, destination_path)
+                    if track_row:
+                        track_links.append((track_row["id"], destination_path, track_size))
 
                     media_file_rows.append(
                         (destination_path, media_files.attrs_from_metadata(destination_path, src_meta, True))
@@ -1373,7 +1553,12 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
                 # The album's stored tier is the lowest across its tracks, so it is rated
                 # by its weakest file. This is the authoritative quality later upgrade
                 # decisions compare against.
+                if fill_missing and album["quality_detected"]:
+                    detected_tiers.append(album["quality_detected"])
                 detected_tier = min(detected_tiers, key=music_quality.rank) if detected_tiers else None
+                if fill_missing and not organized_paths:
+                    await _finishWithoutNewTracks(conn, download_record, torrent.hash, media_id, title)
+                    return
                 if not organized_paths:
                     await _markImportFailed(conn, torrent.hash, media_type, media_id, "no audio file could be linked")
                     return
@@ -1382,9 +1567,12 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
                 if import_extras:
                     # Companion files keep their layout relative to the folder that holds the audio.
                     audioRoot = os.path.commonpath([os.path.dirname(p) for p in audio_files])
-                    _linkMusicCompanions(
-                        file_manager, contents.companions, contents.images, album_folder_path, audioRoot, renamedTracks
-                    )
+                    companions, images = contents.companions, contents.images
+                    if fill_missing:
+                        # The album has its booklet and scans, so only the new tracks' own files come along.
+                        companions = [file for file in companions if file.stem.lower() in renamedTracks]
+                        images = []
+                    _linkMusicCompanions(file_manager, companions, images, album_folder_path, audioRoot, renamedTracks)
 
                 if organized_paths:
                     try:
@@ -1397,11 +1585,26 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
                     except Exception as e:
                         print(f"Could not write album/artist artwork: {e}")
 
-                media_update = (
-                    "UPDATE albums SET status = 'completed', has_file = TRUE, file_path = $1, "
-                    "quality_detected = $2, root_folder_id = $3, updated_at = NOW() WHERE id = $4",
-                    (album_folder_path, detected_tier, root_folder_id, media_id),
+                linked_ids = {trackId for trackId, _path, _size in track_links} | set(old_track_paths)
+                complete = album_tracks.isComplete(
+                    track_count,
+                    len(linked_ids),
+                    album_tracks.countTracks(
+                        organized_paths + (list(old_track_paths.values()) if fill_missing else [])
+                    ),
                 )
+                media_update = (
+                    "UPDATE albums SET status = $5, has_file = TRUE, file_path = $1, "
+                    "quality_detected = $2, root_folder_id = $3, updated_at = NOW() WHERE id = $4",
+                    (
+                        album_folder_path,
+                        detected_tier,
+                        root_folder_id,
+                        media_id,
+                        "completed" if complete else "wanted",
+                    ),
+                )
+                incomplete_album = not complete
                 if organized_paths:
                     replace_new_path = album_folder_path
 
@@ -1422,6 +1625,10 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
                 await tx.execute(media_update[0], *media_update[1])
             if episode_imports and episodeTable:
                 await media_status.recordEpisodeFiles(tx, episodeTable, media_id, episode_imports)
+            if track_links:
+                for trackId, trackPath, trackSize in track_links:
+                    await album_tracks.linkFile(tx, trackId, trackPath, trackSize)
+                await album_tracks.recordAlbumSize(tx, media_id)
 
         # ---- Post-commit phase (best-effort, never blocks the completion) ----
         for placement in episodePlacements:
@@ -1458,6 +1665,26 @@ async def handle_completed_download(conn, download_record, torrent, client=None)
             title,
         )
 
+        await notifications.clearCondition(conn, failed_downloads.itemProblemKey(media_type, media_id))
+        if incomplete_album:
+            await _noteMissingTracks(conn, download_record, torrent.hash, media_id)
+            # The old folder holds tracks the new release lacks.
+            old_file_path = None
+        if track_links and old_track_paths:
+            # Only the files of replaced tracks go. A track the new release lacks keeps its file,
+            # and then the old folder stays as well.
+            for trackId, newPath, _size in track_links:
+                apply_replace_policy(
+                    download_mode,
+                    replace_policy,
+                    old_track_paths.get(trackId),
+                    newPath,
+                    root_path,
+                    download_path,
+                    media_types.TRACK.key,
+                )
+            if old_file_path and await asyncio.to_thread(album_tracks.audioFilesIn, [old_file_path]):
+                old_file_path = None
         if replace_new_path and not episode_imports:
             apply_replace_policy(
                 download_mode, replace_policy, old_file_path, replace_new_path, root_path, download_path, media_type
@@ -1631,7 +1858,12 @@ async def _handleImportError(conn, download_record, torrentHash: str, error: Exc
     try:
         if not _isTransientImportError(error) or await _retriesExhausted(conn, torrentHash, attempts):
             await _markImportFailed(
-                conn, torrentHash, download_record.get("media_type"), download_record.get("media_id"), reason
+                conn,
+                torrentHash,
+                download_record.get("media_type"),
+                download_record.get("media_id"),
+                reason,
+                releaseAtFault=False,
             )
             await cacheDelete(_importAttemptKey(torrentHash))
             return

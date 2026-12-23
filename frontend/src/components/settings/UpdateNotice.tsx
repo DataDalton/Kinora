@@ -1,9 +1,17 @@
 "use client";
 
+import Image from "next/image";
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { format, parseISO } from "date-fns";
-import { ArrowUpCircle, Check, Copy, ExternalLink } from "lucide-react";
+import {
+	AlertCircle,
+	ArrowUpCircle,
+	Check,
+	CheckCircle,
+	Copy,
+	ExternalLink,
+} from "lucide-react";
 import { api } from "@/lib/api";
 
 interface VersionStatus {
@@ -19,6 +27,33 @@ interface VersionStatus {
 
 // The commands that move a compose install to the newest images.
 const UPDATE_COMMAND = "docker compose pull && docker compose up -d";
+
+// Whether a newer release exists. Accounts that may not see releases get no answer.
+function VersionState({ status }: { status: VersionStatus }) {
+	if (status.checked === false)
+		return (
+			<div className="flex items-center gap-2 text-yellow-500">
+				<AlertCircle className="w-5 h-5" />
+				<span className="text-sm font-medium">
+					Couldn&apos;t check for updates
+				</span>
+			</div>
+		);
+	if (!status.latest) return null;
+	return status.updateAvailable ? (
+		<div className="flex items-center gap-2 text-primary">
+			<ArrowUpCircle className="w-5 h-5" />
+			<span className="text-sm font-medium">
+				{status.latest} is available
+			</span>
+		</div>
+	) : (
+		<div className="flex items-center gap-2 text-green-500">
+			<CheckCircle className="w-5 h-5" />
+			<span className="text-sm font-medium">Up to date</span>
+		</div>
+	);
+}
 
 // The running version and, for administrators, the newest release with its notes and the
 // command that installs it.
@@ -43,33 +78,43 @@ export default function UpdateNotice() {
 		}
 	};
 
-	if (!data.updateAvailable || !data.latest) {
-		return (
-			<p className="text-sm text-muted-foreground mb-4">
-				Kinora {data.version}
-				{data.checked === false
-					? ". GitHub could not be reached to check for a newer release."
-					: data.latest === data.version
-						? ", the newest release."
-						: ""}
-			</p>
-		);
-	}
+	const updateAvailable = Boolean(data.updateAvailable && data.latest);
 
 	return (
-		<section className="bg-primary/10 border border-primary/30 rounded-lg p-4 mb-6">
-			<div className="flex flex-wrap items-start gap-3">
-				<ArrowUpCircle className="w-5 h-5 text-primary shrink-0 mt-0.5" />
-				<div className="min-w-0 flex-1">
-					<div className="font-medium">
-						Kinora {data.latest} is available
+		<section
+			className={`bg-card border rounded-lg p-6 mb-8 ${updateAvailable ? "border-primary/40" : "border-border"}`}
+		>
+			<div className="flex flex-wrap items-center justify-between gap-4">
+				<div className="flex items-center gap-4 min-w-0">
+					<Image
+						src="/icons/icon-192.png"
+						alt=""
+						width={56}
+						height={56}
+						className="rounded-xl shrink-0"
+					/>
+					<div className="min-w-0">
+						<h2 className="text-2xl font-bold">
+							Kinora {data.version}
+						</h2>
+						<p className="text-sm text-muted-foreground">
+							The version this server runs
+						</p>
 					</div>
-					<p className="text-sm text-muted-foreground mt-0.5">
-						This server runs {data.version}
-						{data.publishedAt
-							? `. Released ${format(parseISO(data.publishedAt), "PPP")}.`
-							: "."}
-					</p>
+				</div>
+				<VersionState status={data} />
+			</div>
+
+			{updateAvailable && (
+				<div className="mt-6 pt-6 border-t border-border">
+					<h3 className="font-semibold">
+						What&apos;s in {data.latest}
+					</h3>
+					{data.publishedAt && (
+						<p className="text-sm text-muted-foreground mt-0.5">
+							Released {format(parseISO(data.publishedAt), "PPP")}
+						</p>
+					)}
 					{data.notes && (
 						<pre className="mt-3 max-h-48 overflow-y-auto whitespace-pre-wrap break-words text-xs bg-background/60 border border-border rounded-lg p-3">
 							{data.notes}
@@ -108,7 +153,7 @@ export default function UpdateNotice() {
 						</a>
 					)}
 				</div>
-			</div>
+			)}
 		</section>
 	);
 }

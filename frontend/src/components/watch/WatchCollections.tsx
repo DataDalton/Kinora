@@ -77,6 +77,7 @@ function SystemLabel() {
 function useDeleteCollection(onDeleted?: () => void) {
 	const queryClient = useQueryClient();
 	return useMutation({
+		meta: { inlineError: true },
 		mutationFn: (id: number) => deleteCollection(id),
 		onSuccess: () => {
 			queryClient.invalidateQueries({ queryKey: [WATCH_QUERY_KEY] });

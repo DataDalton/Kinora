@@ -98,6 +98,7 @@ function BookmarkCard({
 	const refresh = () =>
 		void queryClient.invalidateQueries({ queryKey: BOOKMARKS_QUERY_KEY });
 	const save = useMutation({
+		meta: { inlineError: true },
 		mutationFn: () => updateBookmarkNote(entry.id, note.trim() || null),
 		onSuccess: () => {
 			setEditing(false);
@@ -105,6 +106,7 @@ function BookmarkCard({
 		},
 	});
 	const remove = useMutation({
+		meta: { inlineError: true },
 		mutationFn: () => deleteBookmark(entry.id),
 		onSuccess: refresh,
 	});

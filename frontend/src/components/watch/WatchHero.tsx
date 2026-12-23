@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
 import { Dices, Info, Loader2, Play } from "lucide-react";
 import { playHref } from "@/components/player/PlayButtons";
+import { canResume } from "@/lib/playback/resume";
 import { formatTimecode } from "@/lib/playback/time";
 import {
 	cardDetailHref,
@@ -222,9 +223,7 @@ export default function WatchHero({ rows }: { rows: WatchRow[] }) {
 							className="watch-focus inline-flex items-center gap-2 px-6 py-3 rounded-lg bg-primary text-primary-foreground font-semibold hover:opacity-90 transition"
 						>
 							<Play className="w-5 h-5" />
-							{resume &&
-							card.progress &&
-							card.progress.position > 0
+							{resume && canResume(card.progress)
 								? `Resume from ${formatTimecode(card.progress.position)}`
 								: "Play"}
 						</Link>

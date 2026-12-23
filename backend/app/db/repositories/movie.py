@@ -17,6 +17,39 @@ class MovieRepository(BaseRepository[Movie]):
     tableName = "movies"
     modelClass = Movie
 
+    @staticmethod
+    def _listFilter(
+        monitoredOnly: bool,
+        status: Optional[str],
+        search: Optional[str],
+        genres: Optional[List[str]],
+    ) -> tuple[str, List[Any]]:
+        """The WHERE clause and parameters of the movie list, shared with the ids of everything it matches."""
+        conditions: List[str] = []
+        params: List[Any] = []
+        if monitoredOnly:
+            conditions.append("m.monitored = TRUE")
+        if status:
+            params.append(status)
+            conditions.append(f"m.status = ${len(params)}")
+        if search:
+            params.append(containsPattern(search))
+            conditions.append(f"m.title ILIKE ${len(params)}")
+        addGenreConditions(conditions, params, "m.genres", genres)
+        return (f"WHERE {' AND '.join(conditions)}" if conditions else ""), params
+
+    async def listIds(
+        self,
+        monitoredOnly: bool = False,
+        status: Optional[str] = None,
+        search: Optional[str] = None,
+        genres: Optional[List[str]] = None,
+    ) -> List[int]:
+        """Ids of every movie matching the list's filters, newest first."""
+        whereClause, params = self._listFilter(monitoredOnly, status, search, genres)
+        rows = await self.conn.fetch(f"SELECT m.id FROM movies m {whereClause} ORDER BY m.created_at DESC", *params)
+        return [row["id"] for row in rows]
+
     async def listWithTags(
         self,
         limit: int = 100,
@@ -34,20 +67,9 @@ class MovieRepository(BaseRepository[Movie]):
 
         With groupCollections a page holds whole groups, a group being every matching movie of
         one collection or a single movie outside any. limit, offset and the total then count
-        groups, so a collection is never split over two pages.
+        groups, so a collection is never split over two pages. movie_total always counts movies.
         """
-        conditions = []
-        filterParams: List[Any] = []
-        if monitoredOnly:
-            conditions.append("m.monitored = TRUE")
-        if status:
-            filterParams.append(status)
-            conditions.append(f"m.status = ${len(filterParams)}")
-        if search:
-            filterParams.append(containsPattern(search))
-            conditions.append(f"m.title ILIKE ${len(filterParams)}")
-        addGenreConditions(conditions, filterParams, "m.genres", genres)
-        whereClause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        whereClause, filterParams = self._listFilter(monitoredOnly, status, search, genres)
         limitParam = len(filterParams) + 1
 
         query = f"""
@@ -65,6 +87,8 @@ class MovieRepository(BaseRepository[Movie]):
         """
 
         groupKey = "COALESCE('c' || m.collection_id, 'm' || m.id)"
+        movieTotal = await self.conn.fetchval(f"SELECT COUNT(*) FROM movies m {whereClause}", *filterParams)
+        total = movieTotal
         if groupCollections:
             # A group sorts by its newest movie, and its movies stay together in that order.
             query = f"""
@@ -89,12 +113,10 @@ class MovieRepository(BaseRepository[Movie]):
             total = await self.conn.fetchval(
                 f"SELECT COUNT(DISTINCT {groupKey}) FROM movies m {whereClause}", *filterParams
             )
-        else:
-            total = await self.conn.fetchval(f"SELECT COUNT(*) FROM movies m {whereClause}", *filterParams)
 
         rows = await self.conn.fetch(query, *filterParams, limit, offset)
         movies = [dict(row) for row in rows]
-        return {"movies": movies, "total": total}
+        return {"movies": movies, "total": total, "movie_total": movieTotal}
 
     async def getWithTags(self, movieId: int) -> Optional[Dict[str, Any]]:
         """Fetch a single movie with its tags."""

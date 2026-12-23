@@ -1,4 +1,4 @@
-import { screen } from "@testing-library/react";
+import { fireEvent, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import SettingsPage from "@/app/settings/page";
@@ -6,10 +6,13 @@ import { renderWithClient } from "../renderWithClient";
 
 // The address the settings page reads through useSearchParams, set per test.
 const address = vi.hoisted(() => ({ search: new URLSearchParams() }));
+const push = vi.hoisted(() => vi.fn());
+// Permissions the signed in user lacks, set per test.
+const lacking = vi.hoisted(() => new Set<string>());
 
 vi.mock("next/navigation", () => ({
 	useSearchParams: () => address.search,
-	useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
+	useRouter: () => ({ push, replace: vi.fn() }),
 	usePathname: () => "/settings",
 }));
 vi.mock("@/lib/api", () => {
@@ -24,7 +27,7 @@ vi.mock("@/lib/api", () => {
 vi.mock("@/contexts/PermissionContext", () => ({
 	usePermissions: () => ({
 		isAdmin: true,
-		hasPermission: () => true,
+		hasPermission: (permission: string) => !lacking.has(permission),
 		canManage: () => true,
 	}),
 }));
@@ -79,6 +82,8 @@ function shownMarkers() {
 
 beforeEach(() => {
 	address.search = new URLSearchParams();
+	push.mockClear();
+	lacking.clear();
 });
 
 describe("settings section from the address", () => {
@@ -104,6 +109,7 @@ describe("settings section from the address", () => {
 		["clips-sharing", "Clips and sharing section"],
 		["watch-parties", "Watch parties section"],
 		["tv-app", "TV app section"],
+		["system-status", "System status section"],
 	])("?section=%s opens that section", async (section, marker) => {
 		address.search = new URLSearchParams({ section });
 		renderWithClient(<SettingsPage />);
@@ -114,8 +120,9 @@ describe("settings section from the address", () => {
 		).toBeNull();
 	});
 
-	test("a section other pages cannot link to is ignored", async () => {
-		address.search = new URLSearchParams({ section: "system-status" });
+	test("a section this account cannot see opens the first one", async () => {
+		lacking.add("system.settings");
+		address.search = new URLSearchParams({ section: "mesh" });
 		renderWithClient(<SettingsPage />);
 		expect(
 			await screen.findByText(
@@ -123,6 +130,16 @@ describe("settings section from the address", () => {
 			),
 		).toBeTruthy();
 		expect(shownMarkers()).toEqual([]);
+	});
+
+	test("choosing a section puts it in the address", async () => {
+		renderWithClient(<SettingsPage />);
+		fireEvent.click(
+			await screen.findByRole("button", { name: "System Status" }),
+		);
+		expect(push).toHaveBeenCalledWith("/settings?section=system-status", {
+			scroll: false,
+		});
 	});
 
 	test("a new section in the address opens it, a repeat keeps the current one", async () => {
@@ -143,11 +160,6 @@ describe("settings section from the address", () => {
 
 		// The same address again leaves the section alone.
 		address.search = new URLSearchParams({ section: "indexers" });
-		renderAgain();
-		expect(shownMarkers()).toEqual(["Indexers section"]);
-
-		// A section that cannot be linked to keeps the open one.
-		address.search = new URLSearchParams({ section: "system-status" });
 		renderAgain();
 		expect(shownMarkers()).toEqual(["Indexers section"]);
 

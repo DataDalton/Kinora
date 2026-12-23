@@ -3,7 +3,11 @@
 import { useState, useRef, useEffect } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
+import { apiErrorMessage } from "@/lib/apiError";
+import { withCleanup } from "@/lib/withCleanup";
+import type { MatchingItems, MatchingTag } from "@/lib/librarySelection";
 import { useModalDismiss } from "@/hooks/useModalDismiss";
+import { useToast } from "@/components/toast/ToastProvider";
 import RenamePreviewModal, {
 	type RenamePreviewScope,
 } from "@/components/RenamePreviewModal";
@@ -24,22 +28,18 @@ import {
 	Minus,
 } from "lucide-react";
 
-interface MediaItemWithTags {
-	id: number;
-	tags?: TagItem[];
-}
-
 interface BulkSelectionToolbarProps {
 	mediaType: "movie" | "show" | "anime" | "album" | "artist" | "track";
 	selectedIds: number[];
+	onSelectionChange: (ids: number[]) => void;
+	// The items on the open page, and how many the list matches over all its pages.
+	pageIds: number[];
 	totalCount: number;
-	onSelectAll: () => void;
-	onDeselectAll: () => void;
+	// Loads every item the list matches, so a selection can cover all pages.
+	loadMatching: () => Promise<MatchingItems>;
 	onSelectionModeToggle: () => void;
 	isSelectionMode: boolean;
 	onOperationComplete?: () => void;
-	items?: MediaItemWithTags[];
-	onSelectByTag?: (ids: number[]) => void;
 	// Actions left out of the menu, for a media type the backend does not support them on.
 	hiddenActions?: BulkAction[];
 }
@@ -67,27 +67,134 @@ export type BulkAction =
 	| "remove-tags"
 	| "change-profile";
 
+// What one bulk request reports. A request can succeed for some items and fail for others.
+interface BulkResult {
+	processed: number;
+	failed: number;
+	errors: string[];
+}
+
+// The values an action sends besides the items, taken when it is confirmed.
+interface BulkOperation {
+	action: BulkAction;
+	ids: number[];
+	tagIds?: number[];
+	profileId?: number;
+}
+
+const MEDIA_NOUNS: Record<BulkSelectionToolbarProps["mediaType"], string[]> = {
+	movie: ["movie", "movies"],
+	show: ["show", "shows"],
+	anime: ["anime", "anime"],
+	album: ["album", "albums"],
+	artist: ["artist", "artists"],
+	track: ["track", "tracks"],
+};
+
+// Items sent per request. Actions that ask another service about each item or work through
+// its files go in small groups, so no single request runs for minutes and progress shows.
+const ITEMS_PER_REQUEST = 500;
+const SLOW_ITEMS_PER_REQUEST = 10;
+const SLOW_ACTIONS: BulkAction[] = [
+	"refresh-metadata",
+	"rescan",
+	"delete-files",
+];
+
+function requestOf({ action, tagIds = [], profileId }: BulkOperation): {
+	path: string;
+	body: Record<string, unknown>;
+} {
+	switch (action) {
+		case "monitor":
+		case "unmonitor":
+			return {
+				path: "monitor",
+				body: { monitored: action === "monitor" },
+			};
+		case "delete":
+		case "delete-files":
+			return {
+				path: "delete",
+				body: { delete_files: action === "delete-files" },
+			};
+		case "add-tags":
+			return {
+				path: "tags",
+				body: { add_tags: tagIds, remove_tags: [] },
+			};
+		case "remove-tags":
+			return {
+				path: "tags",
+				body: { add_tags: [], remove_tags: tagIds },
+			};
+		case "change-profile":
+			return {
+				path: "media-profile",
+				body: { media_profile_id: profileId },
+			};
+		default:
+			return { path: action, body: {} };
+	}
+}
+
+// What an action did, for the message shown once it is done.
+function doneMessage(
+	{ action, tagIds = [] }: BulkOperation,
+	items: string,
+): string {
+	const tags = `${tagIds.length} ${tagIds.length === 1 ? "tag" : "tags"}`;
+	switch (action) {
+		case "monitor":
+			return `Monitoring ${items}`;
+		case "unmonitor":
+			return `Stopped monitoring ${items}`;
+		case "delete":
+			return `Removed ${items} from the library`;
+		case "delete-files":
+			return `Deleted ${items} from disk`;
+		case "refresh-metadata":
+			return `Refreshed the metadata of ${items}`;
+		case "rescan":
+			return `Rescanned the files of ${items}`;
+		case "add-tags":
+			return `Added ${tags} to ${items}`;
+		case "remove-tags":
+			return `Removed ${tags} from ${items}`;
+		case "change-profile":
+			return `Changed the media profile of ${items}`;
+		default:
+			return `Updated ${items}`;
+	}
+}
+
 export default function BulkSelectionToolbar({
 	mediaType,
 	selectedIds,
+	onSelectionChange,
+	pageIds,
 	totalCount,
-	onSelectAll,
-	onDeselectAll,
+	loadMatching,
 	onSelectionModeToggle,
 	isSelectionMode,
 	onOperationComplete,
-	items = [],
-	onSelectByTag,
 	hiddenActions = [],
 }: BulkSelectionToolbarProps) {
+	const toast = useToast();
+	const itemCount = (count: number) =>
+		`${count.toLocaleString()} ${MEDIA_NOUNS[mediaType][count === 1 ? 0 : 1]}`;
 	const [isActionsOpen, setIsActionsOpen] = useState(false);
-	const [activeAction, setActiveAction] = useState<BulkAction | null>(null);
 	const [showConfirmModal, setShowConfirmModal] = useState(false);
 	const [pendingAction, setPendingAction] = useState<BulkAction | null>(null);
 	const [showTagSelector, setShowTagSelector] = useState(false);
 	const [showProfileSelector, setShowProfileSelector] = useState(false);
 	const [showSelectByTagDropdown, setShowSelectByTagDropdown] =
 		useState(false);
+	// The tags among everything the list matches, loaded each time the menu opens.
+	const [matchingTags, setMatchingTags] = useState<MatchingTag[] | null>(
+		null,
+	);
+	const [isSelectingAll, setIsSelectingAll] = useState(false);
 	const [selectedTagIds, setSelectedTagIds] = useState<number[]>([]);
 	const [selectedProfileId, setSelectedProfileId] = useState<number | null>(
 		null,
@@ -141,30 +248,51 @@ export default function BulkSelectionToolbar({
 			const response = await api.get("/tags/");
 			return response.data as TagItem[];
 		},
-		enabled: showTagSelector || showSelectByTagDropdown,
+		enabled: showTagSelector,
 	});
 
-	// Compute available tags from items for "Select by Tag" feature
-	const availableTagsFromItems = (() => {
-		const tagMap = new Map<number, TagItem>();
-		items.forEach((item) => {
-			item.tags?.forEach((tag) => {
-				if (!tagMap.has(tag.id)) {
-					tagMap.set(tag.id, tag);
+	const clearSelection = () => onSelectionChange([]);
+	const selectPage = () =>
+		onSelectionChange([...new Set([...selectedIds, ...pageIds])]);
+
+	const selectAll = async () => {
+		setIsSelectingAll(true);
+		await withCleanup(
+			async () => {
+				try {
+					onSelectionChange((await loadMatching()).ids);
+				} catch (error) {
+					toast.error("Couldn't select everything", {
+						description: apiErrorMessage(
+							error,
+							"The list could not be loaded. Try again.",
+						),
+					});
 				}
-			});
-		});
-		return Array.from(tagMap.values());
-	})();
+			},
+			() => setIsSelectingAll(false),
+		);
+	};
 
-	const handleSelectByTag = (tagId: number) => {
-		const matchingIds = items
-			.filter((item) => item.tags?.some((tag) => tag.id === tagId))
-			.map((item) => item.id);
-
-		if (onSelectByTag) {
-			onSelectByTag(matchingIds);
+	const toggleTagMenu = async () => {
+		if (showSelectByTagDropdown) {
+			setShowSelectByTagDropdown(false);
+			return;
 		}
+		setMatchingTags(null);
+		setShowSelectByTagDropdown(true);
+		try {
+			setMatchingTags((await loadMatching()).tags);
+		} catch (error) {
+			setShowSelectByTagDropdown(false);
+			toast.error("Couldn't load the tags", {
+				description: apiErrorMessage(error, "Try again."),
+			});
+		}
+	};
+
+	const handleSelectByTag = (tag: MatchingTag) => {
+		onSelectionChange(tag.ids);
 		setShowSelectByTagDropdown(false);
 	};
 
@@ -199,87 +327,67 @@ export default function BulkSelectionToolbar({
 	}, []);
 
 	const bulkMutation = useMutation({
-		mutationFn: async ({
-			action,
-			payload,
-		}: {
-			action: BulkAction;
-			payload: Record<string, unknown>;
-		}) => {
-			let endpoint = "";
-			let method = "post";
-
-			switch (action) {
-				case "monitor":
-				case "unmonitor":
-					endpoint = `/bulk/${mediaType}/monitor`;
-					payload = { ...payload, monitored: action === "monitor" };
+		mutationFn: async (operation: BulkOperation): Promise<BulkResult> => {
+			const { path, body } = requestOf(operation);
+			const size = SLOW_ACTIONS.includes(operation.action)
+				? SLOW_ITEMS_PER_REQUEST
+				: ITEMS_PER_REQUEST;
+			const result: BulkResult = { processed: 0, failed: 0, errors: [] };
+			for (let start = 0; start < operation.ids.length; start += size) {
+				const ids = operation.ids.slice(start, start + size);
+				setOperationProgress({
+					current: start,
+					total: operation.ids.length,
+					message: getActionProgressMessage(operation.action),
+				});
+				try {
+					const { data } = await api.post(
+						`/bulk/${mediaType}/${path}`,
+						{ ids, ...body },
+					);
+					result.processed += data.processed;
+					result.failed += data.failed;
+					result.errors.push(...data.errors);
+				} catch (error) {
+					// The first request failing means nothing was changed. After that, the
+					// items already done are reported beside the ones that were not reached.
+					if (result.processed === 0) throw error;
+					result.failed += operation.ids.length - start;
+					result.errors.push(apiErrorMessage(error, "Try again."));
 					break;
-				case "delete":
-					endpoint = `/bulk/${mediaType}/delete`;
-					payload = { ...payload, delete_files: false };
-					break;
-				case "delete-files":
-					endpoint = `/bulk/${mediaType}/delete`;
-					payload = { ...payload, delete_files: true };
-					break;
-				case "refresh-metadata":
-					endpoint = `/bulk/${mediaType}/refresh-metadata`;
-					break;
-				case "rescan":
-					endpoint = `/bulk/${mediaType}/rescan`;
-					break;
-				case "add-tags":
-					endpoint = `/bulk/${mediaType}/tags`;
-					payload = {
-						...payload,
-						add_tags: selectedTagIds,
-						remove_tags: [],
-					};
-					break;
-				case "remove-tags":
-					endpoint = `/bulk/${mediaType}/tags`;
-					payload = {
-						...payload,
-						add_tags: [],
-						remove_tags: selectedTagIds,
-					};
-					break;
-				case "change-profile":
-					endpoint = `/bulk/${mediaType}/media-profile`;
-					payload = {
-						...payload,
-						media_profile_id: selectedProfileId,
-					};
-					break;
+				}
 			}
-
-			const response = await api.post(endpoint, {
-				ids: selectedIds,
-				...payload,
-			});
-			return response.data;
+			return result;
 		},
-		onMutate: ({ action }) => {
-			setActiveAction(action);
-			setOperationProgress({
-				current: 0,
-				total: selectedIds.length,
-				message: getActionProgressMessage(action),
-			});
-		},
-		onSuccess: (data, { action }) => {
-			queryClient.invalidateQueries({ queryKey: [mediaType] });
+		onSuccess: (result, operation) => {
 			queryClient.invalidateQueries({ queryKey: ["tags"] });
-			setOperationProgress(null);
-			setActiveAction(null);
-			onDeselectAll();
+			if (result.failed === 0) {
+				toast.success(
+					doneMessage(operation, itemCount(result.processed)),
+				);
+			} else if (result.processed > 0) {
+				toast.warning(
+					doneMessage(operation, itemCount(result.processed)),
+					{
+						description: `${itemCount(result.failed)} could not be changed. ${result.errors[0] ?? ""}`,
+					},
+				);
+			} else {
+				toast.error(`Couldn't change ${itemCount(result.failed)}`, {
+					description: result.errors[0],
+				});
+				return;
+			}
+			clearSelection();
 			onOperationComplete?.();
 		},
-		onError: () => {
-			setOperationProgress(null);
-			setActiveAction(null);
+		// The selection stays, so the action can be tried again.
+		onError: (error, { ids }) => {
+			toast.error(`Couldn't change ${itemCount(ids.length)}`, {
+				description: apiErrorMessage(error, "Try again."),
+			});
 		},
+		onSettled: () => setOperationProgress(null),
 	});
 
 	const getActionProgressMessage = (action: BulkAction): string => {
@@ -339,12 +447,12 @@ export default function BulkSelectionToolbar({
 			return;
 		}
 
-		bulkMutation.mutate({ action, payload: {} });
+		bulkMutation.mutate({ action, ids: selectedIds });
 	};
 
 	const confirmAction = () => {
 		if (pendingAction) {
-			bulkMutation.mutate({ action: pendingAction, payload: {} });
+			bulkMutation.mutate({ action: pendingAction, ids: selectedIds });
 		}
 		setShowConfirmModal(false);
 		setPendingAction(null);
@@ -352,7 +460,11 @@ export default function BulkSelectionToolbar({
 
 	const confirmTagAction = () => {
 		if (pendingAction && selectedTagIds.length > 0) {
-			bulkMutation.mutate({ action: pendingAction, payload: {} });
+			bulkMutation.mutate({
+				action: pendingAction,
+				ids: selectedIds,
+				tagIds: selectedTagIds,
+			});
 		}
 		setShowTagSelector(false);
 		setPendingAction(null);
@@ -361,7 +473,11 @@ export default function BulkSelectionToolbar({
 
 	const confirmProfileAction = () => {
 		if (pendingAction && selectedProfileId) {
-			bulkMutation.mutate({ action: pendingAction, payload: {} });
+			bulkMutation.mutate({
+				action: pendingAction,
+				ids: selectedIds,
+				profileId: selectedProfileId,
+			});
 		}
 		setShowProfileSelector(false);
 		setPendingAction(null);
@@ -431,13 +547,13 @@ export default function BulkSelectionToolbar({
 		(action) => !hiddenActions.includes(action.id),
 	);
 
-	const allSelected = selectedIds.length === totalCount && totalCount > 0;
-	const someSelected =
-		selectedIds.length > 0 && selectedIds.length < totalCount;
+	const allSelected = totalCount > 0 && selectedIds.length >= totalCount;
+	const someSelected = selectedIds.length > 0 && !allSelected;
+	const pageSelected = pageIds.every((id) => selectedIds.includes(id));
 
 	return (
 		<>
-			<div className="flex items-center gap-3 p-3 bg-muted/50 rounded-lg border border-border">
+			<div className="flex flex-wrap items-center gap-3 p-3 bg-muted/50 rounded-lg border border-border">
 				<button
 					onClick={onSelectionModeToggle}
 					className={`flex items-center gap-2 px-3 py-1.5 rounded-lg transition text-sm font-medium cursor-pointer ${
@@ -458,29 +574,41 @@ export default function BulkSelectionToolbar({
 					<>
 						<div className="h-6 w-px bg-border" />
 
+						{/* With more than one page, the open page can be selected on its own. */}
+						{totalCount > pageIds.length && (
+							<button
+								onClick={selectPage}
+								disabled={pageSelected}
+								className="flex items-center gap-2 px-3 py-1.5 bg-muted hover:bg-muted/80 rounded-lg transition text-sm cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+							>
+								<Check className="w-4 h-4" />
+								Select Page
+							</button>
+						)}
+
 						<button
-							onClick={allSelected ? onDeselectAll : onSelectAll}
-							className="flex items-center gap-2 px-3 py-1.5 bg-muted hover:bg-muted/80 rounded-lg transition text-sm cursor-pointer"
+							onClick={allSelected ? clearSelection : selectAll}
+							disabled={isSelectingAll || totalCount === 0}
+							className="flex items-center gap-2 px-3 py-1.5 bg-muted hover:bg-muted/80 rounded-lg transition text-sm cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
 						>
-							{allSelected ? (
-								<Minus className="w-4 h-4" />
-							) : someSelected ? (
+							{isSelectingAll ? (
+								<div className="w-4 h-4 border-2 border-primary border-t-transparent rounded-full animate-spin" />
+							) : allSelected || someSelected ? (
 								<Minus className="w-4 h-4" />
 							) : (
 								<Check className="w-4 h-4" />
 							)}
-							{allSelected ? "Deselect All" : "Select All"}
+							{allSelected
+								? "Deselect All"
+								: `Select All (${totalCount.toLocaleString()})`}
 						</button>
 
-						{/* Select by Tag Dropdown */}
-						{onSelectByTag && availableTagsFromItems.length > 0 && (
+						{/* Tracks carry no tags, so they hide the tag actions and this menu. */}
+						{!hiddenActions.includes("add-tags") && (
 							<div className="relative" ref={selectByTagRef}>
 								<button
-									onClick={() =>
-										setShowSelectByTagDropdown(
-											!showSelectByTagDropdown,
-										)
-									}
+									onClick={toggleTagMenu}
+									aria-expanded={showSelectByTagDropdown}
 									className="flex items-center gap-2 px-3 py-1.5 bg-muted hover:bg-muted/80 rounded-lg transition text-sm cursor-pointer"
 								>
 									<Tag className="w-4 h-4" />
@@ -493,44 +621,37 @@ export default function BulkSelectionToolbar({
 								{showSelectByTagDropdown && (
 									<div className="absolute z-20 mt-2 w-56 bg-background rounded-lg border border-border shadow-xl">
 										<div className="p-1 max-h-60 overflow-y-auto">
-											{availableTagsFromItems.map(
-												(tag) => {
-													const count = items.filter(
-														(item) =>
-															item.tags?.some(
-																(t) =>
-																	t.id ===
-																	tag.id,
-															),
-													).length;
-													return (
-														<button
-															key={tag.id}
-															onClick={() =>
-																handleSelectByTag(
-																	tag.id,
-																)
-															}
-															className="w-full flex items-center gap-2 px-3 py-2 rounded-lg hover:bg-muted transition text-sm text-left cursor-pointer"
-														>
-															<span
-																className="w-3 h-3 rounded-full flex-shrink-0"
-																style={{
-																	backgroundColor:
-																		tag.color ||
-																		"#6b7280",
-																}}
-															/>
-															<span className="flex-1">
-																{tag.name}
-															</span>
-															<span className="text-xs text-muted-foreground">
-																{count}
-															</span>
-														</button>
-													);
-												},
+											{!matchingTags?.length && (
+												<p className="text-sm text-muted-foreground text-center py-4">
+													{matchingTags
+														? "Nothing here has a tag"
+														: "Loading tags..."}
+												</p>
 											)}
+											{matchingTags?.map((tag) => (
+												<button
+													key={tag.id}
+													onClick={() =>
+														handleSelectByTag(tag)
+													}
+													className="w-full flex items-center gap-2 px-3 py-2 rounded-lg hover:bg-muted transition text-sm text-left cursor-pointer"
+												>
+													<span
+														className="w-3 h-3 rounded-full flex-shrink-0"
+														style={{
+															backgroundColor:
+																tag.color ||
+																"#6b7280",
+														}}
+													/>
+													<span className="flex-1">
+														{tag.name}
+													</span>
+													<span className="text-xs text-muted-foreground">
+														{tag.ids.length}
+													</span>
+												</button>
+											))}
 										</div>
 									</div>
 								)}
@@ -540,7 +661,11 @@ export default function BulkSelectionToolbar({
 						{selectedIds.length > 0 && (
 							<>
 								<span className="text-sm text-muted-foreground">
-									{selectedIds.length} of {totalCount}{" "}
+									{selectedIds.length.toLocaleString()} of{" "}
+									{Math.max(
+										totalCount,
+										selectedIds.length,
+									).toLocaleString()}{" "}
 									selected
 								</span>
 
@@ -601,7 +726,7 @@ export default function BulkSelectionToolbar({
 								</div>
 
 								<button
-									onClick={onDeselectAll}
+									onClick={clearSelection}
 									className="p-1.5 hover:bg-muted rounded-lg transition cursor-pointer"
 									title="Clear selection"
 								>
@@ -615,7 +740,11 @@ export default function BulkSelectionToolbar({
 				{operationProgress && (
 					<div className="flex items-center gap-2 ml-auto text-sm text-muted-foreground">
 						<div className="w-4 h-4 border-2 border-primary border-t-transparent rounded-full animate-spin" />
-						<span>{operationProgress.message}</span>
+						<span>
+							{operationProgress.message}
+							{operationProgress.current > 0 &&
+								` ${operationProgress.current.toLocaleString()} of ${operationProgress.total.toLocaleString()}`}
+						</span>
 					</div>
 				)}
 			</div>
@@ -639,8 +768,8 @@ export default function BulkSelectionToolbar({
 						</div>
 						<p className="text-muted-foreground mb-6">
 							{pendingAction === "delete-files"
-								? `This will permanently delete ${selectedIds.length} item(s) from disk. This action cannot be undone.`
-								: `This will remove ${selectedIds.length} item(s) from your library. Files will remain on disk.`}
+								? `This will permanently delete ${itemCount(selectedIds.length)} from disk. This action cannot be undone.`
+								: `This will remove ${itemCount(selectedIds.length)} from your library. Files will remain on disk.`}
 						</p>
 						<div className="flex justify-end gap-3">
 							<button
@@ -666,11 +795,11 @@ export default function BulkSelectionToolbar({
 			)}
 
 			{showTagSelector && (
-				<div
-					className="fixed inset-0 z-50 flex items-center justify-center"
-					{...tagSelectorBackdropProps}
-				>
-					<div className="absolute inset-0 bg-black/60 backdrop-blur-sm" />
+				<div className="fixed inset-0 z-50 flex items-center justify-center">
+					<div
+						className="absolute inset-0 bg-black/60 backdrop-blur-sm"
+						{...tagSelectorBackdropProps}
+					/>
 					<div className="relative bg-background rounded-xl border border-border shadow-2xl w-full max-w-md mx-4 p-6">
 						<div className="flex items-center gap-3 mb-4">
 							<div className="p-2 bg-primary/20 rounded-lg">
@@ -687,7 +816,7 @@ export default function BulkSelectionToolbar({
 							{pendingAction === "add-tags"
 								? "add to"
 								: "remove from"}{" "}
-							{selectedIds.length} item(s)
+							{itemCount(selectedIds.length)}
 						</p>
 						<div className="max-h-60 overflow-y-auto mb-6 space-y-1">
 							{tags?.map((tag) => (
@@ -753,11 +882,11 @@ export default function BulkSelectionToolbar({
 			)}
 
 			{showProfileSelector && (
-				<div
-					className="fixed inset-0 z-50 flex items-center justify-center"
-					{...profileSelectorBackdropProps}
-				>
-					<div className="absolute inset-0 bg-black/60 backdrop-blur-sm" />
+				<div className="fixed inset-0 z-50 flex items-center justify-center">
+					<div
+						className="absolute inset-0 bg-black/60 backdrop-blur-sm"
+						{...profileSelectorBackdropProps}
+					/>
 					<div className="relative bg-background rounded-xl border border-border shadow-2xl w-full max-w-md mx-4 p-6">
 						<div className="flex items-center gap-3 mb-4">
 							<div className="p-2 bg-primary/20 rounded-lg">
@@ -768,8 +897,8 @@ export default function BulkSelectionToolbar({
 							</h3>
 						</div>
 						<p className="text-muted-foreground mb-4">
-							Select a media profile for {selectedIds.length}{" "}
-							item(s)
+							Select a media profile for{" "}
+							{itemCount(selectedIds.length)}
 						</p>
 						<div className="max-h-60 overflow-y-auto mb-6 space-y-1">
 							{profiles?.map((profile) => (
@@ -825,13 +954,11 @@ export default function BulkSelectionToolbar({
 			<RenamePreviewModal
 				isOpen={renameScope !== null}
 				title="Rename Files"
-				description={`Preview of the new names for ${renameScope?.previewBody?.ids ? (renameScope.previewBody.ids as number[]).length : 0} selected item(s). Nothing is moved until the rename is confirmed.`}
+				description={`Preview of the new names for ${itemCount(((renameScope?.previewBody?.ids as number[]) ?? []).length)}. Nothing is moved until the rename is confirmed.`}
 				scope={renameScope}
 				onClose={() => setRenameScope(null)}
 				onApplied={() => {
-					queryClient.invalidateQueries({ queryKey: [mediaType] });
-					queryClient.invalidateQueries({ queryKey: ["tags"] });
-					onDeselectAll();
+					clearSelection();
 					onOperationComplete?.();
 				}}
 			/>

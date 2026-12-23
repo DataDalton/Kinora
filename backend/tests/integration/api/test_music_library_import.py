@@ -124,7 +124,7 @@ def writeAudio(path, tags=None):
         ["ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "sine=d=0.2", "-c:a", "flac", path], check=True
     )
     if tags:
-        music_tagging.write_tags(path, tags)
+        music_tagging.writeTags(path, tags)
     return path
 
 

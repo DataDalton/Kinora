@@ -17,6 +17,7 @@ import {
 	type ShowType,
 	type WatchProgress,
 } from "@/lib/api/playback";
+import { canResume, resumePercent } from "@/lib/playback/resume";
 import { formatTimecode } from "@/lib/playback/time";
 import DeviceDownloadButton from "@/components/offline/DeviceDownloadButton";
 
@@ -85,16 +86,6 @@ export function useSetWatched() {
 	});
 }
 
-// A partly watched item has a saved position and is not finished.
-export function isInProgress(progress: WatchProgress | undefined): boolean {
-	return (
-		!!progress &&
-		!progress.watched &&
-		progress.position > 0 &&
-		progress.duration > 0
-	);
-}
-
 export function WatchProgressBar({
 	progress,
 	className = "",
@@ -102,11 +93,8 @@ export function WatchProgressBar({
 	progress: WatchProgress | undefined;
 	className?: string;
 }) {
-	if (!isInProgress(progress)) return null;
-	const percent = Math.min(
-		(progress!.position / progress!.duration) * 100,
-		100,
-	);
+	const percent = resumePercent(progress);
+	if (percent === null) return null;
 	return (
 		<div
 			className={`h-1.5 w-full bg-muted rounded-full overflow-hidden ${className}`}
@@ -142,7 +130,7 @@ export function MoviePlayActions({
 	if (!canPlay) return null;
 
 	const progress = data?.[progressKey("movie", movieId)];
-	const resumable = isInProgress(progress);
+	const resumable = canResume(progress);
 	const watched = progress?.watched === true;
 
 	return (
@@ -250,7 +238,7 @@ export function EpisodePlayControls({
 }) {
 	const markWatched = useSetWatched();
 	const watched = progress?.watched === true;
-	const resumable = isInProgress(progress);
+	const resumable = canResume(progress);
 	return (
 		<>
 			{hasFile && (

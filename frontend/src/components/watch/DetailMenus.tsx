@@ -49,14 +49,15 @@ import type { DownloadTarget } from "@/lib/api/offline";
 import {
 	getShowPreferences,
 	saveShowPreferences,
+	setSeriesWatched,
 	setWatched,
-	NEXT_EPISODE_QUERY_KEY,
 	SHOW_PREFERENCES_QUERY_KEY,
-	WATCH_PROGRESS_QUERY_KEY,
 	type PlaybackMediaType,
+	type SeriesMark,
 	type ShowPreferenceKind,
 	type ShowPreferences,
 	type ShowSubtitleChoice,
+	type ShowType,
 } from "@/lib/api/playback";
 import {
 	addToCollection,
@@ -70,7 +71,9 @@ import {
 	type MediaInfoType,
 	type WatchDetail,
 	type WatchEpisode,
+	type WatchSeason,
 } from "@/lib/api/watch";
+import { refreshWatchState } from "@/lib/api/watchState";
 import { languageName } from "@/lib/playback/labels";
 import { formatTimecode } from "@/lib/playback/time";
 import { EpisodeVersionDialog } from "./VersionPicker";
@@ -623,6 +626,7 @@ export function TrackChoicesDialog({
 	const subtitleValue = subtitle ?? storedSubtitle(preferences.data);
 
 	const save = useMutation({
+		meta: { inlineError: true },
 		mutationFn: () =>
 			saveShowPreferences(kind, ownerId, {
 				audioLanguage:
@@ -952,6 +956,7 @@ export function DeleteTitleDialog({
 	const toast = useToast();
 	const [deleteFiles, setDeleteFiles] = useState(false);
 	const remove = useMutation({
+		meta: { inlineError: true },
 		mutationFn: () =>
 			deleteLibraryTitle(
 				detail.mediaType as "movie" | "show" | "anime",
@@ -1068,6 +1073,103 @@ function useFindMarkers() {
 	return { start: start.mutate, starting: start.isPending, dialog };
 }
 
+// Marking many episodes
+
+// Marks a show, a season or everything up to an episode, then reloads what shows progress.
+function useMarkSeries(detail: WatchDetail) {
+	const queryClient = useQueryClient();
+	return useMutation({
+		mutationFn: (mark: Omit<SeriesMark, "showType" | "showId">) =>
+			setSeriesWatched({
+				showType: detail.mediaType as ShowType,
+				showId: detail.id,
+				...mark,
+			}),
+		onSuccess: () => refreshWatchState(queryClient),
+	});
+}
+
+// The entries that mark episodes watched and unwatched, without the one that would change
+// nothing. Episodes still to air do not count.
+function markEntries(
+	episodes: WatchEpisode[],
+	labels: { watched: string; unwatched: string },
+	mark: ReturnType<typeof useMarkSeries>,
+	scope: Pick<SeriesMark, "seasonNumber" | "upToEpisodeId">,
+): MenuEntry[] {
+	const today = new Date().toISOString().slice(0, 10);
+	const out = episodes.filter(
+		(episode) =>
+			episode.playable ||
+			(!!episode.airDate && episode.airDate.slice(0, 10) <= today),
+	);
+	const seen = out.filter((episode) => episode.progress?.watched).length;
+	const entries: MenuEntry[] = [];
+	if (seen < out.length)
+		entries.push({
+			key: "mark-watched",
+			label: labels.watched,
+			icon: Eye,
+			disabled: mark.isPending,
+			onSelect: () => mark.mutate({ ...scope, watched: true }),
+		});
+	if (seen > 0)
+		entries.push({
+			key: "mark-unwatched",
+			label: labels.unwatched,
+			icon: EyeOff,
+			disabled: mark.isPending,
+			onSelect: () => mark.mutate({ ...scope, watched: false }),
+		});
+	return entries;
+}
+
+// The episodes from the first one to this one, among the regular episodes or the specials.
+function episodesUpTo(
+	detail: WatchDetail,
+	episode: WatchEpisode,
+): WatchEpisode[] {
+	const special = episode.seasonNumber === 0;
+	return detail.seasons
+		.flatMap((season) => season.episodes)
+		.filter(
+			(other) =>
+				(other.seasonNumber === 0) === special &&
+				(other.seasonNumber < episode.seasonNumber ||
+					(other.seasonNumber === episode.seasonNumber &&
+						other.episodeNumber <= episode.episodeNumber)),
+		);
+}
+
+// The More menu beside the season dropdown.
+export function SeasonMoreMenu({
+	season,
+	label,
+	detail,
+}: {
+	season: WatchSeason;
+	label: string;
+	detail: WatchDetail;
+}) {
+	const mark = useMarkSeries(detail);
+	return (
+		<WatchMenu
+			label={`More for ${label}`}
+			entries={markEntries(
+				season.episodes,
+				{
+					watched: "Mark season as watched",
+					unwatched: "Mark season as unwatched",
+				},
+				mark,
+				{ seasonNumber: season.seasonNumber },
+			)}
+			buttonClassName="watch-focus shrink-0 p-2 rounded-full bg-white/10 text-muted-foreground hover:bg-white/20 hover:text-foreground transition cursor-pointer"
+			iconClassName="w-4 h-4"
+		/>
+	);
+}
+
 // The More menu of a detail page
 
 type OpenDialog =
@@ -1097,6 +1199,7 @@ export function DetailMoreMenu({
 }) {
 	const [dialog, setDialog] = useState<OpenDialog>(null);
 	const markers = useFindMarkers();
+	const markSeries = useMarkSeries(detail);
 	if (detail.mediaType === "album") return null;
 	const series = detail.mediaType !== "movie";
 	const episode = series ? menuEpisode(detail) : null;
@@ -1149,6 +1252,18 @@ export function DetailMoreMenu({
 				icon: Info,
 				onSelect: () => setDialog("info"),
 			},
+		);
+	if (series)
+		entries.push(
+			...markEntries(
+				detail.seasons.flatMap((season) => season.episodes),
+				{
+					watched: "Mark all as watched",
+					unwatched: "Mark all as unwatched",
+				},
+				markSeries,
+				{},
+			),
 		);
 	if (actions.canAnalyze && (detail.playable || episode))
 		entries.push({
@@ -1248,16 +1363,9 @@ export function EpisodeMoreMenu({
 				episode.id,
 				!watched,
 			),
-		onSuccess: () => {
-			void queryClient.invalidateQueries({ queryKey: [WATCH_QUERY_KEY] });
-			void queryClient.invalidateQueries({
-				queryKey: [WATCH_PROGRESS_QUERY_KEY],
-			});
-			void queryClient.invalidateQueries({
-				queryKey: [NEXT_EPISODE_QUERY_KEY],
-			});
-		},
+		onSuccess: () => refreshWatchState(queryClient),
 	});
+	const markSeries = useMarkSeries(detail);
 
 	const entries: MenuEntry[] = [
 		{
@@ -1268,6 +1376,20 @@ export function EpisodeMoreMenu({
 			onSelect: () => mark.mutate(),
 		},
 	];
+	// The first episode has nothing before it, so the entry above covers it.
+	const upToHere = episodesUpTo(detail, episode);
+	if (upToHere.length > 1)
+		entries.push(
+			...markEntries(
+				upToHere,
+				{
+					watched: "Mark watched up to here",
+					unwatched: "Mark unwatched up to here",
+				},
+				markSeries,
+				{ upToEpisodeId: episode.id },
+			),
+		);
 	if (episode.playable)
 		entries.push(
 			{

@@ -623,6 +623,45 @@ async def test_progress_with_the_bearer_token(library, viewer):
         ).status_code == 204
 
 
+async def test_stopping_at_the_credits_finishes_the_item(library, viewer):
+    from app.api.v1.endpoints.playback import finishPoint
+
+    credits = {"kind": "credits", "start": 1300.0, "end": 1500.0}
+    assert finishPoint([credits], 1500.0) == 1300.0
+    assert finishPoint([{**credits, "start": 100.0}], 1500.0) == 1470.0
+    assert finishPoint([], 40.0) == 20.0
+    assert finishPoint([], 0.0) is None
+
+    client = await getCacheClient()
+    key = itemKey(viewer["profileId"], "movie", library["mp4"])
+    async with apiAs(viewer, PLAY_ALL) as api:
+        for share, done in ((0.4, "0"), (0.6, "1")):
+            await client.delete(key)
+            session = await startSession(api, "movie", library["mp4"], startPosition=0)
+            assert session["duration"] < 60
+            position = session["duration"] * share
+            await api.post(f"/playback/sessions/{session['playSessionId']}/progress", json={"position": position})
+            assert (await client.hget(key, "done")) == "0"
+            await api.post(f"/playback/sessions/{session['playSessionId']}/stop", json={"position": position})
+            assert (await client.hget(key, "done")) == done
+    await client.delete(key)
+
+
+async def test_a_change_of_quality_at_the_credits_does_not_finish_the_item(library, viewer):
+    client = await getCacheClient()
+    key = itemKey(viewer["profileId"], "movie", library["mp4"])
+    await client.delete(key)
+    async with apiAs(viewer, PLAY_ALL) as api:
+        first = await startSession(api, "movie", library["mp4"], startPosition=0)
+        position = first["duration"] * 0.6
+        second = await startSession(api, "movie", library["mp4"], startPosition=position)
+        await api.post(f"/playback/sessions/{first['playSessionId']}/stop", json={"position": position})
+        assert (await client.hget(key, "done")) == "0"
+        await api.post(f"/playback/sessions/{second['playSessionId']}/stop", json={"position": position})
+        assert (await client.hget(key, "done")) == "1"
+    await client.delete(key)
+
+
 async def test_resume_position_applies_without_a_start(library, viewer):
     from app.services.watch_progress import recordProgress
 

@@ -879,7 +879,9 @@ async def test_identity_backup(trust):
     ):
         await storeAs(conn, s.meshId, identity, "address", {"host": host, "port": port})
     passphrase = "correct horse battery staple"
-    text = (await backup.createBackup(conn, s.owner, passphrase))["backup"]
+    await conn.execute("UPDATE mesh_settings SET backup_include_key = TRUE WHERE id = 1")
+    await backup.createBackup(conn, s.owner, passphrase)
+    text = (await backup.ownBackup(conn))["blob"]
     envelope = json.loads(text)
     assert envelope["kdf"]["name"] == "argon2id" and envelope["cipher"]["name"] == "aes-256-gcm"
     privateHex = s.owner.privateKey.private_bytes_raw().hex()

@@ -97,16 +97,64 @@ class DetailMenusTest {
         val episodes = show.seasons.first().episodes
         val watched = episodes.first { it.id == EPISODE_ONE }
         assertEquals("Mark as unwatched", DetailActions.episodeEntries(show, watched).first().label)
+        assertTrue("the first episode has nothing before it to mark", DetailActions.episodeEntries(show, watched).none { it.mark != null })
         val second = episodes.first { it.id == EPISODE_TWO }
         val entries = DetailActions.episodeEntries(show, second)
         assertEquals(
-            listOf(MenuAction.Watched, MenuAction.PlayFromStart, MenuAction.MediaInfo, MenuAction.Version, MenuAction.Extra, MenuAction.Markers),
+            listOf(
+                MenuAction.Watched,
+                MenuAction.MarkWatched,
+                MenuAction.MarkUnwatched,
+                MenuAction.PlayFromStart,
+                MenuAction.MediaInfo,
+                MenuAction.Version,
+                MenuAction.Extra,
+                MenuAction.Markers,
+            ),
             entries.map { it.action },
         )
         assertEquals("Mark as watched", entries.first().label)
         assertEquals(second.extras.single(), entries.first { it.action == MenuAction.Extra }.extra)
         val missing = episodes.first { !it.playable }
-        assertEquals(listOf(MenuAction.Watched), DetailActions.episodeEntries(show, missing).map { it.action })
+        assertEquals(
+            listOf(MenuAction.Watched, MenuAction.MarkWatched, MenuAction.MarkUnwatched),
+            DetailActions.episodeEntries(show, missing).map { it.action },
+        )
+    }
+
+    @Test
+    fun manyEpisodesAreMarkedInOneRequest() {
+        val viewModel = showModel()
+        server.on("POST", "/playback/watched/series") { """{"episodes": 2}""" }
+        val show = (viewModel.uiState.value.detail as LoadState.Ready).value
+        val second = show.seasons.first().episodes.first { it.id == EPISODE_TWO }
+        val season = show.seasons.first().seasonNumber
+
+        fun mark(target: MenuTarget, label: String): JsonObject {
+            val sent = server.requestsTo("/playback/watched/series").size
+            viewModel.select(target, viewModel.menuEntries(target).first { it.label == label })
+            viewModel.uiState.await { server.requestsTo("/playback/watched/series").size > sent && !it.busy }
+            return body("/playback/watched/series", "POST")
+        }
+
+        val all = mark(MenuTarget.Title, "Mark all as watched")
+        assertEquals("show", all["showType"]!!.jsonPrimitive.content)
+        assertEquals("$SHOW", all["showId"]!!.jsonPrimitive.content)
+        assertTrue(all["watched"]!!.jsonPrimitive.boolean)
+        assertTrue("seasonNumber" !in all && "upToEpisodeId" !in all)
+        assertEquals("$season", mark(MenuTarget.Season, "Mark season as unwatched")["seasonNumber"]!!.jsonPrimitive.content)
+        val upTo = mark(MenuTarget.Episode(second), "Mark watched up to here")
+        assertEquals("$EPISODE_TWO", upTo["upToEpisodeId"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun aMarkThatWouldChangeNothingIsLeftOut() {
+        val show = detail("watch_item_show")
+        val season = show.seasons.first()
+        val fresh = season.copy(episodes = season.episodes.map { it.copy(progress = null) })
+        assertEquals(listOf(MenuAction.MarkWatched), DetailActions.seasonEntries(show, fresh).map { it.action })
+        val upcoming = season.copy(episodes = season.episodes.map { it.copy(progress = null, playable = false, airDate = "2999-01-01") })
+        assertTrue(DetailActions.seasonEntries(show, upcoming).isEmpty())
     }
 
     @Test

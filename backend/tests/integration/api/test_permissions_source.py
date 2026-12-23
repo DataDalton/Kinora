@@ -1,5 +1,5 @@
-"""Permissions come from app.core.permissions, self-registered accounts can hold system.downloads, the
-account and 2FA rules come from the backend, and both 2FA code forms work at login and when disabling."""
+"""Permissions come from app.core.permissions, self-registered accounts can watch and request, the account
+and 2FA rules come from the backend, and both 2FA code forms work at login and when disabling."""
 
 from datetime import datetime, timezone
 
@@ -104,7 +104,7 @@ async def test_a_group_can_be_given_system_downloads_and_unknown_names_are_refus
         await pool.execute("DELETE FROM permission_groups WHERE name = 'download-watchers'")
 
 
-async def test_a_self_registered_account_reaches_downloads(anonymousClient, pool):
+async def test_a_self_registered_account_can_watch_and_request_only(anonymousClient, pool):
     await pool.execute(
         "INSERT INTO users (username, hashed_password, is_active) VALUES ('existing-owner', NULL, true) "
         "ON CONFLICT (username) DO NOTHING"
@@ -117,18 +117,44 @@ async def test_a_self_registered_account_reaches_downloads(anonymousClient, pool
         me = await anonymousClient.get("/auth/me", headers={"Authorization": f"Bearer {token}"})
         assert me.status_code == 200, me.text
         body = me.json()
-        assert "system.downloads" in body["permissions"]
-        assert body["canApproveRequests"] is True
+        assert {"movies.play", "movies.request"} <= set(body["permissions"])
+        assert "system.downloads" not in body["permissions"]
+        assert body["canApproveRequests"] is False
         assert body["mediaPermissionPrefixes"]["movie"] == "movies"
     finally:
         await deleteUser(pool, "joiner")
         await deleteUser(pool, "existing-owner")
 
 
+@pytest.mark.parametrize(
+    "method, path",
+    [
+        ("GET", "/downloads/torrents"),
+        ("GET", "/downloads/stats"),
+        ("GET", "/downloads/sources"),
+        ("GET", "/downloads/import"),
+        ("GET", "/downloads/connection-safety"),
+        ("GET", "/downloads/gluetun"),
+        ("GET", "/system/status"),
+        ("POST", "/root-folders/test"),
+        ("POST", "/root-folders/1/test"),
+        ("POST", "/root-folders/1/refresh-health"),
+    ],
+)
+async def test_an_account_that_only_watches_cannot_reach_server_details(clientAs, method, path):
+    requester = next(group for group in DEFAULT_GROUPS if group["name"] == "requester")
+    client = await clientAs("only-watches", list(requester["permissions"]))
+    body = {"root_path": "/etc", "download_path": "/etc"} if method == "POST" else None
+    response = await client.request(method, path, json=body, follow_redirects=True)
+    assert response.status_code == 403, response.text
+
+
 async def test_registration_status_and_account_rules_are_public(anonymousClient, pool):
     status = await anonymousClient.get("/auth/registration-status")
     assert status.status_code == 200
-    assert status.json() == {"enabled": True}
+    stored = await pool.fetchval("SELECT value FROM app_settings WHERE key = 'allow_user_registration'")
+    accounts = await pool.fetchval("SELECT COUNT(*) FROM users")
+    assert status.json() == {"enabled": stored == "true" or accounts == 0}
     rules = await anonymousClient.get("/auth/account-rules")
     assert rules.status_code == 200
     assert rules.json()["passwordMinLength"] > 0

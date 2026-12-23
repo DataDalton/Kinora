@@ -7,11 +7,13 @@ import com.kinora.tv.core.model.MediaInfoSubtitleTrack
 import com.kinora.tv.core.model.MediaTypes
 import com.kinora.tv.core.model.PlaylistList
 import com.kinora.tv.core.model.PlaylistSummary
+import com.kinora.tv.core.model.SeriesMark
 import com.kinora.tv.core.model.ShowPreferences
 import com.kinora.tv.core.model.ShowSubtitleChoice
 import com.kinora.tv.core.model.WatchDetail
 import com.kinora.tv.core.model.WatchEpisode
 import com.kinora.tv.core.model.WatchExtra
+import com.kinora.tv.core.model.WatchSeason
 import com.kinora.tv.core.playback.TrackLabels
 import com.kinora.tv.ui.components.WatchDates
 import kotlinx.serialization.json.JsonElement
@@ -21,22 +23,25 @@ import kotlinx.serialization.json.JsonPrimitive
 import java.util.Date
 
 /** What a More menu entry does when selected. */
-enum class MenuAction { Collections, Tracks, MediaInfo, Markers, Delete, Watched, PlayFromStart, Version, Extra, Playlist }
+enum class MenuAction { Collections, Tracks, MediaInfo, Markers, Delete, Watched, MarkWatched, MarkUnwatched, PlayFromStart, Version, Extra, Playlist }
 
-/** One entry of a More menu. extra is set for an entry that plays an episode's extra. */
+/** One entry of a More menu. extra is set for an entry that plays an episode's extra, and mark for one that marks many episodes. */
 data class MenuEntry(
     val key: String,
     val label: String,
     val action: MenuAction,
     val danger: Boolean = false,
     val extra: WatchExtra? = null,
+    val mark: SeriesMark? = null,
 )
 
-/** The menu a More button opened, the title's own, the album listening panel's or one episode's. */
+/** The menu a More button opened, the title's own, the album listening panel's, the season's shown or one episode's. */
 sealed interface MenuTarget {
     data object Title : MenuTarget
 
     data object Listening : MenuTarget
+
+    data object Season : MenuTarget
 
     data class Episode(val episode: WatchEpisode) : MenuTarget
 }
@@ -67,18 +72,15 @@ object DetailActions {
         }
     }
 
-    /** True when a movie has unfinished progress worth resuming. */
-    fun isResumable(detail: WatchDetail): Boolean {
-        val progress = detail.progress ?: return false
-        return !progress.watched && progress.position > 0 && progress.duration > 0
-    }
+    /** Where Play on a movie continues, or null when it starts from the beginning. */
+    fun resumeAt(detail: WatchDetail): Double? = detail.progress?.takeIf { it.resumable }?.position
 
     /** Seconds left to play from where the profile would start, for the Ends at time. */
     fun remainingSeconds(detail: WatchDetail): Double? {
         val total = detail.duration ?: detail.runtime?.takeIf { it > 0 }?.let { it * 60.0 } ?: return null
         if (total <= 0) return null
         val from = if (detail.mediaType == MediaTypes.MOVIE) {
-            if (isResumable(detail)) detail.progress!!.position else 0.0
+            resumeAt(detail) ?: 0.0
         } else {
             detail.next?.resumePosition ?: 0.0
         }
@@ -89,7 +91,7 @@ object DetailActions {
     fun endsAt(detail: WatchDetail, nowMillis: Long): String? {
         val left = remainingSeconds(detail) ?: return null
         if (!detail.playable) return null
-        if (detail.mediaType != MediaTypes.MOVIE && detail.next == null) return null
+        if (detail.mediaType != MediaTypes.MOVIE && detail.next == null && detail.again == null) return null
         return "Ends at " + WatchDates.formatInstant(Date(nowMillis + (left * 1000).toLong()), "h:mm a")
     }
 
@@ -128,7 +130,7 @@ object DetailActions {
 
     /**
      * The title's More menu, in the web order: Add to collection, Audio and subtitles, Media info,
-     * Find intro and credits and Delete. Download to device is left out on the TV, which keeps no
+     * marking every episode of a series, Find intro and credits and Delete. Download to device is left out on the TV, which keeps no
      * downloads of its own. An album has the music menu instead.
      */
     fun titleEntries(detail: WatchDetail): List<MenuEntry> {
@@ -141,6 +143,10 @@ object DetailActions {
                 add(MenuEntry("tracks", "Audio and subtitles", MenuAction.Tracks))
                 add(MenuEntry("info", "Media info", MenuAction.MediaInfo))
             }
+            if (detail.mediaType != MediaTypes.MOVIE) {
+                val all = detail.seasons.flatMap { it.episodes }
+                addAll(markEntries(detail, all, "Mark all as watched", "Mark all as unwatched") { it })
+            }
             if (actions.canAnalyze && (detail.playable || episode != null)) {
                 add(MenuEntry("markers", "Find intro and credits", MenuAction.Markers))
             }
@@ -148,13 +154,75 @@ object DetailActions {
         }
     }
 
+    /** The More menu beside the season dropdown. */
+    fun seasonEntries(detail: WatchDetail, season: WatchSeason): List<MenuEntry> =
+        markEntries(detail, season.episodes, "Mark season as watched", "Mark season as unwatched") {
+            it.copy(seasonNumber = season.seasonNumber)
+        }
+
     /**
-     * One episode's More menu: watched, Play from start, Media info, Choose version for an episode
-     * with several files, the episode's extras named with their group, then Find intro and credits.
+     * The entries that mark episodes watched and unwatched, without the one that would change
+     * nothing. Episodes still to air do not count. scope narrows the mark to a season or an episode.
+     */
+    private fun markEntries(
+        detail: WatchDetail,
+        episodes: List<WatchEpisode>,
+        watchedLabel: String,
+        unwatchedLabel: String,
+        scope: (SeriesMark) -> SeriesMark,
+    ): List<MenuEntry> {
+        val today = WatchDates.today()
+        val out = episodes.filter { episode -> episode.playable || WatchDates.day(episode.airDate)?.let { it <= today } == true }
+        val seen = out.count { it.progress?.watched == true }
+        return buildList {
+            if (seen < out.size) {
+                add(
+                    MenuEntry(
+                        "markWatched",
+                        watchedLabel,
+                        MenuAction.MarkWatched,
+                        mark = scope(SeriesMark(detail.mediaType, detail.id, watched = true)),
+                    ),
+                )
+            }
+            if (seen > 0) {
+                add(
+                    MenuEntry(
+                        "markUnwatched",
+                        unwatchedLabel,
+                        MenuAction.MarkUnwatched,
+                        mark = scope(SeriesMark(detail.mediaType, detail.id, watched = false)),
+                    ),
+                )
+            }
+        }
+    }
+
+    /** The episodes from the first one to this one, among the regular episodes or the specials. */
+    private fun episodesUpTo(detail: WatchDetail, episode: WatchEpisode): List<WatchEpisode> {
+        val number = episode.episodeNumber ?: 0
+        return detail.seasons.flatMap { it.episodes }.filter { other ->
+            (other.seasonNumber == 0) == (episode.seasonNumber == 0) &&
+                (
+                    other.seasonNumber < episode.seasonNumber ||
+                        (other.seasonNumber == episode.seasonNumber && (other.episodeNumber ?: 0) <= number)
+                    )
+        }
+    }
+
+    /**
+     * One episode's More menu. It holds watched, everything up to here, Play from start, Media info,
+     * Choose version for an episode with several files, the episode's extras named with their
+     * group, then Find intro and credits.
      */
     fun episodeEntries(detail: WatchDetail, episode: WatchEpisode): List<MenuEntry> = buildList {
         val watched = episode.progress?.watched == true
         add(MenuEntry("watched", if (watched) "Mark as unwatched" else "Mark as watched", MenuAction.Watched))
+        // The first episode has nothing before it, so the entry above covers it.
+        val upToHere = episodesUpTo(detail, episode)
+        if (upToHere.size > 1) {
+            addAll(markEntries(detail, upToHere, "Mark watched up to here", "Mark unwatched up to here") { it.copy(upToEpisodeId = episode.id) })
+        }
         if (episode.playable) {
             add(MenuEntry("restart", "Play from start", MenuAction.PlayFromStart))
             add(MenuEntry("info", "Media info", MenuAction.MediaInfo))

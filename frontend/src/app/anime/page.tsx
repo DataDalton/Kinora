@@ -7,13 +7,16 @@ import {
 	useQueryClient,
 } from "@tanstack/react-query";
 import { api } from "@/lib/api";
-import { Search, Plus, Upload, Check } from "lucide-react";
+import { Search, Plus, Upload, Check, Sparkles } from "lucide-react";
 import Link from "next/link";
 import Image from "next/image";
 import LibraryImportModal from "@/components/LibraryImportModal";
 import { usePermissions } from "@/contexts/PermissionContext";
 import PageHeader from "@/components/PageHeader";
 import BulkSelectionToolbar from "@/components/BulkSelectionToolbar";
+import { EmptyState, LoadError } from "@/components/ListState";
+import { useBulkSelection } from "@/hooks/useBulkSelection";
+import { loadMatchingItems, type ListParams } from "@/lib/librarySelection";
 import { MediaStatusBadge } from "@/components/StatusBadge";
 import { pageWidthClass, posterGridStyle } from "@/lib/pageLayout";
 import GenreFilter, { useGenreFilter } from "@/components/GenreFilter";
@@ -55,23 +58,27 @@ export default function AnimePage() {
 	// Library import scans server folders, so the backend allows it for admins only.
 	const { isAdmin, canManage } = usePermissions();
 	const canBulkManage = canManage("anime");
-	const [isSelectionMode, setIsSelectionMode] = useState(false);
-	const [selectedIds, setSelectedIds] = useState<number[]>([]);
+	const {
+		isSelectionMode,
+		selectedIds,
+		setSelectedIds,
+		toggleItem: handleToggleSelection,
+		toggleSelectionMode,
+		leaveSelection,
+	} = useBulkSelection();
 	const queryClient = useQueryClient();
 
-	const { data, isLoading } = useQuery({
+	// What the search, status and genre filters ask the server for, the same on every page.
+	const filters: ListParams = {};
+	if (statusFilter !== "all") filters.status = statusFilter;
+	if (searchTerm) filters.search = searchTerm;
+	if (genreFilter.length > 0) filters.genre = genreFilter;
+	const isFiltered = Object.keys(filters).length > 0;
+
+	const { data, isLoading, isError, error, isFetching, refetch } = useQuery({
 		queryKey: ["anime", page, statusFilter, searchTerm, genreFilter],
 		queryFn: async ({ signal }) => {
-			const params: any = { page, limit: 20 };
-			if (statusFilter !== "all") {
-				params.status = statusFilter;
-			}
-			if (searchTerm) {
-				params.search = searchTerm;
-			}
-			if (genreFilter.length > 0) {
-				params.genre = genreFilter;
-			}
+			const params: ListParams = { ...filters, page, limit: 20 };
 			const response = await api.get("/anime", {
 				params,
 				paramsSerializer: REPEATED_PARAMS,
@@ -105,37 +112,9 @@ export default function AnimePage() {
 	// Items removed elsewhere can leave the current page past the last one.
 	if (data && page > totalPages) setPage(totalPages);
 
-	const handleToggleSelection = (animeId: number) => {
-		setSelectedIds((prev) =>
-			prev.includes(animeId)
-				? prev.filter((id) => id !== animeId)
-				: [...prev, animeId],
-		);
-	};
-
-	const handleSelectAll = () => {
-		setSelectedIds(filteredAnime.map((a: Anime) => a.id));
-	};
-
-	const handleDeselectAll = () => {
-		setSelectedIds([]);
-	};
-
-	const handleSelectionModeToggle = () => {
-		setIsSelectionMode(!isSelectionMode);
-		if (isSelectionMode) {
-			setSelectedIds([]);
-		}
-	};
-
 	const handleOperationComplete = () => {
-		setIsSelectionMode(false);
-		setSelectedIds([]);
+		leaveSelection();
 		queryClient.invalidateQueries({ queryKey: ["anime"] });
-	};
-
-	const handleSelectByTag = (ids: number[]) => {
-		setSelectedIds(ids);
 	};
 
 	return (
@@ -231,26 +210,61 @@ export default function AnimePage() {
 						<BulkSelectionToolbar
 							mediaType="anime"
 							selectedIds={selectedIds}
-							totalCount={filteredAnime.length}
-							onSelectAll={handleSelectAll}
-							onDeselectAll={handleDeselectAll}
-							onSelectionModeToggle={handleSelectionModeToggle}
+							onSelectionChange={setSelectedIds}
+							pageIds={filteredAnime.map((item) => item.id)}
+							totalCount={totalItems}
+							loadMatching={() =>
+								loadMatchingItems("anime", filters)
+							}
+							onSelectionModeToggle={toggleSelectionMode}
 							isSelectionMode={isSelectionMode}
 							onOperationComplete={handleOperationComplete}
-							items={filteredAnime}
-							onSelectByTag={handleSelectByTag}
 						/>
 					</div>
 				)}
 
 				{isLoading ? (
 					<div className="text-center py-12">Loading anime...</div>
-				) : filteredAnime.length === 0 ? (
+				) : isError && !data ? (
+					<LoadError
+						what="your anime"
+						error={error}
+						onRetry={() => refetch()}
+						isRetrying={isFetching}
+					/>
+				) : filteredAnime.length === 0 && isFiltered ? (
 					<div className="text-center py-12">
 						<p className="text-muted-foreground">
 							No anime found matching your search.
 						</p>
 					</div>
+				) : filteredAnime.length === 0 ? (
+					<EmptyState
+						icon={<Sparkles className="w-16 h-16" />}
+						title="Your anime library is empty"
+						description={
+							isAdmin
+								? "Add something new, or import the files you already have."
+								: "Find something to add to it."
+						}
+					>
+						{isAdmin && (
+							<button
+								onClick={() => setShowImportModal(true)}
+								className="flex items-center gap-2 px-6 py-3 bg-card border-2 border-border text-foreground rounded-lg hover:bg-accent transition font-medium whitespace-nowrap cursor-pointer"
+							>
+								<Upload className="w-5 h-5" />
+								Import Files
+							</button>
+						)}
+						<Link
+							href="/search?type=anime"
+							className="flex items-center gap-2 px-6 py-3 bg-primary text-primary-foreground rounded-lg hover:opacity-90 transition font-medium whitespace-nowrap"
+						>
+							<Plus className="w-5 h-5" />
+							Add Your First Anime
+						</Link>
+					</EmptyState>
 				) : (
 					<>
 						<div className="grid gap-4" style={posterGridStyle}>

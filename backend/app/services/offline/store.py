@@ -22,7 +22,6 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
-from app.core.config import settings
 from app.core.permissions import getUserPermissions
 from app.services import media_files, watch_progress
 from app.services.background import governor
@@ -50,7 +49,7 @@ REFUSAL_SIGNED_OUT = "signedOut"
 REFUSAL_PERMISSION = "permission"
 REFUSAL_MESSAGES = {
     REFUSAL_REMOVED: "This download was removed from the device list.",
-    REFUSAL_SIGNED_OUT: "This device was signed out, so its downloads can no longer play.",
+    REFUSAL_SIGNED_OUT: "This device was signed out. Sign in again to play its downloads.",
     REFUSAL_PERMISSION: "This account is no longer allowed to download or play this item.",
 }
 
@@ -361,29 +360,61 @@ async def sourceRecord(conn, row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 # Licences
 
 
-async def licenceRefusal(conn, claims: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+async def _moveToSession(conn, row: Dict[str, Any], sessionId: str) -> Dict[str, Any]:
+    """
+    Give a download to the session its device signed in with again. A download of the same item
+    the new session already has stays, and this one keeps its old session then.
+    """
+    moved = await conn.fetchval(
+        """
+        UPDATE device_downloads d SET user_session_id = $2::uuid, updated_at = NOW()
+        WHERE d.id = $1 AND NOT EXISTS (
+            SELECT 1 FROM device_downloads other WHERE other.user_session_id = $2::uuid
+              AND other.media_type = d.media_type AND other.media_id = d.media_id
+        ) RETURNING d.id
+        """,
+        row["id"],
+        sessionId,
+    )
+    return {**row, "user_session_id": sessionId} if moved else row
+
+
+async def licenceRefusal(
+    conn, claims: Dict[str, Any], signedInUserId: Optional[int] = None, signedInSessionId: Optional[str] = None
+) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
     """
     The download row a licence names with None, or None with the reason the licence may not be
-    renewed: the download is gone, the session is revoked, unused for longer than a refresh
-    token lives or the account is disabled, or the account lost a permission it needs.
+    renewed. The download is gone, its session was signed out, the account is disabled, or the
+    account lost a permission it needs. A session that was only unused for a while still counts,
+    since a device kept offline can't use it. The device proves itself with the licence, and
+    signing it out ends the licence whenever the device returns.
+
+    signedInUserId and signedInSessionId name who the device is signed in as now. When that is
+    the download's account, the download moves to the new session, so it plays again after the
+    device signed out and in. When the new session already has the item, the old copy counts as
+    removed, since signing in again would never bring it back.
     """
     row = await loadDownload(conn, int(claims["d"]))
-    if row is None or row["user_id"] != claims.get("u") or row["user_session_id"] != claims.get("s"):
+    if row is None or row["user_id"] != claims.get("u") or row["media_file_id"] != claims.get("f"):
         return None, REFUSAL_REMOVED
-    if row["media_file_id"] != claims.get("f"):
-        return None, REFUSAL_REMOVED
+    if signedInSessionId and signedInUserId == row["user_id"] and signedInSessionId != row["user_session_id"]:
+        row = await _moveToSession(conn, row, signedInSessionId)
     active = await conn.fetchval(
         """
         SELECT 1 FROM user_sessions us JOIN users u ON u.id = us.user_id
         WHERE us.id = $1::uuid AND us.user_id = $2 AND us.revoked_at IS NULL AND u.is_active
-          AND us.last_seen_at > NOW() - make_interval(days => $3)
         """,
         row["user_session_id"],
         row["user_id"],
-        settings.REFRESH_TOKEN_EXPIRE_DAYS,
     )
     if not active:
-        return None, REFUSAL_SIGNED_OUT
+        replaced = (
+            signedInSessionId
+            and signedInUserId == row["user_id"]
+            and signedInSessionId != row["user_session_id"]
+            and row["user_session_id"] is not None
+        )
+        return None, REFUSAL_REMOVED if replaced else REFUSAL_SIGNED_OUT
     if not canDownload(await getUserPermissions(conn, row["user_id"]), row["media_type"]):
         return None, REFUSAL_PERMISSION
     return row, None

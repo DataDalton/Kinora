@@ -1,6 +1,6 @@
 """Watched threshold, resume rules, item references, buffer merging and next episode choice of the watch progress service."""
 
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 import pytest
 
@@ -8,6 +8,8 @@ from app.services.watch_progress import (
     MIN_RESUME_SECONDS,
     WATCHED_FRACTION,
     episodeCode,
+    episodesToMark,
+    followingEpisode,
     isCompleted,
     itemRef,
     mergeProgress,
@@ -37,13 +39,19 @@ def test_the_end_flag_marks_watched_without_a_duration():
         (MIN_RESUME_SECONDS - 1, False, 0.0),
         (MIN_RESUME_SECONDS, False, MIN_RESUME_SECONDS),
         (1200.0, False, 1200.0),
-        (1200.0, True, 0.0),
+        (1200.0, True, 1200.0),
+        (DURATION * WATCHED_FRACTION, True, 0.0),
         (DURATION * WATCHED_FRACTION, False, 0.0),
         (None, False, 0.0),
     ],
 )
-def test_resume_starts_over_when_watched_or_barely_started(position, watched, expected):
+def test_resume_starts_over_when_finished_or_barely_started(position, watched, expected):
     assert resumeFrom(position, DURATION, watched) == expected
+
+
+def test_a_watched_track_starts_over():
+    assert resumeFrom(1200.0, DURATION, True, "track") == 0.0
+    assert resumeFrom(1200.0, DURATION, False, "track") == 1200.0
 
 
 def test_item_references_round_trip_and_unknown_types_are_refused():
@@ -163,3 +171,36 @@ def test_progress_reports_refuse_positions_that_are_not_finite(raw):
     with pytest.raises(ValidationError):
         StopBody.model_validate(json.loads(raw))
     assert ProgressBody.model_validate({"position": 12.5}).position == 12.5
+
+
+def test_a_watched_episode_played_again_comes_first_only_while_it_is_the_last_one_played():
+    again = {
+        1: progress(600.0, watched=True, minutesAgo=5),
+        2: progress(watched=True, minutesAgo=60),
+        4: progress(watched=True, minutesAgo=30),
+    }
+    assert pickNextEpisode(EPISODES, again)["id"] == 1
+    again[4]["lastWatchedAt"] = datetime(2026, 1, 1)
+    assert pickNextEpisode(EPISODES, again)["id"] == 5
+
+
+def test_the_following_episode_skips_missing_files_and_the_rest_of_its_own_file():
+    assert followingEpisode(EPISODES, 1)["id"] == 2
+    assert followingEpisode(EPISODES, 2)["id"] == 4
+    assert followingEpisode(EPISODES, 90) is None
+    assert followingEpisode(EPISODES, 12345) is None
+    double = [{**episode(number, 1, number), "file_path": path} for number, path in ((1, "a"), (2, "a"), (3, "b"))]
+    assert followingEpisode(double, 1)["id"] == 3
+
+
+def test_a_bulk_mark_covers_a_season_or_everything_up_to_an_episode_but_nothing_still_to_come():
+    today = date(2026, 6, 1)
+    aired = {3: date(2026, 5, 1), 6: date(2026, 7, 1)}
+    episodes = [{**entry, "air_date": aired.get(entry["id"])} for entry in EPISODES]
+    episodes[5]["has_file"] = False
+    assert episodesToMark(episodes, today) == [1, 2, 3, 4, 5, 90]
+    assert episodesToMark(episodes, today, season=2) == [5]
+    assert episodesToMark(episodes, today, season=0) == [90]
+    assert episodesToMark(episodes, today, upTo=4) == [1, 2, 3, 4]
+    assert episodesToMark(episodes, today, upTo=90) == [90]
+    assert episodesToMark(episodes, today, upTo=12345) == []

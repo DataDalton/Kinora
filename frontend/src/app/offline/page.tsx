@@ -4,6 +4,7 @@ import {
 	Suspense,
 	useCallback,
 	useEffect,
+	useMemo,
 	useState,
 	useSyncExternalStore,
 } from "react";
@@ -27,6 +28,7 @@ import {
 import PageHeader from "@/components/PageHeader";
 import ConfirmModal from "@/components/ConfirmModal";
 import OfflinePlayer from "@/components/offline/OfflinePlayer";
+import { useActiveProfile } from "@/components/watch/useViewerProfiles";
 import { usePermissions } from "@/contexts/PermissionContext";
 import {
 	DEVICE_DOWNLOADS_QUERY_KEY,
@@ -52,6 +54,12 @@ import {
 	subscribeOfflineChanges,
 	syncOfflineDownloads,
 } from "@/lib/offline/manager";
+import {
+	downloadsFor,
+	rememberedViewer,
+	viewerFrom,
+	type OfflineViewer,
+} from "@/lib/offline/viewer";
 import {
 	requestPersistentStorage,
 	storageSummary,
@@ -81,6 +89,27 @@ function useOnline(): boolean {
 		() => navigator.onLine,
 		() => true,
 	);
+}
+
+// The profile watching, as the server says or as this browser last knew it. The second value is
+// true until either is known.
+function useOfflineViewer(online: boolean): [OfflineViewer | null, boolean] {
+	const { data: profile, isPending } = useActiveProfile(online);
+	const [remembered, setRemembered] = useState<OfflineViewer | null>(null);
+	const [read, setRead] = useState(false);
+	useEffect(() => {
+		// The stored profile is read after the first render, which the server also makes.
+		const timer = window.setTimeout(() => {
+			setRemembered(rememberedViewer());
+			setRead(true);
+		}, 0);
+		return () => window.clearTimeout(timer);
+	}, []);
+	const viewer = useMemo(
+		() => (profile ? viewerFrom(profile) : remembered),
+		[profile, remembered],
+	);
+	return [viewer, !viewer && (!read || (online && isPending))];
 }
 
 function useLocalDownloads(): [LocalDownload[] | null, () => void] {
@@ -435,7 +464,11 @@ function OfflineDownloads() {
 	const online = useOnline();
 	const queryClient = useQueryClient();
 	const { hasPermission } = usePermissions();
-	const [local, reloadLocal] = useLocalDownloads();
+	const [stored, reloadLocal] = useLocalDownloads();
+	const [viewer, viewerPending] = useOfflineViewer(online);
+	const kids = viewer?.isKids === true;
+	const local =
+		stored === null || viewerPending ? null : downloadsFor(viewer, stored);
 	const [playingId, setPlayingId] = useState<number | null>(() => {
 		const value = Number(searchParams.get("play"));
 		return Number.isInteger(value) && value > 0 ? value : null;
@@ -464,6 +497,11 @@ function OfflineDownloads() {
 		return () => window.removeEventListener("popstate", onPop);
 	}, []);
 
+	// Asks for licences refused earlier too, since the device may have signed in again.
+	useEffect(() => {
+		if (online) void syncOfflineDownloads(true);
+	}, [online]);
+
 	const play = (id: number) => {
 		window.history.pushState(null, "", `/offline?play=${id}`);
 		setPlayingId(id);
@@ -477,15 +515,25 @@ function OfflineDownloads() {
 
 	const playing = local?.find((download) => download.id === playingId);
 	if (playingId !== null && playing) {
-		return <OfflinePlayer download={playing} onExit={exitPlayer} />;
+		return (
+			<OfflinePlayer
+				download={playing}
+				viewer={viewer}
+				onExit={exitPlayer}
+			/>
+		);
 	}
 
-	const localIds = new Set((local ?? []).map((download) => download.id));
+	const localIds = new Set((stored ?? []).map((download) => download.id));
 	const currentDevice = server?.devices.find((device) => device.current);
 	const notHere = (currentDevice?.downloads ?? []).filter(
-		(download) => !localIds.has(download.id),
+		(download) =>
+			!localIds.has(download.id) &&
+			(!kids || download.profileId === viewer?.id),
 	);
-	const others = (server?.devices ?? []).filter((device) => !device.current);
+	const others = kids
+		? []
+		: (server?.devices ?? []).filter((device) => !device.current);
 
 	const confirmDelete = async () => {
 		const target = pendingDelete;
@@ -601,7 +649,9 @@ function OfflineDownloads() {
 						account loses the right to download.
 					</p>
 				)}
-				{online && hasPermission("system.admin") && <ServerSpaceCard />}
+				{online && !kids && hasPermission("system.admin") && (
+					<ServerSpaceCard />
+				)}
 			</div>
 			<ConfirmModal
 				isOpen={pendingDelete !== null}

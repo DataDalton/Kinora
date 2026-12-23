@@ -1,5 +1,7 @@
 """The root folder chosen when adding or requesting media is stored, and approval queues the requested search."""
 
+from datetime import date
+
 import pytest
 
 from tests.integration.api.librarySupport import adminInGroup, insertRow, rootFolders  # noqa: F401
@@ -97,3 +99,130 @@ async def test_approving_a_request_keeps_its_root_folder_and_queues_the_search(
     movie = await pool.fetchrow("SELECT id, root_folder_id FROM movies WHERE tmdb_id = $1", TMDB_ID)
     assert movie["root_folder_id"] == rootFolders["movies"]["id"]
     assert queuedSearches == [("movie", movie["id"])] * expected
+
+
+async def requestFor(pool, user, mediaType, **fields):
+    return await insertRow(
+        pool,
+        "media_requests",
+        user_id=user.id,
+        media_type=mediaType,
+        external_id=TMDB_ID,
+        title="Root title",
+        auto_search=True,
+        **fields,
+    )
+
+
+async def test_approving_a_movie_already_in_the_library_makes_it_wanted(
+    systemAdminClient, adminInGroup, pool, fakeTmdb, queuedSearches, rootFolders, cleanRows
+):
+    """An unmonitored title would otherwise stay unmonitored, and the request would change nothing."""
+    movieId = await insertRow(
+        pool, "movies", title="Root Movie", tmdb_id=TMDB_ID, monitored=False, status="wanted", has_file=False
+    )
+    profileId = await pool.fetchval("SELECT id FROM media_profiles ORDER BY id LIMIT 1")
+    requestId = await requestFor(
+        pool, adminInGroup, "movie", root_folder_id=rootFolders["movies"]["id"], media_profile_id=profileId
+    )
+    response = await systemAdminClient.post(f"/requests/{requestId}/approve")
+    assert response.status_code == 200, response.text
+    assert response.json()["createdMediaId"] == movieId
+    movie = await pool.fetchrow("SELECT * FROM movies WHERE id = $1", movieId)
+    assert (movie["monitored"], movie["root_folder_id"], movie["media_profile_id"]) == (
+        True,
+        rootFolders["movies"]["id"],
+        profileId,
+    )
+    assert queuedSearches == [("movie", movieId)]
+
+
+async def test_a_title_with_files_keeps_their_folder_when_approved(
+    systemAdminClient, adminInGroup, pool, fakeTmdb, queuedSearches, rootFolders, cleanRows
+):
+    otherFolder = await insertRow(
+        pool, "root_folders", media_type="movies", name="Other", root_path="/tmp/o", download_path="/tmp/od"
+    )
+    movieId = await insertRow(
+        pool,
+        "movies",
+        title="Root Movie",
+        tmdb_id=TMDB_ID,
+        monitored=False,
+        status="completed",
+        has_file=True,
+        root_folder_id=otherFolder,
+    )
+    try:
+        requestId = await requestFor(pool, adminInGroup, "movie", root_folder_id=rootFolders["movies"]["id"])
+        assert (await systemAdminClient.post(f"/requests/{requestId}/approve")).status_code == 200
+        movie = await pool.fetchrow("SELECT * FROM movies WHERE id = $1", movieId)
+        assert (movie["monitored"], movie["status"], movie["root_folder_id"]) == (True, "completed", otherFolder)
+    finally:
+        await pool.execute("DELETE FROM movies WHERE id = $1", movieId)
+        await pool.execute("DELETE FROM root_folders WHERE id = $1", otherFolder)
+
+
+@pytest.mark.parametrize(
+    "monitored, monitoring, expected",
+    [(False, "none", ("all", True)), (False, "all", ("all", True)), (True, "future", ("future", False))],
+)
+async def test_an_approved_show_already_in_the_library_monitors_its_episodes(
+    systemAdminClient, adminInGroup, pool, fakeTmdb, queuedSearches, cleanRows, monitored, monitoring, expected
+):
+    showId = await insertRow(
+        pool,
+        "shows",
+        title="Root Show",
+        tmdb_id=TMDB_ID,
+        monitored=monitored,
+        season_monitoring=monitoring,
+        status="wanted",
+    )
+    seasonId = await insertRow(pool, "seasons", show_id=showId, season_number=1, monitored=False)
+    episodeId = await insertRow(
+        pool,
+        "episodes",
+        show_id=showId,
+        season_id=seasonId,
+        season_number=1,
+        episode_number=1,
+        monitored=False,
+        has_file=False,
+        air_date=date(2010, 1, 1),
+    )
+    requestId = await requestFor(pool, adminInGroup, "show")
+    response = await systemAdminClient.post(f"/requests/{requestId}/approve")
+    assert response.status_code == 200, response.text
+    assert await pool.fetchval("SELECT monitored FROM shows WHERE id = $1", showId) is True
+    assert await pool.fetchval("SELECT season_monitoring FROM shows WHERE id = $1", showId) == expected[0]
+    assert await pool.fetchval("SELECT monitored FROM episodes WHERE id = $1", episodeId) is expected[1]
+
+
+async def test_a_new_request_is_announced_to_its_approvers_and_nobody_else(
+    systemAdminClient, adminInGroup, pool, monkeypatch, cleanRows
+):
+    from app.services import notifications
+
+    sent = []
+
+    async def record(userId, noticeId, type, title, **kwargs):
+        sent.append((userId, type, title))
+
+    monkeypatch.setattr(notifications, "notifyUser", record)
+    adminGroup = await pool.fetchval("SELECT id FROM permission_groups WHERE name = 'administrator'")
+    approver, viewer = [
+        await insertRow(pool, "users", username=name, hashed_password="x", is_active=True)
+        for name in ("approver", "onlooker")
+    ]
+    await insertRow(pool, "user_groups", user_id=approver, group_id=adminGroup)
+    try:
+        response = await systemAdminClient.post(
+            "/requests/", json={"mediaType": "movie", "externalId": TMDB_ID, "title": "Root Movie"}
+        )
+        assert response.status_code == 201, response.text
+        mine = [entry for entry in sent if entry[0] in (approver, viewer, adminInGroup.id)]
+        assert mine == [(approver, notifications.REQUEST_NEW, "New request, Root Movie")]
+    finally:
+        await pool.execute("DELETE FROM media_requests WHERE external_id = $1", TMDB_ID)
+        await pool.execute("DELETE FROM users WHERE id = ANY($1)", [approver, viewer])

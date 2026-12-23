@@ -15,7 +15,7 @@ describe("RegistrationSettings", () => {
 		renderWithClient(<RegistrationSettings />);
 		await waitFor(() =>
 			expect(
-				screen.getByText("New account creation is closed"),
+				screen.getByText("Only people you invite can join"),
 			).toBeTruthy(),
 		);
 		expect(api.get).toHaveBeenCalledWith("/auth/registration-status");

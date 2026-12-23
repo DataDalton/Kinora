@@ -500,3 +500,132 @@ async def test_series_progress_reads_stored_rows_without_dragonfly(conn, watcher
     monkeypatch.setattr(watch_progress, "getCacheClient", noClient)
     progress = await watch_progress.seriesProgress(conn, watcher, "show", library["show"])
     assert progress[f"episode:{episodeId}"]["position"] == 700.0
+
+
+@pytest.mark.parametrize("flushed", [True, False])
+async def test_playing_a_watched_movie_again_resumes_and_keeps_it_watched(pool, conn, watcher, library, flushed):
+    movieId = library["movie"]
+    await watch_progress.setWatched(conn, watcher, "movie", movieId, True)
+    await watch_progress.recordProgress(watcher, "movie", movieId, 700.0, DURATION)
+    if flushed:
+        await watch_progress.flushBuffer(conn)
+    progress = await watch_progress.progressFor(conn, watcher, [("movie", movieId)])
+    assert progress[f"movie:{movieId}"]["watched"] is True and progress[f"movie:{movieId}"]["position"] == 700.0
+    assert await watch_progress.resumePosition(conn, watcher, "movie", movieId) == 700.0
+    listed = await watch_progress.continueWatching(conn, watcher, ["movies"])
+    assert [(item["mediaId"], item["position"]) for item in listed] == [(movieId, 700.0)]
+
+    await watch_progress.recordProgress(watcher, "movie", movieId, DURATION, DURATION, ended=True)
+    await watch_progress.flushBuffer(conn)
+    row = await storedRow(pool, watcher, "movie", movieId)
+    assert (row["watched"], row["play_count"]) == (True, 2)
+    assert await watch_progress.continueWatching(conn, watcher, ["movies"]) == []
+
+
+async def test_a_watched_track_neither_resumes_nor_continues(conn, watcher, library):
+    trackId = library["track"]
+    await watch_progress.setWatched(conn, watcher, "track", trackId, True)
+    await watch_progress.recordProgress(watcher, "track", trackId, 700.0, DURATION)
+    await watch_progress.flushBuffer(conn)
+    assert await watch_progress.resumePosition(conn, watcher, "track", trackId) == 0.0
+    assert await watch_progress.continueWatching(conn, watcher, ["music"]) == []
+
+
+async def test_an_item_finished_early_leaves_nothing_to_resume(pool, conn, watcher, library):
+    movieId = library["movie"]
+    await watch_progress.recordProgress(watcher, "movie", movieId, DURATION * 0.8, DURATION, ended=True)
+    await watch_progress.flushBuffer(conn)
+    row = await storedRow(pool, watcher, "movie", movieId)
+    assert (row["watched"], row["play_count"], row["position_seconds"]) == (True, 1, DURATION)
+    assert await watch_progress.resumePosition(conn, watcher, "movie", movieId) == 0.0
+
+
+async def test_marking_a_season_a_show_and_everything_up_to_an_episode(pool, conn, watcher, library):
+    episodes, showId = library["episodes"], library["show"]
+    await pool.execute("UPDATE episodes SET air_date = '2020-01-01' WHERE id = $1", episodes["s1e3"])
+
+    async def watchedKeys():
+        progress = await watch_progress.seriesProgress(conn, watcher, "show", showId)
+        return {key for key, value in episodes.items() if progress.get(f"episode:{value}", {}).get("watched")}
+
+    async with clientAs(watcher, VIEW_ALL) as client:
+
+        async def mark(watched, **part):
+            body = {"showType": "show", "showId": showId, "watched": watched, **part}
+            response = await client.post("/playback/watched/series", json=body)
+            assert response.status_code == 200, response.text
+            return response.json()["episodes"]
+
+        # A finished play the flush has not stored yet does not bring back an unwatched mark.
+        await watch_progress.recordProgress(watcher, "episode", episodes["s1e2"], DURATION, DURATION)
+        assert await mark(True, upToEpisodeId=episodes["s1e2"]) == 2
+        assert await watchedKeys() == {"s1e1", "s1e2"}
+        assert await mark(True, seasonNumber=1) == 4
+        assert await watchedKeys() == {"s1e1", "s1e2", "s1e3", "s1e4"}
+        assert (await storedRow(pool, watcher, "episode", episodes["s1e1"]))["play_count"] == 1
+        assert await mark(True) == 6
+        assert await watchedKeys() == set(episodes)
+        await watch_progress.recordProgress(watcher, "episode", episodes["s2e1"], DURATION, DURATION)
+        assert await mark(False, seasonNumber=2) == 1
+        await watch_progress.flushBuffer(conn)
+        assert await watchedKeys() == set(episodes) - {"s2e1"}
+        assert await mark(False) == 6
+        assert await watchedKeys() == set()
+
+        async def refused(**body):
+            return (await client.post("/playback/watched/series", json={"watched": True, **body})).status_code
+
+        assert await refused(showType="show", showId=0) == 404
+        assert await refused(showType="show", showId=showId, upToEpisodeId=0) == 404
+        both = {"seasonNumber": 1, "upToEpisodeId": episodes["s1e1"]}
+        assert await refused(showType="show", showId=showId, **both) == 422
+    async with clientAs(watcher, ["movies.view"]) as client:
+        body = {"showType": "show", "showId": showId, "watched": True}
+        assert (await client.post("/playback/watched/series", json=body)).status_code == 403
+
+
+async def test_what_plays_next_is_the_following_episode_whatever_was_watched(conn, watcher, library):
+    from app.api.v1.endpoints.playback import nextItem
+
+    episodes = library["episodes"]
+    for key in ("s1e1", "s1e2", "s1e4"):
+        await watch_progress.setWatched(conn, watcher, "episode", episodes[key], True)
+    assert (await nextItem(conn, "episode", episodes["s1e1"]))["mediaId"] == episodes["s1e2"]
+    # The third episode has no file.
+    assert (await nextItem(conn, "episode", episodes["s1e2"]))["mediaId"] == episodes["s1e4"]
+    assert await nextItem(conn, "episode", episodes["special"]) is None
+
+
+@pytest.mark.parametrize("flushed", [True, False], ids=["stored", "buffered"])
+async def test_a_second_viewing_taken_off_continue_lets_the_series_go_on(conn, watcher, library, flushed):
+    episodes, showId = library["episodes"], library["show"]
+    await watch_progress.setWatched(conn, watcher, "episode", episodes["s1e1"], True)
+    await watch_progress.setWatched(conn, watcher, "episode", episodes["s1e2"], True)
+
+    async def upNext():
+        return (await watch_progress.nextEpisode(conn, watcher, "show", showId))["mediaId"]
+
+    await watch_progress.recordProgress(watcher, "episode", episodes["s1e1"], 600.0, DURATION)
+    if flushed:
+        await watch_progress.flushBuffer(conn)
+    assert await upNext() == episodes["s1e1"]
+    assert await watch_progress.nextUnstartedEpisodes(conn, watcher, "show", [showId]) == {}
+    async with clientAs(watcher, VIEW_ALL) as client:
+        assert (await client.delete(f"/playback/continue/episode/{episodes['s1e1']}")).status_code == 204
+    assert await upNext() == episodes["s1e4"]
+    picked = await watch_progress.nextUnstartedEpisodes(conn, watcher, "show", [showId])
+    assert picked == {showId: episodes["s1e4"]}
+
+
+async def test_marking_a_whole_show_keeps_when_its_episodes_were_watched(pool, conn, watcher, library):
+    episodes = library["episodes"]
+    await watch_progress.setWatched(conn, watcher, "episode", episodes["s1e1"], True)
+    await pool.execute(
+        "UPDATE watch_progress SET last_watched_at = NOW() - INTERVAL '30 days' WHERE profile_id = $1", watcher
+    )
+    before = (await storedRow(pool, watcher, "episode", episodes["s1e1"]))["last_watched_at"]
+    async with clientAs(watcher, VIEW_ALL) as client:
+        body = {"showType": "show", "showId": library["show"], "watched": True}
+        assert (await client.post("/playback/watched/series", json=body)).status_code == 200
+    assert (await storedRow(pool, watcher, "episode", episodes["s1e1"]))["last_watched_at"] == before
+    assert (await storedRow(pool, watcher, "episode", episodes["s1e2"]))["last_watched_at"] > before

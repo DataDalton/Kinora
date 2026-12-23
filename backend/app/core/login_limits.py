@@ -46,6 +46,8 @@ USERNAME_FAILURE_LIMIT = 10
 ADDRESS_FAILURE_LIMIT = 30
 # Wrong second-factor answers allowed for one account from one address inside the window, across sign-ins.
 SECOND_FACTOR_FAILURE_LIMIT = 10
+# Accounts one address may create inside the window.
+SIGN_UP_LIMIT = 10
 
 # Failures from a shared address before its sign-ins start waiting for a turn.
 SHARED_ADDRESS_THROTTLE_START = ADDRESS_FAILURE_LIMIT
@@ -53,6 +55,7 @@ SHARED_ADDRESS_THROTTLE_START = ADDRESS_FAILURE_LIMIT
 SHARED_ADDRESS_WAIT_STEP = 10
 SHARED_ADDRESS_MAX_WAIT_SECONDS = 30
 
+SIGN_UP_DETAIL = "Too many accounts were created from here. Try again in {minutes} minutes."
 LOCKED_DETAIL = "Too many failed sign-in attempts. Try again in {minutes} minutes."
 THROTTLED_DETAIL = "Too many failed sign-in attempts. Try again in {seconds} seconds."
 
@@ -124,6 +127,11 @@ def secondFactorKey(userId: int, address: Optional[str]) -> Tuple[str, int]:
     return f"{KEY_PREFIX}:second-factor:{userId}:{addressPart(address)}", SECOND_FACTOR_FAILURE_LIMIT
 
 
+def signUpKey(address: Optional[str]) -> Tuple[str, int]:
+    """The accounts created from one address. It limits a shared address too, where sign-ups are rare."""
+    return f"{KEY_PREFIX}:sign-up:{addressPart(address)}", SIGN_UP_LIMIT
+
+
 def clientAddress(request: Request) -> Optional[str]:
     """
     The client address used for sign-in limits. X-Forwarded-For is read only when the peer is in
@@ -153,14 +161,14 @@ async def lockedSeconds(counters: Iterable[Tuple[str, Optional[int]]]) -> int:
         return 0
 
 
-async def requireNotLocked(counters: Iterable[Tuple[str, Optional[int]]]) -> None:
+async def requireNotLocked(counters: Iterable[Tuple[str, Optional[int]]], detail: str = LOCKED_DETAIL) -> None:
     """Raise a 429 when any of the counters has reached its limit."""
     seconds = await lockedSeconds(counters)
     if seconds > 0:
         minutes = max(1, -(-seconds // 60))
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail=LOCKED_DETAIL.format(minutes=minutes),
+            detail=detail.format(minutes=minutes),
             headers={"Retry-After": str(seconds)},
         )
 

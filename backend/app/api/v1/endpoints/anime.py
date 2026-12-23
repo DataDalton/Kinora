@@ -10,7 +10,7 @@ import json
 
 from app.services.jellyfin import queueLibraryUpdate, UPDATE_DELETED
 from app.db import get_db, get_statement_db
-from app.db.listing import MAX_PAGE, containsPattern
+from app.db.listing import MAX_PAGE, containsPattern, matchingItems
 from app.services import extras_detection, media_extras
 from app.db.repositories import AnimeRepository, AnimeEpisodeRepository
 from app.api.v1.endpoints.auth import require_permission
@@ -41,6 +41,32 @@ class AnimeMonitoringUpdate(BaseModel):
     episodeMonitoring: Optional[str] = None
 
 
+def _listFilter(
+    status: Optional[str],
+    monitored: Optional[bool],
+    search: Optional[str],
+    genres: Optional[List[str]],
+    grouped: bool,
+) -> tuple[str, list]:
+    """The WHERE clause and parameters of the anime list, shared with the ids of everything it matches."""
+    conditions: List[str] = []
+    params: list = []
+    if status:
+        params.append(status)
+        conditions.append(f"a.status = ${len(params)}")
+    if monitored is not None:
+        params.append(monitored)
+        conditions.append(f"a.monitored = ${len(params)}")
+    if search:
+        params.append(containsPattern(search))
+        conditions.append(f"a.title ILIKE ${len(params)}")
+    addGenreConditions(conditions, params, "a.genres", genres)
+    # Grouped lists hold one entry per series, its first season or an entry outside any series.
+    if grouped:
+        conditions.append("(a.season_order = 1 OR a.season_order IS NULL)")
+    return (f"WHERE {' AND '.join(conditions)}" if conditions else ""), params
+
+
 @router.get("/")
 async def get_anime(
     page: int = Query(1, ge=1, le=MAX_PAGE),
@@ -50,6 +76,7 @@ async def get_anime(
     monitored: Optional[bool] = None,
     genre: Optional[List[str]] = Query(None, description="Genre the anime must have. Repeat to require several."),
     grouped: bool = True,
+    sort: str = Query("title", pattern="^(title|added)$", description="By title, or newest added first"),
     conn: asyncpg.Connection = Depends(get_db),
     current_user: UserWithPermissions = Depends(require_permission("anime.view")),
 ):
@@ -59,36 +86,8 @@ async def get_anime(
     When grouped=False, returns all anime entries individually.
     """
     offset = (page - 1) * limit
-
-    # Build WHERE clause
-    conditions = []
-    params = []
-    paramCount = 1
-
-    if status:
-        conditions.append(f"a.status = ${paramCount}")
-        params.append(status)
-        paramCount += 1
-
-    if monitored is not None:
-        conditions.append(f"a.monitored = ${paramCount}")
-        params.append(monitored)
-        paramCount += 1
-
-    if search:
-        conditions.append(f"a.title ILIKE ${paramCount}")
-        params.append(containsPattern(search))
-        paramCount += 1
-
-    genreFilterStart = len(params)
-    addGenreConditions(conditions, params, "a.genres", genre)
-    paramCount += len(params) - genreFilterStart
-
-    # When grouped, only show series parent entries (season_order = 1 or no series)
-    if grouped:
-        conditions.append(f"(a.season_order = 1 OR a.season_order IS NULL)")
-
-    whereClause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+    whereClause, params = _listFilter(status, monitored, search, genre, grouped)
+    orderBy = "a.created_at DESC, a.id DESC" if sort == "added" else "a.title, a.id"
 
     # The total counts every entry matching the same filters, so paging spans the filtered set.
     total = await conn.fetchval(f"SELECT COUNT(*) FROM anime a {whereClause}", *params)
@@ -105,8 +104,8 @@ async def get_anime(
                (SELECT COUNT(*) FROM anime a2 WHERE a2.series_id = a.id) as season_count
         FROM anime a
         {whereClause}
-        ORDER BY a.title
-        LIMIT ${paramCount} OFFSET ${paramCount + 1}
+        ORDER BY {orderBy}
+        LIMIT ${len(params) + 1} OFFSET ${len(params) + 2}
     """
     params.extend([limit, offset])
 
@@ -119,6 +118,22 @@ async def get_anime(
         animeList.append(anime)
 
     return {"anime": animeList, "page": page, "limit": limit, "total": total}
+
+
+@router.get("/ids")
+async def get_anime_ids(
+    status: Optional[str] = None,
+    search: Optional[str] = Query(None, description="Case-insensitive title match"),
+    monitored: Optional[bool] = None,
+    genre: Optional[List[str]] = Query(None, description="Genre to require. Repeat to require several."),
+    grouped: bool = True,
+    conn: asyncpg.Connection = Depends(get_db),
+    current_user: UserWithPermissions = Depends(require_permission("anime.view")),
+):
+    """Ids of all anime matching the list's filters with their tags, for selecting across every page."""
+    whereClause, params = _listFilter(status, monitored, search, genre, grouped)
+    rows = await conn.fetch(f"SELECT a.id FROM anime a {whereClause} ORDER BY a.title, a.id", *params)
+    return await matchingItems(conn, "anime", [row["id"] for row in rows])
 
 
 @router.get("/genres")

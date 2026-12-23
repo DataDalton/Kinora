@@ -10,7 +10,7 @@ import json
 
 from app.services.jellyfin import queueLibraryUpdate, UPDATE_DELETED
 from app.db import get_db, get_statement_db
-from app.db.listing import MAX_PAGE, containsPattern
+from app.db.listing import MAX_PAGE, containsPattern, matchingItems
 from app.services import extras_detection, media_extras
 from app.db.repositories import ShowRepository, SeasonRepository, EpisodeRepository
 from app.api.v1.endpoints.auth import get_current_user, require_permission
@@ -48,6 +48,28 @@ class EpisodeMonitoringUpdate(BaseModel):
     monitored: bool
 
 
+def _listFilter(
+    status: Optional[str],
+    monitored: Optional[bool],
+    search: Optional[str],
+    genres: Optional[List[str]],
+) -> tuple[str, list]:
+    """The WHERE clause and parameters of the shows list, shared with the ids of everything it matches."""
+    conditions: List[str] = []
+    params: list = []
+    if status:
+        params.append(status)
+        conditions.append(f"s.status = ${len(params)}")
+    if monitored is not None:
+        params.append(monitored)
+        conditions.append(f"s.monitored = ${len(params)}")
+    if search:
+        params.append(containsPattern(search))
+        conditions.append(f"s.title ILIKE ${len(params)}")
+    addGenreConditions(conditions, params, "s.genres", genres)
+    return (f"WHERE {' AND '.join(conditions)}" if conditions else ""), params
+
+
 @router.get("/")
 async def get_shows(
     page: int = Query(1, ge=1, le=MAX_PAGE),
@@ -56,37 +78,14 @@ async def get_shows(
     search: Optional[str] = Query(None, description="Case-insensitive title match"),
     monitored: Optional[bool] = None,
     genre: Optional[List[str]] = Query(None, description="Genre the show must have. Repeat to require several."),
+    sort: str = Query("title", pattern="^(title|added)$", description="By title, or newest added first"),
     conn: asyncpg.Connection = Depends(get_db),
     current_user: UserWithPermissions = Depends(require_permission("shows.view")),
 ):
     """Get all TV shows from library with pagination, filtering, and tags (single query)."""
     offset = (page - 1) * limit
-
-    # Build WHERE clause
-    conditions = []
-    params = []
-    paramCount = 1
-
-    if status:
-        conditions.append(f"s.status = ${paramCount}")
-        params.append(status)
-        paramCount += 1
-
-    if monitored is not None:
-        conditions.append(f"s.monitored = ${paramCount}")
-        params.append(monitored)
-        paramCount += 1
-
-    if search:
-        conditions.append(f"s.title ILIKE ${paramCount}")
-        params.append(containsPattern(search))
-        paramCount += 1
-
-    genreFilterStart = len(params)
-    addGenreConditions(conditions, params, "s.genres", genre)
-    paramCount += len(params) - genreFilterStart
-
-    whereClause = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+    whereClause, params = _listFilter(status, monitored, search, genre)
+    orderBy = "s.created_at DESC, s.id DESC" if sort == "added" else "s.title, s.id"
 
     # Count query for total
     countQuery = f"SELECT COUNT(*) FROM shows s {whereClause}"
@@ -104,8 +103,8 @@ async def get_shows(
                ) as tags
         FROM shows s
         {whereClause}
-        ORDER BY s.title
-        LIMIT ${paramCount} OFFSET ${paramCount + 1}
+        ORDER BY {orderBy}
+        LIMIT ${len(params) + 1} OFFSET ${len(params) + 2}
     """
     params.extend([limit, offset])
 
@@ -113,6 +112,21 @@ async def get_shows(
     shows = [dict(row) for row in rows]
 
     return {"shows": shows, "page": page, "limit": limit, "total": total}
+
+
+@router.get("/ids")
+async def get_show_ids(
+    status: Optional[str] = None,
+    search: Optional[str] = Query(None, description="Case-insensitive title match"),
+    monitored: Optional[bool] = None,
+    genre: Optional[List[str]] = Query(None, description="Genre to require. Repeat to require several."),
+    conn: asyncpg.Connection = Depends(get_db),
+    current_user: UserWithPermissions = Depends(require_permission("shows.view")),
+):
+    """Ids of all shows matching the list's filters with their tags, for selecting across every page."""
+    whereClause, params = _listFilter(status, monitored, search, genre)
+    rows = await conn.fetch(f"SELECT s.id FROM shows s {whereClause} ORDER BY s.title, s.id", *params)
+    return await matchingItems(conn, "show", [row["id"] for row in rows])
 
 
 @router.get("/genres")

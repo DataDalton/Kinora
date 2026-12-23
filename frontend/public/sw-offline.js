@@ -11,7 +11,9 @@
 // the file layout src/lib/offline/storage.ts.
 //
 // For the offline shell, the downloads page is kept in a cache whenever it loads, and the app's
-// script and style files whenever they load, so the page opens without a network. A page
+// script and style files whenever they load, so the page opens without a network. A page also
+// posts {type: "offline-shell"} when a download starts, and the worker then fetches the downloads
+// page with every file it names, so it opens offline without having been visited. A page
 // that can't be loaded while offline goes to the downloads page.
 
 const OFFLINE_DB_NAME = "kinora-offline";
@@ -22,6 +24,8 @@ const DOWNLOADS_FOLDER = "kinora-downloads";
 const CHUNK_BYTES = 8 * 1024 * 1024;
 const SHELL_CACHE = "kinora-offline-shell-v1";
 const OFFLINE_PAGE = "/offline";
+// Files of the downloads page fetched at once.
+const SHELL_FETCHES = 4;
 
 const activeSaves = new Map();
 
@@ -240,6 +244,10 @@ function startSave(id) {
 
 self.addEventListener("message", (event) => {
 	const data = event.data || {};
+	if (data.type === "offline-shell") {
+		event.waitUntil(saveShell().catch(() => {}));
+		return;
+	}
 	if (typeof data.id !== "number") return;
 	if (data.type === "offline-download") {
 		event.waitUntil(startSave(data.id));
@@ -260,6 +268,44 @@ function isOfflinePage(url) {
 		url.pathname === OFFLINE_PAGE ||
 		url.pathname.startsWith(`${OFFLINE_PAGE}/`)
 	);
+}
+
+// The app files a page or a style sheet names. Scripts are also named inside the page's data,
+// some without the /_next/ in front, and a style sheet names its fonts from its own folder.
+function shellAssetsIn(text) {
+	const found = new Set();
+	const pattern =
+		/(?:(?:\/_next\/)?static\/(?:chunks|css|media)|\.\.\/media)\/[^"'\\\s)?#<>,]+\.(?:js|css|woff2?)/g;
+	for (const [name] of text.matchAll(pattern)) {
+		if (name.startsWith("../")) found.add(`/_next/static/${name.slice(3)}`);
+		else found.add(name.startsWith("/_next/") ? name : `/_next/${name}`);
+	}
+	return found;
+}
+
+// Keeps the downloads page and everything it loads. The page is stored last, so an interrupted
+// save never leaves a page whose files are missing.
+async function saveShell() {
+	const response = await fetch(OFFLINE_PAGE, { cache: "no-store" });
+	if (!response.ok || response.redirected) return;
+	const cache = await caches.open(SHELL_CACHE);
+	const waiting = [...shellAssetsIn(await response.clone().text())];
+	const seen = new Set(waiting);
+	const saveNext = async () => {
+		for (let url = waiting.pop(); url; url = waiting.pop()) {
+			const asset = await fetch(url);
+			if (!asset.ok) continue;
+			if (url.endsWith(".css")) {
+				for (const named of shellAssetsIn(await asset.clone().text())) {
+					if (!seen.has(named)) waiting.push(named);
+					seen.add(named);
+				}
+			}
+			await cache.put(url, asset);
+		}
+	};
+	await Promise.all(Array.from({ length: SHELL_FETCHES }, saveNext));
+	await cache.put(OFFLINE_PAGE, response);
 }
 
 async function pageFromNetwork(request) {

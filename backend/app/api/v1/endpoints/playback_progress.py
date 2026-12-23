@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Literal, Optional
 
 import asyncpg
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, model_validator
 
 from app.api.v1.endpoints.auth import get_current_user
 from app.db import get_db
@@ -37,6 +37,28 @@ class WatchedUpdate(BaseModel):
     mediaType: PlayableMediaType
     mediaId: int
     watched: bool
+
+
+class SeriesWatchedUpdate(BaseModel):
+    """A whole show or anime, one season of it, or everything up to one episode."""
+
+    showType: SeriesType
+    showId: int
+    watched: bool
+    seasonNumber: Optional[int] = Field(None, ge=0)
+    # The last episode covered. The ones before it in play order are covered too.
+    upToEpisodeId: Optional[int] = None
+
+    @model_validator(mode="after")
+    def onePart(self) -> "SeriesWatchedUpdate":
+        if self.seasonNumber is not None and self.upToEpisodeId is not None:
+            raise ValueError("Name a season or an episode to stop at.")
+        return self
+
+
+class SeriesWatchedResult(BaseModel):
+    # Episodes covered. The ones without a file that have not aired are left alone.
+    episodes: int
 
 
 class NextEpisode(BaseModel):
@@ -83,6 +105,17 @@ def requireView(currentUser: UserWithPermissions, scope: str) -> None:
     required = f"{scope}.view"
     if required not in (currentUser.permissions or []):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=f"Permission '{required}' required")
+
+
+async def seriesVisible(conn: asyncpg.Connection, profile: Dict[str, Any], showType: str, showId: int) -> bool:
+    """True when the series exists and the profile's content filter lets it through."""
+    table, _episodeType = watch_progress.SERIES_TYPES[showType]
+    condition, params = await profiles.profileContentFilter(conn, profile, showType, "series", paramStart=2)
+    return bool(
+        await conn.fetchval(
+            f"SELECT EXISTS(SELECT 1 FROM {table} series WHERE series.id = $1 AND {condition})", showId, *params
+        )
+    )
 
 
 def viewableScopes(currentUser: UserWithPermissions) -> List[str]:
@@ -142,6 +175,25 @@ async def setWatched(
     if not await profiles.itemVisible(conn, profile, body.mediaType, body.mediaId):
         raise HTTPException(status_code=404, detail="Item not found")
     return await watch_progress.setWatched(conn, profile["id"], body.mediaType, body.mediaId, body.watched)
+
+
+@router.post("/watched/series", response_model=SeriesWatchedResult)
+async def setSeriesWatched(
+    body: SeriesWatchedUpdate,
+    currentUser: UserWithPermissions = Depends(get_current_user),
+    conn: asyncpg.Connection = Depends(get_db),
+) -> Dict[str, Any]:
+    """Mark a show or anime, one of its seasons, or everything up to an episode watched or unwatched."""
+    requireView(currentUser, SERIES_SCOPES[body.showType])
+    profile = await profiles.activeProfile(conn, currentUser)
+    if not await seriesVisible(conn, profile, body.showType, body.showId):
+        raise HTTPException(status_code=404, detail="Series not found")
+    count = await watch_progress.setSeriesWatched(
+        conn, profile["id"], body.showType, body.showId, body.watched, body.seasonNumber, body.upToEpisodeId
+    )
+    if not count and body.upToEpisodeId is not None:
+        raise HTTPException(status_code=404, detail="Episode not found")
+    return {"episodes": count}
 
 
 @router.get("/next/{showType}/{showId}", response_model=Optional[NextEpisode])

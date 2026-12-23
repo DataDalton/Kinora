@@ -6,16 +6,38 @@ from app.tasks.jobs import recordTaskRun
 from app.db import get_pool
 from app.services.automation.search_engine import search_engine
 from app.services.media_profile import MediaProfile
-from app.services import media_types, series_search
+from app.services import download_episodes, media_types, series_search
 from app.services.media_status import ACTIVE_DOWNLOAD_SQL, ACTIVE_DOWNLOAD_STATUSES
-from app.services.search_backoff import eligibilityClause, recordSearchAttempt
+from app.services.search_backoff import eligibilityClause, recordSearchAttempt, searchInconclusive
 from app.core.clock import utcNowIso
 
-# (media_type, table, year_column, backoff_date_column)
-# The backoff date column enables the fast retry window for recent releases.
-# Shows and anime keep files and quality per episode, so they are upgraded one episode at
-# a time by the episode pass below rather than here.
-_UPGRADE_TYPES = (("movie", media_types.MOVIE.table, media_types.MOVIE.dateColumn, "release_date"),)
+# Movies and albums with a file, with what an upgrade search needs of each. Shows and anime keep
+# files and quality per episode, so they are upgraded one episode at a time by the episode pass.
+_ITEM_SQL = {
+    "movie": """
+        SELECT t.id, t.title, t.media_profile_id, t.quality_detected, t.release_date, NULL AS artist_name,
+               COALESCE(t.upgrade_allowed, mp.upgrade_allowed) AS effective_upgrade
+        FROM movies t
+        INNER JOIN media_profiles mp ON t.media_profile_id = mp.id
+        WHERE t.has_file = TRUE AND t.quality_detected IS NOT NULL
+    """,
+    "album": """
+        SELECT t.id, t.title, t.media_profile_id, t.quality_detected, t.release_date, ar.name AS artist_name,
+               COALESCE(t.upgrade_allowed, mp.upgrade_allowed) AS effective_upgrade
+        FROM albums t
+        INNER JOIN media_profiles mp ON t.media_profile_id = mp.id
+        LEFT JOIN artists ar ON t.artist_id = ar.id
+        WHERE t.has_file = TRUE AND t.quality_detected IS NOT NULL
+    """,
+}
+# Narrows _ITEM_SQL to the monitored items due for a scheduled search, the longest waiting first.
+_ITEMS_DUE_SQL = f"""
+          AND t.monitored = TRUE AND t.status NOT IN {ACTIVE_DOWNLOAD_SQL}
+          AND COALESCE(t.upgrade_allowed, mp.upgrade_allowed) = TRUE
+          AND {eligibilityClause("t", "release_date")}
+        ORDER BY t.last_search_at ASC NULLS FIRST
+        LIMIT 50
+"""
 
 # Episodes searched per run, and per series in one run, so one long series cannot use the
 # whole run while the rest wait.
@@ -24,13 +46,19 @@ EPISODES_PER_SERIES = 3
 
 
 def _episodeSql(
-    episodeTable, alias, seriesTable, seriesAlias, seriesColumn, mediaType, seasonSql, episodeSql, absoluteSql
-):
+    episodeTable, alias, seriesTable, seriesAlias, seriesColumn, mediaType, seasonSql, episodeSql, absoluteSql,
+    chosen=False,
+):  # fmt: skip
     """
-    SQL selecting episodes due for an upgrade search, ranked within each series so no more
-    than EPISODES_PER_SERIES of one series are picked. A series with a download in progress
-    is skipped, so an episode is never downloaded twice at once.
+    SQL selecting episodes for an upgrade search, ranked within each series so no more than
+    EPISODES_PER_SERIES of one series are picked. With chosen, $4 lists the episodes to take,
+    otherwise the monitored ones due are taken. A series with a download in progress is
+    skipped, so an episode is never downloaded twice at once.
     """
+    due = f"""{seriesAlias}.monitored = TRUE AND {alias}.monitored = TRUE
+              AND COALESCE({seriesAlias}.upgrade_allowed, mp.upgrade_allowed) = TRUE
+              AND {eligibilityClause(alias, "air_date")}"""
+    picked = f"{alias}.id = ANY($4::int[])" if chosen else due
     return f"""
         SELECT * FROM (
             SELECT {alias}.id, {alias}.{seriesColumn} AS series_id, {seasonSql} AS season,
@@ -45,10 +73,8 @@ def _episodeSql(
             FROM {episodeTable} {alias}
             INNER JOIN {seriesTable} {seriesAlias} ON {seriesAlias}.id = {alias}.{seriesColumn}
             INNER JOIN media_profiles mp ON mp.id = {seriesAlias}.media_profile_id
-            WHERE {seriesAlias}.monitored = TRUE AND {alias}.monitored = TRUE AND {alias}.has_file = TRUE
-              AND {alias}.quality_detected IS NOT NULL
-              AND COALESCE({seriesAlias}.upgrade_allowed, mp.upgrade_allowed) = TRUE
-              AND {eligibilityClause(alias, "air_date")}
+            WHERE {alias}.has_file = TRUE AND {alias}.quality_detected IS NOT NULL
+              AND {picked}
               AND NOT EXISTS (
                   SELECT 1 FROM download_history dh
                   WHERE dh.media_type = '{mediaType}' AND dh.media_id = {seriesAlias}.id
@@ -61,17 +87,31 @@ def _episodeSql(
     """
 
 
-# Per series type, the episode table and selection SQL. Each row carries
-# the season and episode to match on and, for anime, the absolute episode number.
+_EPISODE_COLUMNS = {
+    "show": ("episodes", "e", "shows", "s", "show_id", "show", "e.season_number", "e.episode_number", "NULL::int"),
+    "anime": (
+        "anime_episodes",
+        "ae",
+        "anime",
+        "a",
+        "anime_id",
+        "anime",
+        "COALESCE(ae.season_number, 1)",
+        "COALESCE(ae.season_episode, ae.episode_number)",
+        "ae.episode_number",
+    ),
+}
+
+# Per series type, the SQL of its episodes with a file, of those due and of chosen ones. Each row
+# carries the season and episode to match on and, for anime, the absolute episode number.
 _EPISODE_SOURCES = {
     "show": {
         "librarySql": (
             "SELECT season_number AS season, episode_number AS episode, NULL::int AS absolute, "
             "quality_detected AS quality FROM episodes WHERE show_id = $1 AND has_file"
         ),
-        "sql": _episodeSql(
-            "episodes", "e", "shows", "s", "show_id", "show", "e.season_number", "e.episode_number", "NULL::int"
-        ),
+        "dueSql": _episodeSql(*_EPISODE_COLUMNS["show"]),
+        "chosenSql": _episodeSql(*_EPISODE_COLUMNS["show"], chosen=True),
     },
     "anime": {
         "librarySql": (
@@ -79,17 +119,8 @@ _EPISODE_SOURCES = {
             "episode_number AS absolute, quality_detected AS quality FROM anime_episodes "
             "WHERE anime_id = $1 AND has_file"
         ),
-        "sql": _episodeSql(
-            "anime_episodes",
-            "ae",
-            "anime",
-            "a",
-            "anime_id",
-            "anime",
-            "COALESCE(ae.season_number, 1)",
-            "COALESCE(ae.season_episode, ae.episode_number)",
-            "ae.episode_number",
-        ),
+        "dueSql": _episodeSql(*_EPISODE_COLUMNS["anime"]),
+        "chosenSql": _episodeSql(*_EPISODE_COLUMNS["anime"], chosen=True),
     },
 }
 
@@ -103,17 +134,12 @@ def search_upgrades():
     return runAsync(async_search_upgrades())
 
 
-def _query_year(year_src):
-    if not year_src:
-        return None
-    return year_src.year if hasattr(year_src, "year") else year_src
-
-
-def _episodeQuery(mediaType: str, episode: dict) -> str:
-    """The search text for one episode row."""
-    return series_search.episodeQuery(
-        mediaType, episode["title"], episode["season"], episode["episode"], episode["absolute_episode"]
-    )
+def _episodeQuery(mediaType: str, episode: dict, episodes: list) -> str:
+    """The search text for one episode row, by air date for a daily show. episodes are those of its whole series."""
+    numbers = {"season": episode["season"], "episode": episode["episode"], "absolute": episode["absolute_episode"]}
+    sameEpisode = [e for e in episodes if all(e[key] == value for key, value in numbers.items())]
+    numbers["air_date"] = sameEpisode[0]["air_date"] if sameEpisode else None
+    return series_search.episodeQueries(mediaType, episode["title"], numbers, episodes)[0]
 
 
 def _episodeTags(mediaType: str, episode: dict) -> list:
@@ -123,25 +149,108 @@ def _episodeTags(mediaType: str, episode: dict) -> list:
     )
 
 
-async def _searchEpisodeUpgrades(conn, mediaType: str) -> int:
+async def _loadProfiles(conn, rows) -> dict:
+    """The media profiles the rows name, by id."""
+    profileIds = list({r["media_profile_id"] for r in rows})
+    profileRows = await conn.fetch("SELECT * FROM media_profiles WHERE id = ANY($1)", profileIds)
+    return {r["id"]: MediaProfile.from_row(dict(r)) for r in profileRows}
+
+
+async def searchEpisodesForUpgrade(conn, mediaType: str, episodeIds: list) -> int:
+    """Search for a better release of the given episodes, monitored or not. Returns the downloads started."""
+    return await _searchEpisodeUpgrades(conn, mediaType, episodeIds)
+
+
+async def searchItemForUpgrade(conn, mediaType: str, mediaId: int) -> dict:
+    """Search for a better release of one movie or album, monitored or not."""
+    row = await conn.fetchrow(f"{_ITEM_SQL[mediaType]} AND t.id = $1", mediaId)
+    if not row:
+        return {"status": "skipped", "reason": "There is no file of a known quality to upgrade"}
+    profile = (await _loadProfiles(conn, [row])).get(row["media_profile_id"])
+    return {"status": "success", "torrent_hash": await _searchItemUpgrade(conn, mediaType, dict(row), profile)}
+
+
+async def _searchItemUpgrade(conn, mediaType: str, item: dict, profile):
+    """Search for a better release of one movie or album row. Returns the hash of the started download, or None."""
+    table = media_types.itemTable(mediaType)
+    options = {}
+    if mediaType == "album":
+        # Albums upgrade by quality tier rather than resolution.
+        search = search_engine.search_music_and_download
+        query = f"{item['artist_name'] or ''} {item['title']}".strip()
+        tags = ["kinora", "music", f"album-{item['id']}"]
+    else:
+        search = search_engine.search_and_download
+        query = f"{item['title']} {item['release_date'].year}" if item["release_date"] else item["title"]
+        tags = ["kinora", f"{mediaType}-{item['id']}"]
+        options["media_type"] = mediaType
+
+    searchStats = {}
+    torrentHash = None
+    try:
+        torrentHash = await search(
+            query=query,
+            profile=profile,
+            tags=tags,
+            history_conn=conn,
+            history_media_id=item["id"],
+            current_quality=item["quality_detected"],
+            download_mode="upgrade",
+            upgrade_allowed=item["effective_upgrade"],
+            search_stats=searchStats,
+            **options,
+        )
+        await recordSearchAttempt(
+            conn, table, item["id"], found=bool(torrentHash), indexer_outage=searchInconclusive(searchStats)
+        )
+        if torrentHash:
+            await conn.execute(
+                f"UPDATE {table} SET status = 'downloading', updated_at = NOW() WHERE id = $1", item["id"]
+            )
+    except Exception as e:
+        print(f"Upgrade search error for {query}: {e}")
+
+    # Pause only when live indexer queries actually ran.
+    if searchStats.get("live_queries"):
+        await asyncio.sleep(2)
+    return torrentHash
+
+
+async def _searchDueItems(conn, mediaType: str) -> int:
+    """Search for a better release of each movie or album due. Returns the downloads started."""
+    rows = await conn.fetch(_ITEM_SQL[mediaType] + _ITEMS_DUE_SQL)
+    if not rows:
+        return 0
+    profiles = await _loadProfiles(conn, rows)
+    downloaded = 0
+    for row in rows:
+        if await _searchItemUpgrade(conn, mediaType, dict(row), profiles[row["media_profile_id"]]):
+            downloaded += 1
+    return downloaded
+
+
+async def _searchEpisodeUpgrades(conn, mediaType: str, episodeIds=None) -> int:
     """
-    Search for a better release of each due episode of monitored shows or anime, one
-    episode at a time. A season pack or batch is accepted only when every episode of the
+    Search for a better release of each due episode of monitored shows or anime, or of the
+    given episodes, one episode at a time. A season pack or batch is accepted only when every episode of the
     series it holds would get a better file, so an upgrade never replaces an episode with
     the same or a lower quality. A download sets the series to downloading, and the
     import or the download's removal sets it back.
     """
     source = _EPISODE_SOURCES[mediaType]
     series = media_types.BY_KEY[mediaType]
-    rows = await conn.fetch(source["sql"], list(ACTIVE_DOWNLOAD_STATUSES), EPISODES_PER_SERIES, EPISODES_PER_RUN)
+    limits = (list(ACTIVE_DOWNLOAD_STATUSES), EPISODES_PER_SERIES, EPISODES_PER_RUN)
+    if episodeIds is None:
+        rows = await conn.fetch(source["dueSql"], *limits)
+    else:
+        rows = await conn.fetch(source["chosenSql"], *limits, list(episodeIds))
     if not rows:
         return 0
-
-    profileIds = list({r["media_profile_id"] for r in rows})
-    profileRows = await conn.fetch("SELECT * FROM media_profiles WHERE id = ANY($1)", profileIds)
-    profiles = {r["id"]: MediaProfile.from_row(dict(r)) for r in profileRows}
+    profiles = await _loadProfiles(conn, rows)
 
     downloaded = 0
+    # Every episode per series, which decides how one of them is searched.
+    seriesEpisodes = {}
     # Episodes with a file per series, with their quality, loaded once per series.
     libraries = {}
     # Series that got an upgrade this run. Their other episodes wait for the next run, so a
@@ -153,11 +262,14 @@ async def _searchEpisodeUpgrades(conn, mediaType: str) -> int:
         if not profile or episode["series_id"] in seriesDownloading:
             continue
 
-        query = _episodeQuery(mediaType, episode)
         if episode["series_id"] not in libraries:
+            seriesEpisodes[episode["series_id"]] = await download_episodes.seriesEpisodes(
+                conn, mediaType, episode["series_id"]
+            )
             libraries[episode["series_id"]] = [
                 dict(r) for r in await conn.fetch(source["librarySql"], episode["series_id"])
             ]
+        query = _episodeQuery(mediaType, episode, seriesEpisodes[episode["series_id"]])
         searchStats = {}
         try:
             torrentHash = await search_engine.search_and_download(
@@ -183,7 +295,7 @@ async def _searchEpisodeUpgrades(conn, mediaType: str) -> int:
                 series.episodeTable,
                 episode["id"],
                 found=bool(torrentHash),
-                indexer_outage=searchStats.get("all_indexers_failed", False),
+                indexer_outage=searchInconclusive(searchStats),
             )
             if torrentHash:
                 await conn.execute(
@@ -212,72 +324,7 @@ async def async_search_upgrades():
 
         # Single statements on the pool, so no connection is held while indexers are searched.
         conn = pool
-        for media_type, table, year_col, backoff_date_col in _UPGRADE_TYPES:
-            rows = await conn.fetch(f"""
-                SELECT t.id, t.title, t.media_profile_id, t.quality_detected,
-                       t.{year_col} AS year_src,
-                       COALESCE(t.upgrade_allowed, mp.upgrade_allowed) AS effective_upgrade
-                FROM {table} t
-                INNER JOIN media_profiles mp ON t.media_profile_id = mp.id
-                WHERE t.monitored = TRUE AND t.has_file = TRUE
-                  AND t.status NOT IN {ACTIVE_DOWNLOAD_SQL}
-                  AND COALESCE(t.upgrade_allowed, mp.upgrade_allowed) = TRUE
-                  AND t.quality_detected IS NOT NULL
-                  AND {eligibilityClause("t", backoff_date_col)}
-                ORDER BY t.last_search_at ASC NULLS FIRST
-                LIMIT 50
-                """)
-            if not rows:
-                continue
-
-            profileIds = list({r["media_profile_id"] for r in rows})
-            profileRows = await conn.fetch("SELECT * FROM media_profiles WHERE id = ANY($1)", profileIds)
-            profiles = {r["id"]: MediaProfile.from_row(dict(r)) for r in profileRows}
-
-            for row in rows:
-                item = dict(row)
-                profile = profiles.get(item["media_profile_id"])
-                if not profile:
-                    continue
-
-                query = item["title"]
-                year = _query_year(item.get("year_src"))
-                if media_type == "movie" and year:
-                    query += f" {year}"
-
-                searchStats = {}
-                try:
-                    torrent_hash = await search_engine.search_and_download(
-                        query=query,
-                        profile=profile,
-                        tags=["kinora", f"{media_type}-{item['id']}"],
-                        media_type=media_type,
-                        history_conn=conn,
-                        history_media_id=item["id"],
-                        current_quality=item["quality_detected"],
-                        download_mode="upgrade",
-                        upgrade_allowed=item["effective_upgrade"],
-                        search_stats=searchStats,
-                    )
-                    await recordSearchAttempt(
-                        conn,
-                        table,
-                        item["id"],
-                        found=bool(torrent_hash),
-                        indexer_outage=searchStats.get("all_indexers_failed", False),
-                    )
-                    if torrent_hash:
-                        await conn.execute(
-                            f"UPDATE {table} SET status = 'downloading', updated_at = NOW() WHERE id = $1",
-                            item["id"],
-                        )
-                        downloaded += 1
-                except Exception as e:
-                    print(f"Upgrade search error for {query}: {e}")
-
-                # Pause only when live indexer queries actually ran.
-                if searchStats.get("live_queries"):
-                    await asyncio.sleep(2)
+        downloaded += await _searchDueItems(conn, "movie")
 
         # Shows and anime upgrade one episode at a time.
         for episodeMediaType in ("show", "anime"):
@@ -286,68 +333,7 @@ async def async_search_upgrades():
             except Exception as e:
                 print(f"Episode upgrade search error for {episodeMediaType}: {e}")
 
-        # Music albums upgrade by quality tier rather than resolution.
-        album_rows = await conn.fetch(f"""
-            SELECT al.id, al.title, al.media_profile_id, al.quality_detected,
-                   ar.name AS artist_name,
-                   COALESCE(al.upgrade_allowed, mp.upgrade_allowed) AS effective_upgrade
-            FROM albums al
-            INNER JOIN media_profiles mp ON al.media_profile_id = mp.id
-            LEFT JOIN artists ar ON al.artist_id = ar.id
-            WHERE al.monitored = TRUE AND al.has_file = TRUE
-              AND al.status NOT IN {ACTIVE_DOWNLOAD_SQL}
-              AND COALESCE(al.upgrade_allowed, mp.upgrade_allowed) = TRUE
-              AND al.quality_detected IS NOT NULL
-              AND {eligibilityClause("al", "release_date")}
-            ORDER BY al.last_search_at ASC NULLS FIRST
-            LIMIT 50
-            """)
-        if album_rows:
-            album_profile_ids = list({r["media_profile_id"] for r in album_rows})
-            album_profile_rows = await conn.fetch("SELECT * FROM media_profiles WHERE id = ANY($1)", album_profile_ids)
-            album_profiles = {r["id"]: MediaProfile.from_row(dict(r)) for r in album_profile_rows}
-
-            for row in album_rows:
-                item = dict(row)
-                profile = album_profiles.get(item["media_profile_id"])
-                if not profile:
-                    continue
-
-                artist_name = item.get("artist_name")
-                query = f"{artist_name} {item['title']}".strip() if artist_name else item["title"]
-
-                searchStats = {}
-                try:
-                    torrent_hash = await search_engine.search_music_and_download(
-                        query=query,
-                        profile=profile,
-                        tags=["kinora", "music", f"album-{item['id']}"],
-                        history_conn=conn,
-                        history_media_id=item["id"],
-                        current_quality=item["quality_detected"],
-                        download_mode="upgrade",
-                        upgrade_allowed=item["effective_upgrade"],
-                        search_stats=searchStats,
-                    )
-                    await recordSearchAttempt(
-                        conn,
-                        "albums",
-                        item["id"],
-                        found=bool(torrent_hash),
-                        indexer_outage=searchStats.get("all_indexers_failed", False),
-                    )
-                    if torrent_hash:
-                        await conn.execute(
-                            "UPDATE albums SET status = 'downloading', updated_at = NOW() WHERE id = $1",
-                            item["id"],
-                        )
-                        downloaded += 1
-                except Exception as e:
-                    print(f"Album upgrade search error for {query}: {e}")
-
-                # Pause only when live indexer queries actually ran.
-                if searchStats.get("live_queries"):
-                    await asyncio.sleep(2)
+        downloaded += await _searchDueItems(conn, "album")
 
         return {
             "status": "success",

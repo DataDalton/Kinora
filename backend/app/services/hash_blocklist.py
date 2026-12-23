@@ -11,6 +11,8 @@ import base64
 import re
 from typing import Optional
 
+from fastapi import HTTPException, status
+
 from app.services import media_types
 
 SCOPE_ITEM = "item"
@@ -44,19 +46,50 @@ def infoHashFromSource(source: Optional[str]) -> Optional[str]:
 
 async def isHashBlocked(conn, infoHash: Optional[str], mediaType: Optional[str] = None, mediaId=None) -> bool:
     """True when the hash is blocklisted for every item, or for this item."""
+    return await _hashEntry(conn, infoHash, mediaType, mediaId) is not None
+
+
+async def requireUnblocked(conn, infoHash: Optional[str], mediaType: Optional[str] = None, mediaId=None) -> None:
+    """Refuse with 409 and the stored reason when the hash is blocklisted for every item, or for this item."""
+    entry = await _hashEntry(conn, infoHash, mediaType, mediaId)
+    if entry is None:
+        return
+    reason = (entry["reason"] or "").strip().rstrip(".")
+    raise HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail="This torrent is on the blocklist" + (f". {reason}" if reason else ""),
+    )
+
+
+async def _hashEntry(conn, infoHash: Optional[str], mediaType: Optional[str], mediaId):
+    """The blocklist entry that covers the hash for this item, or None."""
     infoHash = normalizeHash(infoHash)
     if not infoHash:
-        return False
-    row = await conn.fetchval(
+        return None
+    return await conn.fetchrow(
         """
-        SELECT 1 FROM blocklist
+        SELECT reason FROM blocklist
         WHERE info_hash = $1
           AND (scope = 'all' OR (media_type = $2 AND media_id = $3))
+        ORDER BY scope = 'all' DESC
         LIMIT 1
         """,
         infoHash,
-        mediaType,
+        media_types.downloadKey(mediaType) or mediaType,
         mediaId,
+    )
+
+
+async def isTitleBlocked(conn, releaseTitle: Optional[str], mediaType: Optional[str], mediaId) -> bool:
+    """True when the release title is blocklisted for this item, whatever its letter case."""
+    key = media_types.downloadKey(mediaType) or mediaType
+    if not releaseTitle or not key or not mediaId:
+        return False
+    row = await conn.fetchval(
+        "SELECT 1 FROM blocklist WHERE media_type = $1 AND media_id = $2 AND lower(release_title) = lower($3) LIMIT 1",
+        key,
+        mediaId,
+        releaseTitle.strip(),
     )
     return row is not None
 

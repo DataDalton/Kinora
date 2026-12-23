@@ -8,7 +8,8 @@ reached a report is written straight to Postgres.
 
 An item counts as watched once a report reaches WATCHED_FRACTION of its duration or says the
 player reached the end. Every time a play reaches that point after being below it, the play
-count grows by one. Readers merge the buffered values over the stored rows, so a position is
+count grows by one. A watched movie or episode played again resumes and is listed under Continue
+Watching like any other, and it stays watched. Readers merge the buffered values over the stored rows, so a position is
 current before the flush runs. The profile's buffer index, a sorted set scored by the time of
 each item's last report, names the items whose latest report Postgres does not hold yet. The
 flush takes an item off it once its report is stored.
@@ -21,7 +22,7 @@ account's default profile by the flush.
 import logging
 import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from app.core.cache import getCacheClient
@@ -163,9 +164,14 @@ def isCompleted(position: float, duration: Optional[float], ended: bool = False)
     return bool(duration) and duration > 0 and position >= duration * WATCHED_FRACTION
 
 
-def resumeFrom(position: Optional[float], duration: Optional[float], watched: bool) -> float:
-    """Where playback continues. The start for a watched item, a position under a minute, or one past the watched point."""
-    if watched or position is None or position < MIN_RESUME_SECONDS or isCompleted(position, duration):
+def resumeFrom(position: Optional[float], duration: Optional[float], watched: bool, mediaType: str = "movie") -> float:
+    """
+    Where playback continues. The start for a position under a minute or past the watched point. A
+    watched movie or episode resumes while it is played again. A watched track starts over.
+    """
+    if watched and mediaType == "track":
+        return 0.0
+    if position is None or position < MIN_RESUME_SECONDS or isCompleted(position, duration):
         return 0.0
     return float(position)
 
@@ -271,6 +277,9 @@ async def recordProgress(
         duration = None
     position = _clampPosition(position, duration)
     completed = isCompleted(position, duration, ended)
+    if completed and not isCompleted(position, duration):
+        # A play that ended early, such as at the credits, leaves no position to resume.
+        position = duration or 0.0
     now = time.time() if at is None else float(at)
     try:
         client = await getCacheClient()
@@ -644,7 +653,7 @@ async def seriesProgress(conn, profileId: int, showType: str, showId: int) -> Di
 
 
 async def resumePosition(conn, profileId: int, mediaType: str, mediaId: int) -> float:
-    """Seconds to start playback at, 0 for a watched item or one under a minute in."""
+    """Seconds to start playback at, 0 for a finished item or one under a minute in."""
     if mediaType == EXTRA_TYPE:
         from app.services import media_extras
 
@@ -652,7 +661,7 @@ async def resumePosition(conn, profileId: int, mediaType: str, mediaId: int) -> 
     progress = (await _progressRows(conn, profileId, [(mediaType, mediaId)])).get((mediaType, mediaId))
     if progress is None:
         return 0.0
-    return resumeFrom(progress["position"], progress["duration"], progress["watched"])
+    return resumeFrom(progress["position"], progress["duration"], progress["watched"], mediaType)
 
 
 async def itemExists(conn, mediaType: str, mediaId: int) -> bool:
@@ -698,6 +707,103 @@ async def setWatched(conn, profileId: int, mediaType: str, mediaId: int, watched
     return (await progressFor(conn, profileId, [(mediaType, mediaId)])).get(itemRef(mediaType, mediaId))
 
 
+async def _dropBufferedEpisodes(profileId: int, episodeType: str, episodeIds: List[int]) -> None:
+    """_dropBuffered for many episodes of one type, in one round trip."""
+    try:
+        client = await getCacheClient()
+        if client is None:
+            return
+        chosen = set(episodeIds)
+        indexed = [item for item in await _bufferedItemsOf(profileId) if item[0] == episodeType and item[1] in chosen]
+        async with client.pipeline(transaction=True) as pipe:
+            pipe.delete(*(itemKey(profileId, episodeType, episodeId) for episodeId in episodeIds))
+            pipe.srem(DIRTY_KEY, *(_dirtyMember(profileId, episodeType, episodeId) for episodeId in episodeIds))
+            for _type, episodeId in indexed:
+                _leaveIndex(pipe, profileId, episodeType, episodeId)
+            await pipe.execute()
+    except Exception as error:
+        logger.warning("Could not clear the buffered progress of %s episodes. %s", len(episodeIds), error)
+
+
+def episodesToMark(
+    episodes: List[Dict[str, Any]], today: date, season: Optional[int] = None, upTo: Optional[int] = None
+) -> List[int]:
+    """
+    The ids of the episodes a bulk mark covers, from episodes in play order. season keeps to one
+    season. upTo ends at that episode, among the regular episodes or among the specials,
+    whichever it belongs to. Episodes that have neither a file nor a past air date are left out,
+    so an episode still to come stays unwatched.
+    """
+    if upTo is not None:
+        index = next((position for position, episode in enumerate(episodes) if episode["id"] == upTo), None)
+        if index is None:
+            return []
+        special = (episodes[index]["season"] or 0) == 0
+        episodes = [episode for episode in episodes[: index + 1] if ((episode["season"] or 0) == 0) == special]
+    return [
+        episode["id"]
+        for episode in episodes
+        if (season is None or (episode["season"] or 0) == season)
+        and (episode["has_file"] or (episode["air_date"] is not None and episode["air_date"] <= today))
+    ]
+
+
+async def setSeriesWatched(
+    conn,
+    profileId: int,
+    showType: str,
+    showId: int,
+    watched: bool,
+    season: Optional[int] = None,
+    upTo: Optional[int] = None,
+) -> int:
+    """
+    Mark a show or anime, one of its seasons, or everything up to an episode watched or unwatched,
+    with the rules of setWatched for each episode. An episode watched before keeps its date.
+    Returns how many episodes it covers.
+    """
+    _seriesTable, episodeType = SERIES_TYPES[showType]
+    episodes = await _seriesEpisodes(conn, showType, showId)
+    episodeIds = episodesToMark(episodes, date.today(), season, upTo)
+    if not episodeIds:
+        return 0
+    await _dropBufferedEpisodes(profileId, episodeType, episodeIds)
+    if watched:
+        await conn.execute(
+            """
+            INSERT INTO watch_progress (
+                profile_id, user_id, media_type, media_id, position_seconds, watched, play_count, last_watched_at
+            )
+            SELECT $1, vp.user_id, $2, marked.id, 0, TRUE, 1, $4
+            FROM viewer_profiles vp CROSS JOIN unnest($3::int[]) AS marked(id) WHERE vp.id = $1
+            ON CONFLICT (profile_id, media_type, media_id) DO UPDATE SET
+                position_seconds = 0,
+                play_count = watch_progress.play_count + CASE WHEN watch_progress.watched THEN 0 ELSE 1 END,
+                watched = TRUE,
+                last_watched_at = CASE
+                    WHEN watch_progress.watched THEN COALESCE(watch_progress.last_watched_at, EXCLUDED.last_watched_at)
+                    ELSE EXCLUDED.last_watched_at
+                END,
+                updated_at = now()
+            """,
+            profileId,
+            episodeType,
+            episodeIds,
+            utcNowNaive(),
+        )
+        if episodeType == "episode":
+            await shareWatchedFile(conn, [(profileId, episodeId) for episodeId in episodeIds])
+    else:
+        await conn.execute(
+            "UPDATE watch_progress SET watched = FALSE, position_seconds = 0, updated_at = now() "
+            "WHERE profile_id = $1 AND media_type = $2 AND media_id = ANY($3::int[])",
+            profileId,
+            episodeType,
+            episodeIds,
+        )
+    return len(episodeIds)
+
+
 # Next episode
 
 
@@ -710,14 +816,14 @@ def _episodeOrder(episode: Dict[str, Any]) -> Tuple:
 async def _seriesEpisodes(conn, showType: str, showId: int) -> List[Dict[str, Any]]:
     if showType == "show":
         rows = await conn.fetch(
-            "SELECT id, season_number AS season, episode_number AS number, title, has_file, "
+            "SELECT id, season_number AS season, episode_number AS number, title, has_file, file_path, air_date, "
             "FALSE AS absolute_numbering, episode_number AS absolute_number FROM episodes WHERE show_id = $1",
             showId,
         )
     else:
         rows = await conn.fetch(
             "SELECT e.id, COALESCE(e.season_number, 1) AS season, "
-            "COALESCE(e.season_episode, e.episode_number) AS number, e.title, e.has_file, "
+            "COALESCE(e.season_episode, e.episode_number) AS number, e.title, e.has_file, e.file_path, e.air_date, "
             "COALESCE(a.absolute_numbering, FALSE) AS absolute_numbering, e.episode_number AS absolute_number "
             "FROM anime_episodes e JOIN anime a ON a.id = e.anime_id WHERE e.anime_id = $1",
             showId,
@@ -725,18 +831,48 @@ async def _seriesEpisodes(conn, showType: str, showId: int) -> List[Dict[str, An
     return sorted((dict(row) for row in rows), key=_episodeOrder)
 
 
+def followingEpisode(episodes: List[Dict[str, Any]], episodeId: int) -> Optional[Dict[str, Any]]:
+    """
+    The episode with a file after this one, from episodes in play order. Episodes on the same file
+    as this one, such as the second half of a file named S04E15-E16, have played with it.
+    """
+    index = next((position for position, episode in enumerate(episodes) if episode["id"] == episodeId), None)
+    if index is None:
+        return None
+    filePath = episodes[index].get("file_path")
+    return next(
+        (
+            episode
+            for episode in episodes[index + 1 :]
+            if episode["has_file"] and not (filePath and episode.get("file_path") == filePath)
+        ),
+        None,
+    )
+
+
+def firstEpisode(episodes: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The first episode with a file, from episodes in play order."""
+    return next((episode for episode in episodes if episode["has_file"]), None)
+
+
 def pickNextEpisode(episodes: List[Dict[str, Any]], progress: Dict[int, Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """
     The episode to play next from episodes in play order and progress keyed by episode id.
-    The most recently played episode with a resume position comes first. Otherwise the first
-    unwatched episode with a file after the last watched regular episode, then the first
-    unwatched special with a file.
+    The most recently played episode with a resume position comes first. A watched episode counts
+    there only while it is the last one played of the series, so one played again halfway some
+    time ago does not hold back the rest. Otherwise the first unwatched episode with a file after
+    the last watched regular episode, then the first unwatched special with a file.
     """
     withFile = [episode for episode in episodes if episode["has_file"]]
+    lastPlayedAt = max((entry["lastWatchedAt"] or datetime.min for entry in progress.values()), default=datetime.min)
     inProgress = [
         (progress[episode["id"]], episode)
         for episode in withFile
         if episode["id"] in progress
+        and (
+            not progress[episode["id"]]["watched"]
+            or (progress[episode["id"]]["lastWatchedAt"] or datetime.min) >= lastPlayedAt
+        )
         and resumeFrom(
             progress[episode["id"]]["position"],
             progress[episode["id"]]["duration"],
@@ -786,7 +922,18 @@ async def nextEpisode(
     if not episodes:
         return None
     merged = await _progressRows(conn, profileId, [(episodeType, episode["id"]) for episode in episodes])
-    progress = {mediaId: value for (_mediaType, mediaId), value in merged.items()}
+    hiddenAt = await _hiddenTimes(
+        conn, profileId, [item for item, entry in merged.items() if entry["watched"] and entry["position"]]
+    )
+    # A second viewing taken off Continue Watching is over, so the series goes on where it was.
+    progress = {
+        item[1]: (
+            {**entry, "position": 0.0}
+            if item in hiddenAt and (entry["lastWatchedAt"] or datetime.min) <= hiddenAt[item]
+            else entry
+        )
+        for item, entry in merged.items()
+    }
     chosen = pickNextEpisode(episodes, progress)
     if chosen is None:
         return None
@@ -817,7 +964,10 @@ def _nextStoredSql(showType: str) -> str:
         WITH played AS MATERIALIZED (
             SELECT e.id, e.{column} AS series_id, {season.format(e="e")} AS season, {number.format(e="e")} AS number,
                    wp.watched,
-                   COALESCE(e.has_file, FALSE) AND NOT wp.watched AND wp.position_seconds >= $4
+                   COALESCE(e.has_file, FALSE) AND wp.position_seconds >= $4
+                       AND NOT (wp.watched AND COALESCE(wp.continue_hidden_at >= wp.last_watched_at, FALSE))
+                       AND (NOT wp.watched OR COALESCE(wp.last_watched_at, '-infinity')
+                            >= max(COALESCE(wp.last_watched_at, '-infinity')) OVER (PARTITION BY e.{column}))
                        AND NOT COALESCE(wp.duration_seconds > 0
                                         AND wp.position_seconds >= wp.duration_seconds * $5, FALSE) AS resumes
             FROM watch_progress wp JOIN {table} e ON e.id = wp.media_id
@@ -1038,8 +1188,9 @@ async def continueWatching(
 ) -> List[Dict[str, Any]]:
     """
     Unfinished items the profile played, newest first, with title and artwork. Only items of the
-    given libraries are listed. Watched items, ones under a minute in, and ones taken off the
-    list since they were last played are left out.
+    given libraries are listed. A watched movie or episode played again halfway is listed too.
+    Watched tracks, finished items, ones under a minute in, and ones taken off the list since
+    they were last played are left out.
     """
     scopes = set(allowedScopes)
     types = [key for key, playable in PLAYABLE_TYPES.items() if playable.scope in scopes]
@@ -1048,7 +1199,9 @@ async def continueWatching(
     rows = await conn.fetch(
         """
         SELECT media_type, media_id FROM watch_progress
-        WHERE profile_id = $1 AND NOT watched AND position_seconds >= $2 AND media_type = ANY($3::text[])
+        WHERE profile_id = $1 AND position_seconds >= $2 AND media_type = ANY($3::text[])
+          AND NOT COALESCE(duration_seconds > 0 AND position_seconds >= duration_seconds * $5, FALSE)
+          AND NOT (watched AND media_type = 'track')
           AND (continue_hidden_at IS NULL OR last_watched_at > continue_hidden_at)
         ORDER BY last_watched_at DESC
         LIMIT $4
@@ -1057,6 +1210,7 @@ async def continueWatching(
         MIN_RESUME_SECONDS,
         types,
         limit * 2,
+        WATCHED_FRACTION,
     )
     candidates = [(row["media_type"], row["media_id"]) for row in rows]
     listed = set(candidates)
@@ -1067,7 +1221,7 @@ async def continueWatching(
     unfinished = [
         (item, progress)
         for item, progress in merged.items()
-        if resumeFrom(progress["position"], progress["duration"], progress["watched"]) > 0
+        if resumeFrom(progress["position"], progress["duration"], progress["watched"], item[0]) > 0
         and not (item in hiddenAt and progress["lastWatchedAt"] <= hiddenAt[item])
     ]
     unfinished.sort(key=lambda pair: pair[1]["lastWatchedAt"] or datetime.min, reverse=True)

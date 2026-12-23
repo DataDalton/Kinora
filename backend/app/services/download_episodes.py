@@ -10,30 +10,30 @@ read exactly which episodes are downloading instead of only knowing the series.
 import logging
 from typing import List, Optional
 
-from app.services import release_matching
+from app.services import release_matching, release_titles
 
 logger = logging.getLogger(__name__)
 
 # Library episodes in the shape release_matching.coveredEpisodes reads, with each id.
 _EPISODE_SQL = {
     "show": (
-        "SELECT id, season_number AS season, episode_number AS episode, NULL::int AS absolute "
+        "SELECT id, season_number AS season, episode_number AS episode, NULL::int AS absolute, air_date "
         "FROM episodes WHERE show_id = $1"
     ),
     "anime": (
         "SELECT id, COALESCE(season_number, 1) AS season, COALESCE(season_episode, episode_number) AS episode, "
-        "episode_number AS absolute FROM anime_episodes WHERE anime_id = $1"
+        "episode_number AS absolute, air_date FROM anime_episodes WHERE anime_id = $1"
     ),
 }
 
 _SERIES_TITLE_SQL = {
-    "show": "SELECT title, original_title FROM shows WHERE id = $1",
-    "anime": "SELECT title, original_title FROM anime WHERE id = $1",
+    "show": "SELECT title, original_title, metadata FROM shows WHERE id = $1",
+    "anime": "SELECT title, original_title, metadata, format FROM anime WHERE id = $1",
 }
 
 
 async def seriesEpisodes(conn, mediaType: str, seriesId: int) -> Optional[List[dict]]:
-    """Every library episode of a show or anime as dicts with id, season, episode and absolute."""
+    """Every library episode of a show or anime as dicts with id, season, episode, absolute and air_date."""
     if mediaType not in _EPISODE_SQL or not seriesId:
         return None
     return [dict(row) for row in await conn.fetch(_EPISODE_SQL[mediaType], seriesId)]
@@ -51,17 +51,25 @@ async def coveredEpisodeIds(conn, mediaType: str, seriesId: int, releaseTitle: s
     if not seriesRow:
         return None
     episodes = await seriesEpisodes(conn, mediaType, seriesId)
-    titles = [title for title in (seriesRow["title"], seriesRow["original_title"]) if title]
-    season, episode = release_matching.seasonEpisodeFromQuery(releaseTitle)
-    absoluteEpisode = None
-    if mediaType == "anime" and episode is None:
-        # Anime releases usually number episodes absolutely, as in 'Frieren - 12'.
-        numbers = set(release_matching.absoluteNumbers(releaseTitle, titles))
-        if len(numbers) == 1:
-            absoluteEpisode = episode = numbers.pop()
     target = release_matching.MatchTarget(
-        kind=mediaType, titles=titles, season=season, episode=episode, absoluteEpisode=absoluteEpisode
+        kind=mediaType,
+        titles=release_titles.knownTitles(seriesRow),
+        episodes=episodes,
+        animeFormat=seriesRow["format"] if mediaType == "anime" else None,
     )
+    if mediaType == "anime":
+        # Anime releases usually number episodes absolutely, as in 'Frieren - 12'.
+        named, seasonTarget = release_matching.ownSeason(
+            release_matching.canonicalEpisodes(releaseTitle, mediaType), target
+        )
+        season, episode = release_matching.seasonEpisodeFromQuery(named)
+        if episode is None:
+            numbers = set(release_matching.absoluteNumbers(named, seasonTarget.titles))
+            if len(numbers) == 1:
+                target.absoluteEpisode = episode = numbers.pop()
+    else:
+        season, episode = release_matching.seasonEpisodeFromQuery(releaseTitle)
+    target.season, target.episode = season, episode
     covered = release_matching.coveredEpisodes(releaseTitle, target, episodes)
     if covered is None:
         return []
@@ -69,12 +77,20 @@ async def coveredEpisodeIds(conn, mediaType: str, seriesId: int, releaseTitle: s
 
 
 async def recordCoveredEpisodes(
-    conn, torrentHash: str, mediaType: str, seriesId: int, releaseTitle: str, episodeId: Optional[int] = None
+    conn,
+    torrentHash: str,
+    mediaType: str,
+    seriesId: int,
+    releaseTitle: str,
+    episodeId: Optional[int] = None,
+    matchedId: Optional[int] = None,
 ) -> None:
     """
     Store the episodes a download covers on its download_history row. A download made
-    for one chosen episode stores that episode. Never raises, since a failure here must
-    not stop a download.
+    for one chosen episode stores that episode. matchedId is the episode the release was matched
+    to, stored when its name alone does not lead to one, such as an episode counted from the
+    start of the series beside a season. Never raises, since a failure here must not stop a
+    download.
     """
     if mediaType not in _EPISODE_SQL:
         return
@@ -83,6 +99,8 @@ async def recordCoveredEpisodes(
             episodeIds = [episodeId]
         else:
             episodeIds = await coveredEpisodeIds(conn, mediaType, seriesId, releaseTitle)
+        if not episodeIds and matchedId:
+            episodeIds = [matchedId]
         if episodeIds is None:
             return
         await conn.execute(

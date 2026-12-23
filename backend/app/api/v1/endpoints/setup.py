@@ -279,6 +279,8 @@ class SetupStatusResponse(BaseModel):
     has_tmdb_key: bool
     has_root_folders: bool
     is_admin: bool
+    # Setup was finished once, which also added the default settings and media profile.
+    is_finished: bool
 
 
 class QBittorrentSetupRequest(BaseModel):
@@ -363,6 +365,7 @@ async def get_setup_status(
         has_tmdb_key=has_tmdb_key,
         has_root_folders=has_root_folders,
         is_admin=is_admin,
+        is_finished=await conn.fetchval("SELECT value FROM app_settings WHERE key = 'setup_complete'") == "true",
     )
 
 
@@ -565,7 +568,7 @@ async def mark_setup_complete(
             INTERNAL_CATEGORY,
             "Indicates if initial setup wizard has been completed",
         ),
-        ("allow_user_registration", "true", "boolean", False, "system", "Allow new users to register accounts"),
+        ("allow_user_registration", "false", "boolean", False, "system", "Allow new users to register accounts"),
         (
             "rss_sync_interval",
             _defaultMinutes("rss_sync_interval"),

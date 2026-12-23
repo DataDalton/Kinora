@@ -329,7 +329,7 @@ async def deleteRootFolder(
 async def testRootFolder(
     folderId: int,
     conn: asyncpg.Connection = Depends(get_db),
-    currentUser=Depends(get_current_user),
+    currentUser: UserWithPermissions = Depends(require_permission("system.admin")),
 ):
     """Test folder accessibility and hardlink support."""
     folder = await folderSelector.getFolder(conn, folderId)
@@ -347,7 +347,7 @@ async def testRootFolder(
 @router.post("/test", response_model=FolderTestResponse)
 async def testFolderPaths(
     testData: FolderTestRequest,
-    currentUser=Depends(get_current_user),
+    currentUser: UserWithPermissions = Depends(require_permission("system.admin")),
 ):
     """Test folder paths before creating a folder."""
     result = await folderHealthMonitor.testFolder(testData.root_path, testData.download_path)
@@ -358,7 +358,7 @@ async def testFolderPaths(
 async def refreshFolderHealth(
     folderId: int,
     conn: asyncpg.Connection = Depends(get_db),
-    currentUser=Depends(get_current_user),
+    currentUser: UserWithPermissions = Depends(require_permission("system.admin")),
 ):
     """Manually trigger a health check for a specific folder."""
     folder = await folderSelector.getFolder(conn, folderId)

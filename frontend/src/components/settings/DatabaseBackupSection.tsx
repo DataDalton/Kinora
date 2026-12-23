@@ -1,24 +1,19 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
-import { apiErrorMessage } from "@/lib/apiError";
 import PageHeader from "@/components/PageHeader";
-import FilePicker from "@/components/FilePicker";
-import ScheduledBackupsCard from "@/components/settings/ScheduledBackupsCard";
+import BackupsCard from "@/components/settings/BackupsCard";
 import { usePermissions } from "@/contexts/PermissionContext";
 import {
 	Database,
 	Table as TableIcon,
-	Download,
-	Upload,
 	Copy,
 	Check,
 	Eye,
 	EyeOff,
-	AlertTriangle,
-	FileJson,
 	Filter,
 	Loader2,
 	Search,
@@ -66,29 +61,13 @@ interface TableRows {
 	offset: number;
 }
 
-type Tab = "overview" | "tables" | "backup";
+const TABS = [
+	{ id: "overview", label: "Overview" },
+	{ id: "backup", label: "Backups" },
+	{ id: "tables", label: "Tables" },
+] as const;
 
 const PAGE_SIZE = 50;
-
-function downloadBlob(data: Blob, filename: string) {
-	const url = URL.createObjectURL(data);
-	const a = document.createElement("a");
-	a.href = url;
-	a.download = filename;
-	document.body.appendChild(a);
-	a.click();
-	a.remove();
-	URL.revokeObjectURL(url);
-}
-
-function filenameFromDisposition(
-	header: string | undefined,
-	fallback: string,
-): string {
-	if (!header) return fallback;
-	const match = header.match(/filename="?([^";]+)"?/);
-	return match ? match[1] : fallback;
-}
 
 function cellText(value: unknown): string {
 	if (value === null || value === undefined) return "";
@@ -106,11 +85,14 @@ function useDebouncedValue<T>(value: T, delayMs: number): T {
 	return debounced;
 }
 
+// Each tab has its own URL, ?section=database&tab=<id>, so a refresh or the back button returns to it.
 export default function DatabaseBackupSection() {
 	const { hasPermission } = usePermissions();
 	const canManage = hasPermission("system.admin");
 
-	const [tab, setTab] = useState<Tab>("overview");
+	const router = useRouter();
+	const requestedTab = useSearchParams().get("tab");
+	const tab = (TABS.find(({ id }) => id === requestedTab) ?? TABS[0]).id;
 	const [revealPassword, setRevealPassword] = useState(false);
 	const [copied, setCopied] = useState<string | null>(null);
 	const [selectedTable, setSelectedTable] = useState<string | null>(null);
@@ -137,14 +119,6 @@ export default function DatabaseBackupSection() {
 			return next;
 		});
 	};
-	const [downloading, setDownloading] = useState<string | null>(null);
-	const [importKind, setImportKind] = useState<
-		"database" | "settings" | null
-	>(null);
-	const [importFile, setImportFile] = useState<File | null>(null);
-	const [importConfirm, setImportConfirm] = useState(false);
-	const [importBusy, setImportBusy] = useState(false);
-	const [importMessage, setImportMessage] = useState<string | null>(null);
 
 	const { data: overview } = useQuery<Overview>({
 		queryKey: ["admin-db-overview"],
@@ -265,54 +239,6 @@ export default function DatabaseBackupSection() {
 		}
 	};
 
-	const runExport = async (path: string, fallback: string) => {
-		setDownloading(path);
-		try {
-			const response = await api.get(path, { responseType: "blob" });
-			downloadBlob(
-				response.data,
-				filenameFromDisposition(
-					response.headers["content-disposition"],
-					fallback,
-				),
-			);
-		} catch {
-			setImportMessage(
-				"Export failed. Check that the server has database tools available.",
-			);
-		} finally {
-			setDownloading(null);
-		}
-	};
-
-	const runImport = async () => {
-		if (!importKind || !importFile) return;
-		setImportBusy(true);
-		setImportMessage(null);
-		try {
-			const form = new FormData();
-			form.append("file", importFile);
-			form.append("confirm", "true");
-			const path =
-				importKind === "database"
-					? "/admin/import/database"
-					: "/admin/import/settings";
-			const response = await api.post(path, form);
-			setImportMessage(
-				importKind === "database"
-					? "Database restored successfully."
-					: `Settings imported: ${JSON.stringify(response.data.imported)}`,
-			);
-			setImportKind(null);
-			setImportFile(null);
-			setImportConfirm(false);
-		} catch (error: unknown) {
-			setImportMessage(apiErrorMessage(error, "Import failed."));
-		} finally {
-			setImportBusy(false);
-		}
-	};
-
 	if (!canManage) {
 		return (
 			<div>
@@ -381,9 +307,14 @@ export default function DatabaseBackupSection() {
 		</div>
 	);
 
-	const tabButton = (id: Tab, label: string) => (
+	const tabButton = ({ id, label }: (typeof TABS)[number]) => (
 		<button
-			onClick={() => setTab(id)}
+			key={id}
+			onClick={() =>
+				router.push(`/settings?section=database&tab=${id}`, {
+					scroll: false,
+				})
+			}
 			className={`px-4 py-2 text-sm font-medium rounded-lg transition cursor-pointer ${
 				tab === id
 					? "bg-primary text-primary-foreground"
@@ -399,15 +330,13 @@ export default function DatabaseBackupSection() {
 			<PageHeader
 				width="wide"
 				title="Database & Backup"
-				description="Server status, migration version, table browser, and full export and restore"
+				description="Server status, backups and a table browser"
 			/>
 
 			<div className="px-6 py-6 space-y-6">
 				{/* Tabs */}
 				<div className="flex gap-2 border-b border-border pb-3">
-					{tabButton("overview", "Overview")}
-					{tabButton("tables", "Tables")}
-					{tabButton("backup", "Backup & Restore")}
+					{TABS.map(tabButton)}
 				</div>
 
 				{/* Overview tab */}
@@ -811,299 +740,13 @@ export default function DatabaseBackupSection() {
 					</section>
 				)}
 
-				{/* Backup & Restore tab */}
-				{tab === "backup" && (
-					<section className="bg-card text-card-foreground rounded-lg border border-border p-5 mb-4">
-						<div className="flex items-center gap-2 mb-4">
-							<Archive className="w-5 h-5 text-primary" />
-							<h2 className="text-lg font-semibold">
-								Scheduled Backups
-							</h2>
-						</div>
-						<ScheduledBackupsCard />
-					</section>
-				)}
 				{tab === "backup" && (
 					<section className="bg-card text-card-foreground rounded-lg border border-border p-5">
-						<div className="flex items-center gap-2 mb-1">
-							<Download className="w-5 h-5 text-primary" />
-							<h2 className="text-lg font-semibold">
-								Backup & Restore
-							</h2>
+						<div className="flex items-center gap-2 mb-4">
+							<Archive className="w-5 h-5 text-primary" />
+							<h2 className="text-lg font-semibold">Backups</h2>
 						</div>
-						<p className="text-xs text-muted-foreground mb-4">
-							Download a backup of this instance. Exports run
-							against the live database.
-						</p>
-						<div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-							<button
-								onClick={() =>
-									runExport(
-										"/admin/export/full",
-										"kinora-backup.zip",
-									)
-								}
-								disabled={!!downloading}
-								className="flex flex-col items-start gap-3 p-4 rounded-lg border border-border hover:border-primary/50 hover:bg-muted/50 text-left transition cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
-							>
-								<span className="flex items-center gap-2 w-full">
-									<Boxes className="w-5 h-5 text-primary shrink-0" />
-									<span className="text-sm font-medium">
-										Full Backup
-									</span>
-									<span className="ml-auto px-2 py-0.5 bg-primary/20 text-primary rounded text-xs">
-										Recommended
-									</span>
-								</span>
-								<span className="text-xs text-muted-foreground">
-									Everything in one archive: the complete
-									database dump plus the portable settings
-									file and a manifest.
-								</span>
-								<span className="flex items-center gap-1.5 text-xs text-primary">
-									{downloading === "/admin/export/full" ? (
-										<>
-											<Loader2 className="w-3.5 h-3.5 animate-spin" />
-											Preparing...
-										</>
-									) : (
-										<>
-											<Download className="w-3.5 h-3.5" />
-											Download .zip
-										</>
-									)}
-								</span>
-							</button>
-							<button
-								onClick={() =>
-									runExport(
-										"/admin/export/database",
-										"kinora-db.sql",
-									)
-								}
-								disabled={!!downloading}
-								className="flex flex-col items-start gap-3 p-4 rounded-lg border border-border hover:border-primary/50 hover:bg-muted/50 text-left transition cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
-							>
-								<span className="flex items-center gap-2">
-									<Database className="w-5 h-5 text-primary shrink-0" />
-									<span className="text-sm font-medium">
-										Database
-									</span>
-								</span>
-								<span className="text-xs text-muted-foreground">
-									Plain SQL dump of every table. Restorable
-									here or with psql against any PostgreSQL
-									server.
-								</span>
-								<span className="flex items-center gap-1.5 text-xs text-primary">
-									{downloading ===
-									"/admin/export/database" ? (
-										<>
-											<Loader2 className="w-3.5 h-3.5 animate-spin" />
-											Preparing...
-										</>
-									) : (
-										<>
-											<Download className="w-3.5 h-3.5" />
-											Download .sql
-										</>
-									)}
-								</span>
-							</button>
-							<button
-								onClick={() =>
-									runExport(
-										"/admin/export/settings",
-										"kinora-settings.json",
-									)
-								}
-								disabled={!!downloading}
-								className="flex flex-col items-start gap-3 p-4 rounded-lg border border-border hover:border-primary/50 hover:bg-muted/50 text-left transition cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
-							>
-								<span className="flex items-center gap-2">
-									<FileJson className="w-5 h-5 text-primary shrink-0" />
-									<span className="text-sm font-medium">
-										Settings
-									</span>
-								</span>
-								<span className="text-xs text-muted-foreground">
-									Profiles, root folders, and app settings in
-									a portable file. Importable on any Kinora
-									instance.
-								</span>
-								<span className="flex items-center gap-1.5 text-xs text-primary">
-									{downloading ===
-									"/admin/export/settings" ? (
-										<>
-											<Loader2 className="w-3.5 h-3.5 animate-spin" />
-											Preparing...
-										</>
-									) : (
-										<>
-											<Download className="w-3.5 h-3.5" />
-											Download .json
-										</>
-									)}
-								</span>
-							</button>
-						</div>
-
-						<div className="mt-5 pt-5 border-t border-border">
-							<div className="flex items-center gap-2 mb-1">
-								<Upload className="w-4 h-4 text-muted-foreground" />
-								<h3 className="text-sm font-semibold">
-									Restore / Import
-								</h3>
-							</div>
-							<p className="text-xs text-muted-foreground mb-4">
-								Restore from a backup created above. Restoring
-								overwrites current data, so it asks for
-								confirmation before running.
-							</p>
-
-							{/* Step 1: what to restore */}
-							<div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-								<button
-									onClick={() => {
-										setImportKind("database");
-										setImportFile(null);
-										setImportConfirm(false);
-										setImportMessage(null);
-									}}
-									className={`flex items-start gap-3 p-4 rounded-lg border text-left transition cursor-pointer ${
-										importKind === "database"
-											? "border-primary bg-primary/10"
-											: "border-border hover:border-primary/50 hover:bg-muted/50"
-									}`}
-								>
-									<Database className="w-5 h-5 text-primary mt-0.5 shrink-0" />
-									<span>
-										<span className="block text-sm font-medium">
-											Database (.sql)
-										</span>
-										<span className="block text-xs text-muted-foreground mt-1">
-											Full restore of every table from a
-											database dump. Replaces all current
-											data.
-										</span>
-									</span>
-								</button>
-								<button
-									onClick={() => {
-										setImportKind("settings");
-										setImportFile(null);
-										setImportConfirm(false);
-										setImportMessage(null);
-									}}
-									className={`flex items-start gap-3 p-4 rounded-lg border text-left transition cursor-pointer ${
-										importKind === "settings"
-											? "border-primary bg-primary/10"
-											: "border-border hover:border-primary/50 hover:bg-muted/50"
-									}`}
-								>
-									<FileJson className="w-5 h-5 text-primary mt-0.5 shrink-0" />
-									<span>
-										<span className="block text-sm font-medium">
-											Settings (.json)
-										</span>
-										<span className="block text-xs text-muted-foreground mt-1">
-											Profiles, root folders, and app
-											settings. Updates matching entries,
-											leaves everything else untouched.
-										</span>
-									</span>
-								</button>
-							</div>
-
-							{/* Step 2: pick the file */}
-							{importKind && (
-								<div className="mt-3">
-									<FilePicker
-										accept={
-											importKind === "database"
-												? ".sql"
-												: ".json"
-										}
-										file={importFile}
-										placeholder={
-											importKind === "database"
-												? "Choose a .sql dump file"
-												: "Choose a settings .json file"
-										}
-										onFile={(file) => {
-											setImportFile(file);
-											setImportConfirm(false);
-											setImportMessage(null);
-										}}
-									/>
-								</div>
-							)}
-
-							{/* Step 3: confirm and run */}
-							{importKind && importFile && (
-								<div className="mt-3 p-4 rounded-lg border border-yellow-500/40 bg-yellow-500/10">
-									<div className="flex items-start gap-3">
-										<AlertTriangle className="w-4 h-4 text-yellow-500 mt-0.5 shrink-0" />
-										<div className="flex-1">
-											<p className="text-sm text-yellow-600 dark:text-yellow-400 font-medium">
-												This overwrites current{" "}
-												{importKind === "database"
-													? "data"
-													: "settings"}{" "}
-												and cannot be undone.
-											</p>
-											<label className="flex items-center gap-2 mt-2 text-sm cursor-pointer">
-												<input
-													type="checkbox"
-													checked={importConfirm}
-													onChange={(e) =>
-														setImportConfirm(
-															e.target.checked,
-														)
-													}
-												/>
-												I understand, proceed with the
-												restore.
-											</label>
-											<div className="flex items-center gap-2 mt-3">
-												<button
-													onClick={runImport}
-													disabled={
-														!importConfirm ||
-														importBusy
-													}
-													className="flex items-center gap-2 px-4 py-2 bg-destructive text-destructive-foreground rounded-lg hover:opacity-90 transition text-sm cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-												>
-													{importBusy ? (
-														<Loader2 className="w-4 h-4 animate-spin" />
-													) : (
-														<Upload className="w-4 h-4" />
-													)}
-													Restore now
-												</button>
-												<button
-													onClick={() => {
-														setImportKind(null);
-														setImportFile(null);
-														setImportConfirm(false);
-														setImportMessage(null);
-													}}
-													disabled={importBusy}
-													className="px-3 py-2 text-sm text-muted-foreground hover:bg-muted rounded-lg transition cursor-pointer disabled:opacity-50"
-												>
-													Cancel
-												</button>
-											</div>
-										</div>
-									</div>
-								</div>
-							)}
-							{importMessage && (
-								<p className="mt-3 text-sm text-muted-foreground break-words">
-									{importMessage}
-								</p>
-							)}
-						</div>
+						<BackupsCard />
 					</section>
 				)}
 			</div>

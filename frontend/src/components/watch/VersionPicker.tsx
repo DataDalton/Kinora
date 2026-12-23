@@ -51,6 +51,7 @@ export function useVersionChoice(
 		staleTime: 60_000,
 	});
 	const save = useMutation({
+		meta: { inlineError: true },
 		mutationFn: (fileId: number | null) =>
 			saveVersionChoice(mediaType, mediaId, fileId),
 		onSuccess: () => {

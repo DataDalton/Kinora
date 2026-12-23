@@ -25,10 +25,18 @@ object MediaTypes {
 /** Saved progress of an item in seconds. */
 @Serializable
 data class CardProgress(val position: Double, val duration: Double, val watched: Boolean) {
-    /** Share watched from 0 to 1, or null when nothing worth showing is saved. */
-    fun fraction(): Float? {
-        if (watched || duration <= 0.0 || position <= 0.0) return null
-        return (position / duration).coerceIn(0.0, 1.0).toFloat()
+    /**
+     * True when playback continues at the position, the rule of the server's resumeFrom. A watched
+     * movie or episode keeps its watched mark and still continues while it is played again.
+     */
+    val resumable: Boolean get() = duration > 0 && position >= MIN_RESUME_SECONDS && position < duration * WATCHED_FRACTION
+
+    /** Share played from 0 to 1, or null when there is nothing to continue. */
+    fun fraction(): Float? = if (resumable) (position / duration).toFloat() else null
+
+    companion object {
+        private const val MIN_RESUME_SECONDS = 60.0
+        private const val WATCHED_FRACTION = 0.9
     }
 }
 
@@ -243,6 +251,8 @@ data class WatchDetail(
     val artist: String? = null,
     val progress: CardProgress? = null,
     val next: WatchNext? = null,
+    // The first episode of a series with nothing left to watch. Absent from older servers.
+    val again: WatchNext? = null,
     val collections: List<CollectionRef> = emptyList(),
     val playable: Boolean = true,
     val inLibrary: Boolean = true,

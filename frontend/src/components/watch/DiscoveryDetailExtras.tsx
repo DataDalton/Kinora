@@ -72,6 +72,7 @@ function CatchupPlanner({
 		});
 	};
 	const save = useMutation({
+		meta: { inlineError: true },
 		mutationFn: () =>
 			saveCatchupPlan(
 				seriesType,
@@ -81,6 +82,7 @@ function CatchupPlanner({
 		onSuccess: (next) => refresh(next),
 	});
 	const remove = useMutation({
+		meta: { inlineError: true },
 		mutationFn: () => removeCatchupPlan(seriesType, seriesId),
 		onSuccess: () => refresh(),
 	});

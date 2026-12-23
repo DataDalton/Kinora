@@ -1,14 +1,12 @@
 """
-One encrypted backup of the mesh key, its meshes and the settings, under one password.
+An encrypted copy of the settings, kept by members of private meshes under one password.
 
-The owner makes a backup on this instance with a password only the owner knows. Kinora reads
+The owner makes the copy on this instance with a password only the owner knows. Kinora reads
 the settings in BACKUP_TABLES, leaves every secret out, compresses them, and encrypts them here
 with AES-256-GCM under a key derived from the password with Argon2id, see keys. The password is
-never stored or sent. One backup makes two texts under the same password and serial:
-- the backup file the owner keeps, which always holds the mesh key with its meshes and member
-  addresses, see keys.backupPayload, and the settings
-- the copy members of private meshes hold, with the settings, and the mesh key only when
-  backup_include_key is on
+never stored or sent. The copy also holds the mesh key with its meshes and member addresses when
+backup_include_key is on, see keys.backupPayload. A full backup of this instance is made by
+services.database_backup and is separate from this copy.
 Members only ever hold the ciphertext, and the header they can read names only the owner key,
 the serial and the derivation settings, all authenticated with the ciphertext.
 
@@ -32,11 +30,10 @@ Holding. A member with backuphold on holds at most one backup per member key, up
 BACKUP_MAX_BLOB characters each and backup_hold_cap_kb in all. It deletes a member's backup when
 that member asks, leaves or is removed, when it expires, and when holding is turned off.
 
-Restore is one flow. importBackup opens the backup file with its password. On an instance in no
-mesh it installs the mesh key from the file, queues a reconnect to each of its meshes and asks
-the members for their copy, which is newer than the file when a backup was made after it. A
-member can also save the copy it holds as a file and hand it over, and that file is opened the
-same way. Then preview shows every setting the newest copy would add or change, and restore
+Restore. The mesh node fetches the copy back from a connected member, see requestFetch. A member
+can also save the copy it holds as a file and hand it over, which importBackup opens with its
+password. On an instance in no mesh it installs the mesh key when the file holds one, queues a
+reconnect to each of its meshes and asks the members for their copy, which may be newer. Then preview shows every setting the newest copy would add or change, and restore
 applies exactly that only after confirmation. It never deletes anything, and rows and columns the
 backup does not hold stay as they are.
 
@@ -380,9 +377,8 @@ def digest(text: str) -> str:
 
 async def createBackup(conn: asyncpg.Connection, identity: Any, password: str) -> Dict[str, Any]:
     """
-    Make the backup file the owner keeps and the copy members hold, in place of the previous
-    copy. Both are encrypted under the password and share one serial, so a restore can tell
-    whether members hold a newer copy than a file. Returns the file with its name and sizes.
+    Make the copy members hold, encrypted under the password, in place of the previous one.
+    Returns its serial and size, how many rows it holds and whether it holds the mesh key.
     """
     if identity is None:
         raise BackupError("This instance has no mesh key yet. Create or join a mesh first")
@@ -390,18 +386,13 @@ async def createBackup(conn: asyncpg.Connection, identity: Any, password: str) -
         raise BackupError(f"Use a password of at least {MIN_PASSWORD_LENGTH} characters")
     includeKey = bool(await conn.fetchval("SELECT backup_include_key FROM mesh_settings WHERE id = 1"))
     tables = await collectSettings(conn)
-    keyPayload = await keys.backupPayload(conn, identity)
+    keyPayload = await keys.backupPayload(conn, identity) if includeKey else None
     serial = int(time.time() * 1000)
-    fileText = await asyncio.to_thread(
+    text = await asyncio.to_thread(
         encrypt, {"tables": tables, "identity": keyPayload}, identity.publicKey, password, serial
     )
-    if len(fileText) > protocol.BACKUP_MAX_BLOB:
-        raise BackupError("The settings are too large for a backup")
-    copyText = fileText
-    if not includeKey:
-        copyText = await asyncio.to_thread(
-            encrypt, {"tables": tables, "identity": None}, identity.publicKey, password, serial
-        )
+    if len(text) > protocol.BACKUP_MAX_BLOB:
+        raise BackupError("The settings are too large for friends to keep")
     async with conn.transaction():
         await conn.execute(
             """
@@ -411,8 +402,8 @@ async def createBackup(conn: asyncpg.Connection, identity: Any, password: str) -
                 includes_key = EXCLUDED.includes_key, created_at = (NOW() AT TIME ZONE 'UTC')
             """,
             serial,
-            copyText,
-            digest(copyText),
+            text,
+            digest(text),
             includeKey,
         )
         from app.services.mesh import membership
@@ -421,15 +412,12 @@ async def createBackup(conn: asyncpg.Connection, identity: Any, password: str) -
             conn,
             None,
             "system",
-            "Made an encrypted backup of the mesh key and settings, with a copy for members"
-            + (" that holds the mesh key" if includeKey else " that leaves the key out"),
+            "Made an encrypted copy of the settings for members"
+            + (" that holds the mesh key" if includeKey else " that leaves the mesh key out"),
         )
     return {
-        "filename": f"kinora-backup-{identity.publicKey[:8]}-{serial}.json",
-        "backup": fileText,
         "serial": serial,
-        "size": len(copyText),
-        "file_size": len(fileText),
+        "size": len(text),
         "rows": sum(len(v) for v in tables.values()),
         "includes_key": includeKey,
     }

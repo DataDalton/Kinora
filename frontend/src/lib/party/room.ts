@@ -8,7 +8,9 @@
 // SYNC_TICK_MS. Changes the room makes to the media itself are marked, so their media events
 // are not sent back to the party as the viewer's own. A media event counts as the viewer's
 // only within USER_INPUT_WINDOW_MS of a click, tap or key press, so the player's own start
-// position seek or a stream reload never steers the party. The element's autoplay is turned
+// position seek or a stream reload never steers the party. Media keys, headsets and commands
+// from other devices call noteUserInput, and play and pause in the browser's picture in picture
+// window, which has no input events of its own, always count. The element's autoplay is turned
 // off while attached, since the room decides when it plays.
 //
 // The host moves the party from item to item. party_moved names the new item with its state,
@@ -208,7 +210,8 @@ export class PartyRoom {
 		}
 	}
 
-	// Marks that the viewer just clicked, tapped or pressed a key. Public for tests.
+	// Marks that the viewer just clicked, tapped or pressed a key, or used a control outside the
+	// page such as a media key.
 	noteUserInput(): void {
 		this.lastInputAt = this.now();
 	}
@@ -577,7 +580,14 @@ export class PartyRoom {
 		const media = this.media;
 		if (!media || this.view.ended) return;
 		if (this.isOwn(event)) return;
-		if (this.now() - this.lastInputAt > USER_INPUT_WINDOW_MS) {
+		const inPictureInPicture =
+			(event === "play" || event === "pause") &&
+			typeof document !== "undefined" &&
+			document.pictureInPictureElement === media;
+		if (
+			!inPictureInPicture &&
+			this.now() - this.lastInputAt > USER_INPUT_WINDOW_MS
+		) {
 			// Not the viewer's doing, so the player goes back to the party.
 			if (event !== "ratechange") this.applyState(true);
 			return;

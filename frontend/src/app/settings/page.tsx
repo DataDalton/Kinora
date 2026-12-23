@@ -1,13 +1,7 @@
 "use client";
 
-import {
-	Suspense,
-	startTransition,
-	useCallback,
-	useMemo,
-	useState,
-} from "react";
-import { useSearchParams } from "next/navigation";
+import { Suspense, useCallback, useMemo, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import dynamic from "next/dynamic";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
@@ -40,11 +34,9 @@ import {
 	PermissionGroupUpdate,
 } from "@/types/permission";
 import { apiErrorMessage } from "@/lib/apiError";
+import { finishSetupIfReady } from "@/lib/api/setup";
 
 // Only one section shows at a time, so each section's code loads when it is opened.
-const AuthProvidersSection = dynamic(
-	() => import("@/components/AuthProvidersSection"),
-);
 const OIDCProvidersManagement = dynamic(
 	() => import("@/components/OIDCProvidersManagement"),
 );
@@ -194,7 +186,6 @@ type SettingsSection =
 	| "users"
 	| "permission-groups"
 	| "registration"
-	| "authentication"
 	| "oidc-providers"
 	| "forward-auth"
 	| "download-clients"
@@ -218,22 +209,12 @@ type SettingsSection =
 	| "tv-app"
 	| "network";
 
-// Sections other pages link to with /settings?section=<id>.
-const LINKABLE_SECTIONS: SettingsSection[] = [
-	"trusted-uploaders",
-	"jellyfin",
-	"jellyfin-import",
-	"indexers",
-	"blocklist",
-	"mesh",
-	"streaming",
-	"compute-pool",
-	"media-analysis",
-	"clips-sharing",
-	"watch-parties",
-	"tv-app",
-	"network",
-];
+interface ConfirmDialogState {
+	title: string;
+	message: string;
+	confirmText: string;
+	onConfirm: () => void;
+}
 
 // System settings that have their own section, left out of the System list so each shows in
 // one place. Registration has its switch under Authentication and Security.
@@ -254,27 +235,17 @@ export default function SettingsPage() {
 }
 
 function SettingsPageContent() {
+	const router = useRouter();
 	const searchParams = useSearchParams();
 	const queryClient = useQueryClient();
-	const { hasPermission } = usePermissions();
+	const {
+		hasPermission,
+		isAdmin,
+		loading: permissionsLoading,
+		user: currentUser,
+	} = usePermissions();
 	const [editingKey, setEditingKey] = useState<string | null>(null);
 	const [editValue, setEditValue] = useState("");
-	// Opens the section named in ?section= when another page links here.
-	const [selectedSection, setSelectedSection] = useState<SettingsSection>(
-		() => {
-			const requested = searchParams.get("section") as SettingsSection;
-			return LINKABLE_SECTIONS.includes(requested) ? requested : "users";
-		},
-	);
-	// Each section's code loads the first time it opens. A transition keeps the open section on
-	// screen until that code arrives, where the page's Suspense boundary would otherwise replace
-	// the whole page with its empty fallback.
-	const openSection = useCallback((section: SettingsSection) => {
-		startTransition(() => setSelectedSection(section));
-	}, []);
-	// Follows a link to another section, such as from the Mesh tabs to Indexers. The section
-	// last named in the address is kept, so a change to it opens the new section once.
-	const requestedSection = searchParams.get("section") as SettingsSection;
 	// Scrolls the sidebar, which scrolls on its own, so the open section's button is in view,
 	// such as after a link to a section near the bottom of the list.
 	const showInSidebar = useCallback((button: HTMLButtonElement | null) => {
@@ -289,12 +260,6 @@ function SettingsPageContent() {
 			sidebar.scrollTop =
 				top - (sidebar.clientHeight - button.offsetHeight) / 2;
 	}, []);
-	const [followedSection, setFollowedSection] = useState(requestedSection);
-	if (requestedSection !== followedSection) {
-		setFollowedSection(requestedSection);
-		if (LINKABLE_SECTIONS.includes(requestedSection))
-			setSelectedSection(requestedSection);
-	}
 	const [editingClientId, setEditingClientId] = useState<number | null>(null);
 	const [editingClient, setEditingClient] = useState<
 		Partial<DownloadClient> & { password?: string }
@@ -312,6 +277,7 @@ function SettingsPageContent() {
 
 	// User management state
 	const [showCreateUserModal, setShowCreateUserModal] = useState(false);
+	const [inviteDialogOpen, setInviteDialogOpen] = useState(false);
 	const [showEditUserModal, setShowEditUserModal] = useState(false);
 	const [showResetPasswordModal, setShowResetPasswordModal] = useState(false);
 	// The reset link made for the user in the reset dialog, shown once.
@@ -361,12 +327,8 @@ function SettingsPageContent() {
 	}>({ displayName: "", description: "", color: "", permissionNames: [] });
 
 	const toast = useToast();
-	const [confirmDialog, setConfirmDialog] = useState<{
-		isOpen: boolean;
-		title: string;
-		message: string;
-		onConfirm: () => void;
-	}>({ isOpen: false, title: "", message: "", onConfirm: () => {} });
+	const [confirmDialog, setConfirmDialog] =
+		useState<ConfirmDialogState | null>(null);
 
 	const { data: settingsGroups, isLoading } = useQuery<SettingsGroup[]>({
 		queryKey: ["settings"],
@@ -465,6 +427,10 @@ function SettingsPageContent() {
 	}, [allPermissions]);
 
 	const initializeDefaultsMutation = useMutation({
+		meta: {
+			successMessage: "Default settings added",
+			errorTitle: "Couldn't add the default settings",
+		},
 		mutationFn: async () => {
 			const response = await api.post("/settings/initialize-defaults");
 			return response.data;
@@ -474,19 +440,37 @@ function SettingsPageContent() {
 		},
 	});
 
+	const finishSetup = useMutation({
+		meta: { errorTitle: "Couldn't finish setup" },
+		mutationFn: () => finishSetupIfReady(queryClient),
+		onSuccess: (finished) => {
+			if (finished) toast.success("Setup finished");
+		},
+	});
+
 	const updateSettingMutation = useMutation({
+		meta: {
+			successMessage: "Setting saved",
+			errorTitle: "Couldn't save the setting",
+		},
 		mutationFn: async ({ key, value }: { key: string; value: string }) => {
 			const response = await api.put(`/settings/${key}`, { value });
 			return response.data;
 		},
-		onSuccess: () => {
+		onSuccess: (_data, { key }) => {
 			queryClient.invalidateQueries({ queryKey: ["settings"] });
 			setEditingKey(null);
 			setEditValue("");
+			// The TMDB key is the step most often left for later in the setup wizard.
+			if (key === "tmdb_api_key" && isAdmin) finishSetup.mutate();
 		},
 	});
 
 	const deleteSettingMutation = useMutation({
+		meta: {
+			successMessage: "Setting reset",
+			errorTitle: "Couldn't reset the setting",
+		},
 		mutationFn: async (key: string) => {
 			const response = await api.delete(`/settings/${key}`);
 			return response.data;
@@ -497,6 +481,10 @@ function SettingsPageContent() {
 	});
 
 	const updateDownloadClientMutation = useMutation({
+		meta: {
+			successMessage: "Download client saved",
+			errorTitle: "Couldn't save the download client",
+		},
 		mutationFn: async ({
 			id,
 			data,
@@ -656,11 +644,12 @@ function SettingsPageContent() {
 			const response = await api.put(`/users/${id}/toggle-active`);
 			return response.data;
 		},
-		onSuccess: () => {
+		onSuccess: (user: AppUser) => {
 			queryClient.invalidateQueries({ queryKey: ["users"] });
+			toast.success(user.isActive ? "User enabled" : "User disabled");
 		},
 		onError: (error: any) => {
-			toast.error("Couldn't toggle user status", {
+			toast.error("Couldn't change the user's access", {
 				description: getErrorDetail(error),
 			});
 		},
@@ -768,18 +757,13 @@ function SettingsPageContent() {
 
 	const handleReset = (key: string) => {
 		setConfirmDialog({
-			isOpen: true,
 			title: "Reset Setting",
+			confirmText: "Reset",
 			message:
-				"Reset this setting to default? This action cannot be undone.",
+				"Reset this setting to its default? The value saved now is removed.",
 			onConfirm: () => {
 				deleteSettingMutation.mutate(key);
-				setConfirmDialog({
-					isOpen: false,
-					title: "",
-					message: "",
-					onConfirm: () => {},
-				});
+				setConfirmDialog(null);
 			},
 		});
 	};
@@ -856,7 +840,7 @@ function SettingsPageContent() {
 		disabled: updateGroupMutation.isPending,
 	});
 
-	if (isLoading) {
+	if (isLoading || permissionsLoading) {
 		return (
 			<div className="min-h-screen">
 				{/* Header Section */}
@@ -889,17 +873,29 @@ function SettingsPageContent() {
 
 	const handleDeleteUser = (user: AppUser) => {
 		setConfirmDialog({
-			isOpen: true,
 			title: "Delete User",
+			confirmText: "Delete",
 			message: `Are you sure you want to delete user "${user.username}"? This action cannot be undone.`,
 			onConfirm: () => {
 				deleteUserMutation.mutate(user.id);
-				setConfirmDialog({
-					isOpen: false,
-					title: "",
-					message: "",
-					onConfirm: () => {},
-				});
+				setConfirmDialog(null);
+			},
+		});
+	};
+
+	// Enabling an account takes nothing away, so only disabling asks first.
+	const handleToggleUser = (user: AppUser) => {
+		if (!user.isActive) {
+			toggleUserActiveMutation.mutate(user.id);
+			return;
+		}
+		setConfirmDialog({
+			title: "Disable User",
+			message: `Disable "${user.username}"? They lose access on every device until the account is enabled again. Their watch history and settings are kept.`,
+			confirmText: "Disable",
+			onConfirm: () => {
+				toggleUserActiveMutation.mutate(user.id);
+				setConfirmDialog(null);
 			},
 		});
 	};
@@ -928,17 +924,12 @@ function SettingsPageContent() {
 			users?.filter((u) => u.groups?.some((g) => g.id === group.id)) ||
 			[];
 		setConfirmDialog({
-			isOpen: true,
 			title: "Delete Permission Group",
+			confirmText: "Delete",
 			message: `Are you sure you want to delete "${group.displayName}"?${affectedUsers.length > 0 ? ` ${affectedUsers.length} user(s) will lose this group.` : ""} This action cannot be undone.`,
 			onConfirm: () => {
 				deleteGroupMutation.mutate(group.id);
-				setConfirmDialog({
-					isOpen: false,
-					title: "",
-					message: "",
-					onConfirm: () => {},
-				});
+				setConfirmDialog(null);
 			},
 		});
 	};
@@ -988,11 +979,6 @@ function SettingsPageContent() {
 							},
 						]
 					: []),
-				{
-					id: "authentication" as SettingsSection,
-					name: "Linked Providers",
-					count: 0,
-				},
 				{
 					id: "oidc-providers" as SettingsSection,
 					name: "OIDC Providers",
@@ -1171,6 +1157,18 @@ function SettingsPageContent() {
 		},
 	];
 
+	// The open section is the one named in the address, so a reload, the back button and a link
+	// from another page all open it. One this account cannot see opens the first section.
+	const requestedSection = searchParams.get("section");
+	const selectedSection: SettingsSection =
+		categories
+			.flatMap((category) => category.sections)
+			.find((section) => section.id === requestedSection)?.id ?? "users";
+	const openSection = (section: SettingsSection) => {
+		if (section === selectedSection) return;
+		router.push(`/settings?section=${section}`, { scroll: false });
+	};
+
 	return (
 		<div className="min-h-screen bg-background">
 			<div className="flex">
@@ -1281,18 +1279,28 @@ function SettingsPageContent() {
 							/>
 							<div className="px-6 py-8">
 								<div>
-									<div className="mb-6 flex justify-between items-center">
+									<div className="mb-6 flex flex-wrap justify-between items-center gap-3">
 										<h2 className="text-xl font-bold">
 											Users
 										</h2>
-										<button
-											onClick={() =>
-												setShowCreateUserModal(true)
-											}
-											className="px-6 py-3 bg-primary text-primary-foreground rounded-lg hover:opacity-90 transition cursor-pointer"
-										>
-											Create New User
-										</button>
+										<div className="flex gap-3">
+											<button
+												onClick={() =>
+													setInviteDialogOpen(true)
+												}
+												className="px-6 py-3 border border-border bg-card text-card-foreground rounded-lg hover:bg-muted transition cursor-pointer"
+											>
+												Invite User
+											</button>
+											<button
+												onClick={() =>
+													setShowCreateUserModal(true)
+												}
+												className="px-6 py-3 bg-primary text-primary-foreground rounded-lg hover:opacity-90 transition cursor-pointer"
+											>
+												Create New User
+											</button>
+										</div>
 									</div>
 
 									{users && users.length > 0 ? (
@@ -1366,26 +1374,17 @@ function SettingsPageContent() {
 																</div>
 															</td>
 															<td className="px-6 py-4 whitespace-nowrap">
-																<button
-																	onClick={() =>
-																		toggleUserActiveMutation.mutate(
-																			user.id,
-																		)
-																	}
-																	className="cursor-pointer"
+																<span
+																	className={`px-3 py-1 rounded-full text-xs font-medium ${
+																		user.isActive
+																			? "bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200"
+																			: "bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200"
+																	}`}
 																>
-																	<span
-																		className={`px-3 py-1 rounded-full text-xs font-medium ${
-																			user.isActive
-																				? "bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200"
-																				: "bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200"
-																		}`}
-																	>
-																		{user.isActive
-																			? "Active"
-																			: "Inactive"}
-																	</span>
-																</button>
+																	{user.isActive
+																		? "Active"
+																		: "Inactive"}
+																</span>
 															</td>
 															<td className="px-6 py-4 whitespace-nowrap text-sm text-muted-foreground">
 																{new Date(
@@ -1393,7 +1392,7 @@ function SettingsPageContent() {
 																).toLocaleDateString()}
 															</td>
 															<td className="px-6 py-4 whitespace-nowrap text-right text-sm">
-																<div className="flex items-center justify-end gap-2">
+																<div className="flex flex-wrap items-center justify-end gap-2">
 																	<button
 																		onClick={() =>
 																			handleEditUser(
@@ -1404,6 +1403,24 @@ function SettingsPageContent() {
 																	>
 																		Edit
 																	</button>
+																	{user.id !==
+																		currentUser?.id && (
+																		<button
+																			onClick={() =>
+																				handleToggleUser(
+																					user,
+																				)
+																			}
+																			disabled={
+																				toggleUserActiveMutation.isPending
+																			}
+																			className="px-3 py-1 bg-secondary text-secondary-foreground rounded hover:opacity-90 transition cursor-pointer disabled:opacity-50"
+																		>
+																			{user.isActive
+																				? "Disable"
+																				: "Enable"}
+																		</button>
+																	)}
 																	<button
 																		onClick={() =>
 																			handleResetPassword(
@@ -1439,6 +1456,10 @@ function SettingsPageContent() {
 									)}
 									<UserInvitesCard
 										groups={permissionGroups ?? []}
+										dialogOpen={inviteDialogOpen}
+										onDialogClose={() =>
+											setInviteDialogOpen(false)
+										}
 									/>
 								</div>
 							</div>
@@ -1581,24 +1602,6 @@ function SettingsPageContent() {
 							<div className="px-6 py-8">
 								<div>
 									<RegistrationSettings />
-								</div>
-							</div>
-						</div>
-					)}
-
-					{selectedSection === "authentication" && (
-						<div>
-							<PageHeader
-								width="wide"
-								title="Linked Providers"
-								description="Manage linked authentication providers"
-								gradientFrom="indigo-600/10"
-								gradientVia="blue-600/10"
-								gradientTo="cyan-600/10"
-							/>
-							<div className="px-6 py-8">
-								<div>
-									<AuthProvidersSection />
 								</div>
 							</div>
 						</div>
@@ -3266,24 +3269,18 @@ function SettingsPageContent() {
 				</div>
 			)}
 
-			{/* Confirm Dialog */}
-			<ConfirmModal
-				isOpen={confirmDialog.isOpen}
-				title={confirmDialog.title}
-				message={confirmDialog.message}
-				confirmText="Delete"
-				cancelText="Cancel"
-				variant="danger"
-				onConfirm={confirmDialog.onConfirm}
-				onCancel={() =>
-					setConfirmDialog({
-						isOpen: false,
-						title: "",
-						message: "",
-						onConfirm: () => {},
-					})
-				}
-			/>
+			{confirmDialog && (
+				<ConfirmModal
+					isOpen
+					title={confirmDialog.title}
+					message={confirmDialog.message}
+					confirmText={confirmDialog.confirmText}
+					cancelText="Cancel"
+					variant="danger"
+					onConfirm={confirmDialog.onConfirm}
+					onCancel={() => setConfirmDialog(null)}
+				/>
+			)}
 		</div>
 	);
 }

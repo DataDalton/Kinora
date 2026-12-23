@@ -18,6 +18,19 @@ export const PAUSED_REPORT_INTERVAL_MS = 60_000;
 export const PLAYBACK_LIMIT_MESSAGE =
 	"Playback stopped because this profile reached its watch time limit.";
 
+// Where playback is. Until a stream has loaded its element says 0, so the position the session
+// starts at stands in for it, or a stream that never loads would overwrite the saved one.
+export function mediaPosition(
+	media: HTMLMediaElement,
+	startPosition = 0,
+): number {
+	if (!Number.isFinite(media.currentTime)) return startPosition;
+	const loading =
+		media.currentTime === 0 &&
+		media.readyState < HTMLMediaElement.HAVE_CURRENT_DATA;
+	return loading ? startPosition : media.currentTime;
+}
+
 export interface SessionReporterOptions {
 	// Called once when the server ends the session because of the profile's watch limits,
 	// after the media is paused, with the reason to show.
@@ -43,7 +56,11 @@ export interface SessionReporter {
 // reason is shown with window.alert.
 export function startSessionReporting(
 	media: HTMLMediaElement,
-	session: { playSessionId: string; streamUrl: string },
+	session: {
+		playSessionId: string;
+		streamUrl: string;
+		startPosition?: number;
+	},
 	options: SessionReporterOptions = {},
 ): SessionReporter {
 	const { playSessionId } = session;
@@ -54,8 +71,7 @@ export function startSessionReporting(
 	// server first would end the session and the report behind it would find it gone.
 	let inFlight: Promise<unknown> = Promise.resolve();
 
-	const position = () =>
-		Number.isFinite(media.currentTime) ? media.currentTime : 0;
+	const position = () => mediaPosition(media, session.startPosition);
 
 	const report = (extra: Partial<ProgressReport> = {}) => {
 		if (stopped) return;

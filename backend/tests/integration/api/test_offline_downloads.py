@@ -374,6 +374,38 @@ async def test_converted_download_prepares_serves_licences_and_syncs(client, use
     ).json()
     assert skipped["results"][0]["reason"] == "signedOut"
 
+    # Signing in again on the device takes its downloads over to the new session.
+    stranger = await users("dl-stranger")
+    strangerTokens = await login(client, stranger)
+    refused = await client.post("/offline/licences", json={"licences": [licence]}, headers=bearer(strangerTokens))
+    assert refused.json()["results"][0]["refusal"] == "signedOut"
+    again = await login(client, user)
+    renewed = (await client.post("/offline/licences", json={"licences": [licence]}, headers=bearer(again))).json()
+    assert licences.readLicence(renewed["results"][0]["licence"])["s"] == sidOf(again)
+    listed = (await client.get("/offline/downloads", headers=bearer(again))).json()
+    assert listed["devices"][0]["current"] and listed["devices"][0]["downloads"][0]["id"] == downloadId
+
+
+async def test_a_device_away_for_longer_than_a_sign_in_lasts_keeps_its_downloads(client, users, library, pool, stream):
+    service, _streamClient = stream
+    user = await users("dl-away")
+    tokens = await login(client, user)
+    target = {"kind": "item", "mediaType": "movie", "mediaId": library["movieId"]}
+    created = await download(client, tokens, target, "720p")
+    downloadId = created.json()["downloads"][0]["id"]
+    await prepareAll(pool, service)
+    licence = (await client.get(f"/offline/downloads/{downloadId}", headers=bearer(tokens))).json()["licence"]
+    await pool.execute(
+        "UPDATE user_sessions SET last_seen_at = NOW() - interval '10 days' WHERE id = $1::uuid", sidOf(tokens)
+    )
+    # Signing in on another device clears out old sessions, but not one that has downloads.
+    await login(client, user)
+    report = {"licence": licence, "position": 2.0, "recordedAt": time.time() - 8 * 24 * 3600}
+    synced = (await client.post("/offline/progress", json={"reports": [report]})).json()
+    assert synced["results"][0]["applied"], synced
+    renewed = (await client.post("/offline/licences", json={"licences": [licence]})).json()
+    assert renewed["results"][0].get("licence"), renewed
+
 
 async def test_losing_the_permission_or_the_download_refuses_the_licence(client, users, library, pool, stream):
     service, streamClient = stream

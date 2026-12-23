@@ -109,6 +109,7 @@ function ClipCard({
 		staleTime: 5 * 60_000,
 	});
 	const link = useMutation({
+		meta: { inlineError: true },
 		mutationFn: () => openClipLink(clip.id, hours),
 		onSuccess: async (updated) => {
 			refresh();
@@ -124,6 +125,7 @@ function ClipCard({
 		},
 	});
 	const endLink = useMutation({
+		meta: { inlineError: true },
 		mutationFn: () => closeClipLink(clip.id),
 		onSuccess: () => {
 			setCopied(false);
@@ -131,14 +133,17 @@ function ClipCard({
 		},
 	});
 	const share = useMutation({
+		meta: { inlineError: true },
 		mutationFn: (userId: number) => shareClip(clip.id, userId),
 		onSuccess: refresh,
 	});
 	const unshare = useMutation({
+		meta: { inlineError: true },
 		mutationFn: (userId: number) => unshareClip(clip.id, userId),
 		onSuccess: refresh,
 	});
 	const remove = useMutation({
+		meta: { inlineError: true },
 		mutationFn: () => deleteClip(clip.id),
 		onSuccess: refresh,
 	});

@@ -6,6 +6,7 @@ import com.kinora.tv.core.api.KinoraApi
 import com.kinora.tv.core.model.ArrivingList
 import com.kinora.tv.core.model.Bookmark
 import com.kinora.tv.core.model.BrowseSections
+import com.kinora.tv.core.model.CardProgress
 import com.kinora.tv.core.model.CatchupPlan
 import com.kinora.tv.core.model.ItemAnalysis
 import com.kinora.tv.core.model.LaterAdd
@@ -17,6 +18,7 @@ import com.kinora.tv.core.model.PartialReadiness
 import com.kinora.tv.core.model.PlaybackVersion
 import com.kinora.tv.core.model.PlaybackVersions
 import com.kinora.tv.core.model.PlaylistSummary
+import com.kinora.tv.core.model.SeriesMark
 import com.kinora.tv.core.model.ShowPreferences
 import com.kinora.tv.core.model.SoundtrackAlbum
 import com.kinora.tv.core.model.SoundtrackTitle
@@ -266,6 +268,22 @@ class DetailViewModel(
         }
     }
 
+    /** Marks a series, a season or everything up to an episode in one request, then reads the page again. */
+    private fun markSeries(mark: SeriesMark) {
+        if (state.value.busy) return
+        state.update { it.copy(busy = true, message = null) }
+        viewModelScope.launch {
+            try {
+                api.setSeriesWatched(mark)
+                reload()
+            } catch (error: IOException) {
+                state.update { it.copy(message = describeError(error, "That did not change. Try again.")) }
+            } finally {
+                state.update { it.copy(busy = false) }
+            }
+        }
+    }
+
     /** The person page of a cast or crew member. Anime credits come from AniList, the rest from TMDB. */
     fun openPerson(personId: Long) = send(NavTarget.Person(if (mediaType == MediaTypes.ANIME) "anilist" else "tmdb", personId))
 
@@ -376,7 +394,7 @@ class DetailViewModel(
     /** Plays an episode from its progress. A multi-part episode is one item, and the player opens its next part itself. */
     fun playEpisode(episode: WatchEpisode) {
         if (!episode.playable) return
-        val start = startFor(episode.progress?.watched, episode.progress?.position)
+        val start = startFor(episode.progress)
         send(NavTarget.Play(PlayerRequest(episode.mediaType, episode.id, start)))
     }
 
@@ -485,6 +503,7 @@ class DetailViewModel(
         return when (target) {
             MenuTarget.Title -> DetailActions.titleEntries(detail)
             MenuTarget.Listening -> DetailActions.albumEntries(detail)
+            MenuTarget.Season -> detail.seasons.getOrNull(state.value.seasonIndex)?.let { DetailActions.seasonEntries(detail, it) }.orEmpty()
             is MenuTarget.Episode -> DetailActions.episodeEntries(detail, target.episode)
         }
     }
@@ -511,6 +530,7 @@ class DetailViewModel(
 
             MenuAction.Delete -> state.update { it.copy(dialog = DetailDialog.Delete()) }
             MenuAction.Watched -> episode?.let(::toggleEpisodeWatched)
+            MenuAction.MarkWatched, MenuAction.MarkUnwatched -> entry.mark?.let(::markSeries)
             MenuAction.PlayFromStart -> episode?.let { send(NavTarget.Play(PlayerRequest(it.mediaType, it.id, 0.0))) }
             MenuAction.Version -> episode?.let { openEpisodeVersions(detail, it) }
             MenuAction.Extra -> entry.extra?.let(::playExtra)
@@ -892,22 +912,19 @@ class DetailViewModel(
             return detail.seasons.indexOfFirst { it.seasonNumber > 0 }.coerceAtLeast(0)
         }
 
-        /** Where an item starts. Unfinished progress resumes, a finished item starts over. */
-        fun startFor(watched: Boolean?, position: Double?): Double? = when {
-            watched == true -> 0.0
-            position != null && position > 0 -> position
-            else -> null
-        }
+        /** Where an item starts. Unfinished progress resumes, a finished item starts over, and the server decides without progress. */
+        fun startFor(progress: CardProgress?): Double? = progress?.let { if (it.resumable) it.position else 0.0 }
 
         /**
          * The play buttons in the web order. A movie plays or resumes, and a series plays or
-         * resumes its next episode. Play from start follows either only when there is progress.
+         * resumes its next episode, or plays again once nothing is left. Play from start follows
+         * either only when there is progress.
          */
         fun playActions(detail: WatchDetail): List<PlayAction> {
             if (!detail.playable) return emptyList()
             return when (detail.mediaType) {
                 MediaTypes.MOVIE -> {
-                    val resumeAt = detail.progress?.position?.takeIf { DetailActions.isResumable(detail) }
+                    val resumeAt = DetailActions.resumeAt(detail)
                     if (resumeAt != null) {
                         listOf(
                             PlayAction("Resume from ${formatClock(resumeAt)}", PlayerRequest(MediaTypes.MOVIE, detail.id, resumeAt), true),
@@ -920,11 +937,14 @@ class DetailViewModel(
 
                 MediaTypes.SHOW, MediaTypes.ANIME -> {
                     val next = detail.next
+                    val again = detail.again
                     if (next != null) {
                         val resume = next.resumePosition > 0
                         val label = if (resume) "Resume ${next.title}" else "Play ${next.title}"
                         val play = PlayAction(label, PlayerRequest(next.mediaType, next.id, next.resumePosition), resume)
                         if (resume) listOf(play, PlayAction("Play from start", PlayerRequest(next.mediaType, next.id, 0.0), false)) else listOf(play)
+                    } else if (again != null) {
+                        listOf(PlayAction("Play again", PlayerRequest(again.mediaType, again.id, 0.0), false))
                     } else {
                         val first = detail.seasons.flatMap { it.episodes }.firstOrNull { it.playable } ?: return emptyList()
                         listOf(PlayAction("Play", PlayerRequest(first.mediaType, first.id, 0.0), false))

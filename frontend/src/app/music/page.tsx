@@ -12,6 +12,9 @@ import { usePermissions } from "@/contexts/PermissionContext";
 import BulkSelectionToolbar, {
 	type BulkAction,
 } from "@/components/BulkSelectionToolbar";
+import { LoadError } from "@/components/ListState";
+import { useBulkSelection } from "@/hooks/useBulkSelection";
+import { loadMatchingMusic, type ListParams } from "@/lib/librarySelection";
 import { formatClock } from "@/lib/format";
 import { pageWidthClass, posterGridStyle } from "@/lib/pageLayout";
 import GenreFilter, { useGenreFilter } from "@/components/GenreFilter";
@@ -102,11 +105,9 @@ const TRACK_HIDDEN_ACTIONS: BulkAction[] = [
 	"change-profile",
 ];
 
-type MusicListParams = Record<string, string | number | string[]>;
-
 // One page of a music list. The rows on screen stay while the next search, filter or page
 // loads. A single row, loaded for the total on a tab, never stands in for a whole page.
-function useMusicList(view: MusicView, params: MusicListParams) {
+function useMusicList(view: MusicView, params: ListParams) {
 	return useQuery({
 		queryKey: [view, params],
 		queryFn: async ({ signal }) => {
@@ -140,40 +141,50 @@ export default function MusicPage() {
 	// Chosen genres, all of which must match. They filter artists and albums, tracks carry none.
 	const [genreFilter, changeGenreFilter] = useGenreFilter(() => setPage(1));
 	const genreView = view !== "tracks";
-	const [isSelectionMode, setIsSelectionMode] = useState(false);
+	const {
+		isSelectionMode,
+		selectedIds,
+		setSelectedIds,
+		toggleItem: handleToggleSelection,
+		toggleSelectionMode,
+		leaveSelection,
+	} = useBulkSelection();
 	const [showImportModal, setShowImportModal] = useState(false);
 	const { isAdmin, canManage } = usePermissions();
 	const canBulkManage = canManage("music");
-	const [selectedIds, setSelectedIds] = useState<number[]>([]);
 	const queryClient = useQueryClient();
+
+	// What the search, status and genre filters ask the server for. Tracks carry no genres.
+	const filtersOf = (forView: MusicView): ListParams => {
+		const filters: ListParams = {};
+		if (statusFilter !== "all") filters.status = statusFilter;
+		if (searchTerm) filters.search = searchTerm;
+		if (forView !== "tracks" && genreFilter.length > 0)
+			filters.genre = genreFilter;
+		return filters;
+	};
+	const isFiltered = Object.keys(filtersOf(view)).length > 0;
 
 	// The open view loads one page. The other views load a single row, which is enough
 	// for the total shown on their tab.
-	const listParams = (forView: MusicView) => {
-		const params: Record<string, string | number> =
-			forView === view
-				? { page, limit: PAGE_SIZE }
-				: { page: 1, limit: 1 };
-		if (statusFilter !== "all") params.status = statusFilter;
-		if (searchTerm) params.search = searchTerm;
-		if (forView !== "tracks" && genreFilter.length > 0) {
-			return { ...params, genre: genreFilter };
-		}
-		return params;
-	};
+	const listParams = (forView: MusicView): ListParams => ({
+		...(forView === view
+			? { page, limit: PAGE_SIZE }
+			: { page: 1, limit: 1 }),
+		...filtersOf(forView),
+	});
 
-	const { data: artistsData, isLoading: artistsLoading } = useMusicList(
-		"artists",
-		listParams("artists"),
-	);
-	const { data: albumsData, isLoading: albumsLoading } = useMusicList(
-		"albums",
-		listParams("albums"),
-	);
-	const { data: tracksData, isLoading: tracksLoading } = useMusicList(
-		"tracks",
-		listParams("tracks"),
-	);
+	const artistList = useMusicList("artists", listParams("artists"));
+	const albumList = useMusicList("albums", listParams("albums"));
+	const trackList = useMusicList("tracks", listParams("tracks"));
+	const artistsData = artistList.data;
+	const albumsData = albumList.data;
+	const tracksData = trackList.data;
+	const activeList = {
+		artists: artistList,
+		albums: albumList,
+		tracks: trackList,
+	}[view];
 
 	const getPictureUrl = (artist: Artist) => {
 		return (
@@ -239,12 +250,7 @@ export default function MusicPage() {
 	const filteredAlbums: Album[] = albumsData?.albums || [];
 	const filteredTracks: Track[] = tracksData?.tracks || [];
 
-	const activeData =
-		view === "artists"
-			? artistsData
-			: view === "albums"
-				? albumsData
-				: tracksData;
+	const activeData = activeList.data;
 	const totalItems = activeData?.total || 0;
 	const totalPages = totalItems > 0 ? Math.ceil(totalItems / PAGE_SIZE) : 1;
 	// Items removed elsewhere can leave the current page past the last one.
@@ -257,12 +263,7 @@ export default function MusicPage() {
 		setPage(1);
 	};
 
-	const isLoading =
-		view === "artists"
-			? artistsLoading
-			: view === "albums"
-				? albumsLoading
-				: tracksLoading;
+	const isLoading = activeList.isLoading;
 	const items =
 		view === "artists"
 			? filteredArtists
@@ -270,52 +271,17 @@ export default function MusicPage() {
 				? filteredAlbums
 				: filteredTracks;
 
-	const handleToggleSelection = (itemId: number) => {
-		setSelectedIds((prev) =>
-			prev.includes(itemId)
-				? prev.filter((id) => id !== itemId)
-				: [...prev, itemId],
-		);
-	};
-
-	const handleSelectAll = () => {
-		if (view === "artists") {
-			setSelectedIds(filteredArtists.map((a: Artist) => a.id));
-		} else if (view === "albums") {
-			setSelectedIds(filteredAlbums.map((a: Album) => a.id));
-		} else {
-			setSelectedIds(filteredTracks.map((t: Track) => t.id));
-		}
-	};
-
-	const handleDeselectAll = () => {
-		setSelectedIds([]);
-	};
-
-	const handleSelectionModeToggle = () => {
-		setIsSelectionMode(!isSelectionMode);
-		if (isSelectionMode) {
-			setSelectedIds([]);
-		}
-	};
-
 	const handleOperationComplete = () => {
-		setIsSelectionMode(false);
-		setSelectedIds([]);
+		leaveSelection();
 		queryClient.invalidateQueries({ queryKey: ["artists"] });
 		queryClient.invalidateQueries({ queryKey: ["albums"] });
 		queryClient.invalidateQueries({ queryKey: ["tracks"] });
 	};
 
-	const handleSelectByTag = (ids: number[]) => {
-		setSelectedIds(ids);
-	};
-
 	const handleViewChange = (newView: MusicView) => {
 		setView(newView);
 		setPage(1);
-		setSelectedIds([]);
-		setIsSelectionMode(false);
+		leaveSelection();
 	};
 
 	return (
@@ -472,14 +438,15 @@ export default function MusicPage() {
 										: "track"
 							}
 							selectedIds={selectedIds}
-							totalCount={items.length}
-							onSelectAll={handleSelectAll}
-							onDeselectAll={handleDeselectAll}
-							onSelectionModeToggle={handleSelectionModeToggle}
+							onSelectionChange={setSelectedIds}
+							pageIds={items.map((item) => item.id)}
+							totalCount={totalItems}
+							loadMatching={() =>
+								loadMatchingMusic(view, filtersOf(view))
+							}
+							onSelectionModeToggle={toggleSelectionMode}
 							isSelectionMode={isSelectionMode}
 							onOperationComplete={handleOperationComplete}
-							items={items}
-							onSelectByTag={handleSelectByTag}
 							hiddenActions={
 								view === "tracks" ? TRACK_HIDDEN_ACTIONS : []
 							}
@@ -489,6 +456,19 @@ export default function MusicPage() {
 
 				{isLoading ? (
 					<div className="text-center py-12">Loading {view}...</div>
+				) : activeList.isError && !activeData ? (
+					<LoadError
+						what={`your ${view}`}
+						error={activeList.error}
+						onRetry={() => activeList.refetch()}
+						isRetrying={activeList.isFetching}
+					/>
+				) : items.length === 0 && isFiltered ? (
+					<div className="text-center py-12">
+						<p className="text-muted-foreground">
+							No {view} found matching your search.
+						</p>
+					</div>
 				) : items.length === 0 ? (
 					<div className="text-center py-12">
 						<Music2 className="w-16 h-16 mx-auto mb-4 text-muted-foreground opacity-50" />

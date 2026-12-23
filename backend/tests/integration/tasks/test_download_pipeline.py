@@ -184,7 +184,8 @@ async def test_an_active_download_keeps_its_state_when_recorded_again(pool, movi
 def test_rss_restarts_a_removed_release_of_the_same_hash(fakeClient, wantedMovie, db, monkeypatch):
     db.execute(
         "INSERT INTO download_history (media_id, media_type, torrent_hash, torrent_title, indexer, status, progress, "
-        "completed_at) VALUES (%s, 'movie', %s, 'Old', 'YTS', 'removed', 1.0, NOW())",
+        "completed_at, updated_at) VALUES (%s, 'movie', %s, 'Old', 'YTS', 'removed', 1.0, NOW(), "
+        "NOW() - INTERVAL '1 day')",
         (wantedMovie, MAGNET_HASH),
     )
     installFeed(monkeypatch, [feedRelease("Example.Movie.2021.1080p.WEB-DL.x264-GRP")])
@@ -193,6 +194,20 @@ def test_rss_restarts_a_removed_release_of_the_same_hash(fakeClient, wantedMovie
         "SELECT status, progress, completed_at FROM download_history WHERE torrent_hash = %s", (MAGNET_HASH,)
     ).fetchone()
     assert row == ("downloading", 0, None)
+
+
+@pytest.mark.parametrize("status, age", [("completed", "3 days"), ("removed", "1 hour"), ("import_failed", "1 hour")])
+def test_rss_does_not_repeat_a_release_the_movie_just_had(fakeClient, wantedMovie, db, monkeypatch, status, age):
+    """The feed still lists a release after its download ended without a file for the movie."""
+    title = "Example.Movie.2021.1080p.WEB-DL.x264-GRP"
+    db.execute(
+        "INSERT INTO download_history (media_id, media_type, torrent_hash, torrent_title, indexer, status, updated_at) "
+        f"VALUES (%s, 'movie', %s, %s, 'YTS', %s, NOW() - INTERVAL '{age}')",
+        (wantedMovie, HASH_B, title.lower(), status),
+    )
+    installFeed(monkeypatch, [feedRelease(title)])
+    assert runTask(rss_monitor.monitor_rss_feeds)["downloaded"] == 0
+    assert fakeClient.called("add_torrent") == []
 
 
 def test_rss_leaves_the_movie_wanted_when_validation_fails(fakeClient, wantedMovie, db, monkeypatch):

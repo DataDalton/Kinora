@@ -219,6 +219,10 @@ export default function MediaProfilesPage() {
 	});
 
 	const createMutation = useMutation({
+		meta: {
+			successMessage: "Profile created",
+			errorTitle: "Couldn't create the profile",
+		},
 		mutationFn: async (data: MediaProfileFormData) => {
 			const response = await api.post("/media-profiles", {
 				name: data.name,
@@ -332,6 +336,10 @@ export default function MediaProfilesPage() {
 	});
 
 	const updateMutation = useMutation({
+		meta: {
+			successMessage: "Profile saved",
+			errorTitle: "Couldn't save the profile",
+		},
 		mutationFn: async ({
 			id,
 			data,
@@ -464,6 +472,10 @@ export default function MediaProfilesPage() {
 	});
 
 	const deleteMutation = useMutation({
+		meta: {
+			successMessage: "Profile deleted",
+			errorTitle: "Couldn't delete the profile",
+		},
 		mutationFn: async (id: number) => {
 			const response = await api.delete(`/media-profiles/${id}`);
 			return response.data;

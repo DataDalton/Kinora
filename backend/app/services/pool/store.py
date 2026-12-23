@@ -207,6 +207,18 @@ async def saveServerBenchmark(conn, result: Dict[str, Any]) -> None:
     )
 
 
+async def saveServerGpuName(conn, name: str) -> None:
+    """Rename the GPU in the stored benchmark. The measured rates and their date stay."""
+    await conn.execute(
+        """
+        UPDATE pool_settings SET server_benchmark = jsonb_set(server_benchmark, '{gpu}', to_jsonb($1::text)),
+            updated_at = (now() AT TIME ZONE 'UTC')
+        WHERE id = 1 AND server_benchmark IS NOT NULL
+        """,
+        name,
+    )
+
+
 # Night prep settings
 
 

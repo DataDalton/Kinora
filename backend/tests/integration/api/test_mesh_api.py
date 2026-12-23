@@ -305,7 +305,7 @@ async def test_key_actions_without_a_key_are_refused(apiClient, monkeypatch):
 
 
 async def test_a_restore_without_a_backup_or_confirmation_is_refused(apiClient):
-    body = {"source": "own", "password": "whatever password"}
+    body = {"source": "members", "password": "whatever password"}
     assert (await apiClient.post("/mesh/backup/restore/preview", json=body)).status_code == 400
     assert (await apiClient.post("/mesh/backup/restore", json=body)).status_code == 400
     assert (await apiClient.get("/mesh/backup/held/" + "a" * 64)).status_code == 404

@@ -173,6 +173,7 @@ function MusicAlbumRow({
 	const match = album.match;
 
 	const searchMutation = useMutation({
+		meta: { inlineError: true },
 		mutationFn: async (searchQuery: string) => {
 			const response = await api.get("/library-import/music/search", {
 				params: { query: searchQuery },
@@ -182,6 +183,7 @@ function MusicAlbumRow({
 	});
 
 	const matchMutation = useMutation({
+		meta: { inlineError: true },
 		mutationFn: async (deezerAlbumId: number) => {
 			const response = await api.post("/library-import/music/match", {
 				deezer_album_id: deezerAlbumId,

@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { format, parseISO } from "date-fns";
-import { Loader2, Mail, Trash2, X } from "lucide-react";
+import { Loader2, X } from "lucide-react";
 import { api } from "@/lib/api";
 import { apiErrorMessage } from "@/lib/apiError";
 import SelectDropdown from "@/components/SelectDropdown";
@@ -40,15 +40,19 @@ function formatDate(value: string): string {
 }
 
 // Invite links for new accounts. An invite creates one account even while registration is
-// closed, in the groups chosen here.
+// closed, in the groups chosen here. The page above holds the button that opens the dialog. The
+// list only shows while invites wait to be used.
 export default function UserInvitesCard({
 	groups,
+	dialogOpen,
+	onDialogClose,
 }: {
 	groups: PermissionGroup[];
+	dialogOpen: boolean;
+	onDialogClose: () => void;
 }) {
 	const queryClient = useQueryClient();
 	const toast = useToast();
-	const [dialogOpen, setDialogOpen] = useState(false);
 	const [groupIds, setGroupIds] = useState<number[]>([]);
 	const [hours, setHours] = useState<number | null>(null);
 	const [note, setNote] = useState("");
@@ -84,7 +88,7 @@ export default function UserInvitesCard({
 	});
 
 	const closeDialog = () => {
-		setDialogOpen(false);
+		onDialogClose();
 		setGroupIds([]);
 		setHours(null);
 		setNote("");
@@ -107,61 +111,104 @@ export default function UserInvitesCard({
 	const invites = data?.invites ?? [];
 
 	return (
-		<div className="mt-10">
-			<div className="mb-4 flex flex-wrap justify-between items-center gap-3">
-				<div>
-					<h2 className="text-xl font-bold">Invites</h2>
-					<p className="text-sm text-muted-foreground">
-						A link that creates one account, even while registration
-						is closed.
-					</p>
+		<>
+			{invites.length > 0 && (
+				<div className="mt-10">
+					<h2 className="mb-6 text-xl font-bold">Pending Invites</h2>
+					<div className="bg-card text-card-foreground border border-border rounded-lg overflow-x-auto shadow-sm">
+						<table className="stack-table w-full">
+							<thead className="bg-muted">
+								<tr>
+									{[
+										"For",
+										"Groups",
+										"Expires",
+										"Invited By",
+									].map((heading) => (
+										<th
+											key={heading}
+											className="px-6 py-3 text-left text-xs font-medium uppercase tracking-wider"
+										>
+											{heading}
+										</th>
+									))}
+									<th className="px-6 py-3 text-right text-xs font-medium uppercase tracking-wider">
+										Actions
+									</th>
+								</tr>
+							</thead>
+							<tbody className="divide-y divide-border">
+								{invites.map((invite) => (
+									<tr
+										key={invite.id}
+										className="hover:bg-muted/30"
+									>
+										<td className="px-6 py-4 font-medium break-words">
+											{invite.note ||
+												"Anyone with the link"}
+										</td>
+										<td className="px-6 py-4">
+											<div className="flex flex-wrap gap-1">
+												{invite.group_names.map(
+													(name) => {
+														const group =
+															groups.find(
+																(entry) =>
+																	entry.name ===
+																	name,
+															);
+														return (
+															<span
+																key={name}
+																className="px-2 py-1 rounded-full text-xs font-medium text-white"
+																style={{
+																	backgroundColor:
+																		group?.color ||
+																		"#6366F1",
+																}}
+															>
+																{group?.displayName ??
+																	name}
+															</span>
+														);
+													},
+												)}
+												{invite.group_names.length ===
+													0 && (
+													<span className="text-muted-foreground text-sm">
+														Default group
+													</span>
+												)}
+											</div>
+										</td>
+										<td className="px-6 py-4 whitespace-nowrap text-sm text-muted-foreground">
+											{formatDate(invite.expires_at)}
+										</td>
+										<td className="px-6 py-4 whitespace-nowrap text-sm text-muted-foreground">
+											{invite.created_by ??
+												"Deleted account"}
+										</td>
+										<td className="px-6 py-4 whitespace-nowrap text-right text-sm">
+											<button
+												onClick={() =>
+													revokeInvite.mutate(
+														invite.id,
+													)
+												}
+												disabled={
+													revokeInvite.isPending
+												}
+												className="px-3 py-1 bg-destructive text-destructive-foreground rounded hover:opacity-90 transition cursor-pointer disabled:opacity-50"
+											>
+												Withdraw
+											</button>
+										</td>
+									</tr>
+								))}
+							</tbody>
+						</table>
+					</div>
 				</div>
-				<button
-					onClick={() => setDialogOpen(true)}
-					className="inline-flex items-center gap-2 px-6 py-3 bg-primary text-primary-foreground rounded-lg hover:opacity-90 transition cursor-pointer"
-				>
-					<Mail className="w-4 h-4" />
-					Invite User
-				</button>
-			</div>
-
-			{invites.length > 0 ? (
-				<div className="bg-card text-card-foreground border border-border rounded-lg divide-y divide-border">
-					{invites.map((invite) => (
-						<div
-							key={invite.id}
-							className="flex flex-wrap items-center gap-3 px-4 py-3"
-						>
-							<div className="min-w-0 flex-1">
-								<div className="text-sm font-medium break-words">
-									{invite.note || "Invite"}
-								</div>
-								<div className="text-xs text-muted-foreground">
-									{invite.group_names.length > 0
-										? invite.group_names.join(", ")
-										: "Default group"}
-									{" · Expires "}
-									{formatDate(invite.expires_at)}
-									{invite.created_by
-										? ` · Made by ${invite.created_by}`
-										: ""}
-								</div>
-							</div>
-							<button
-								onClick={() => revokeInvite.mutate(invite.id)}
-								disabled={revokeInvite.isPending}
-								className="inline-flex items-center gap-2 px-3 py-1 bg-red-600 text-white rounded hover:opacity-90 transition cursor-pointer text-sm disabled:opacity-50"
-							>
-								<Trash2 className="w-4 h-4" />
-								Withdraw
-							</button>
-						</div>
-					))}
-				</div>
-			) : (
-				<p className="text-sm text-muted-foreground">
-					No invites waiting to be used.
-				</p>
 			)}
 
 			{dialogOpen && (
@@ -197,6 +244,10 @@ export default function UserInvitesCard({
 							</div>
 						) : (
 							<div className="space-y-4">
+								<p className="text-sm text-muted-foreground">
+									Makes a link that creates one account, even
+									while registration is closed.
+								</p>
 								<div>
 									<label className="block text-sm font-medium mb-1">
 										Note
@@ -284,6 +335,6 @@ export default function UserInvitesCard({
 					</div>
 				</div>
 			)}
-		</div>
+		</>
 	);
 }

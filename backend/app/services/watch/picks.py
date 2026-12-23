@@ -62,7 +62,7 @@ def freshSql(playableType: str, alias: str, params: List[Any], viewer: Viewer) -
         f"NOT EXISTS (SELECT 1 FROM watch_progress {progress} WHERE {progress}.profile_id = {profileId}::int "
         f"AND {progress}.media_type = '{playableType}' AND {progress}.media_id = {alias}.id AND ("
         f"({progress}.watched AND {progress}.last_watched_at >= {since}::timestamp) OR "
-        f"(NOT {progress}.watched AND {progress}.position_seconds >= {minResume}::float8 AND "
+        f"({progress}.position_seconds >= {minResume}::float8 AND "
         f"({progress}.duration_seconds IS NULL OR {progress}.position_seconds < {progress}.duration_seconds * {fraction}::float8))))"
     )
 

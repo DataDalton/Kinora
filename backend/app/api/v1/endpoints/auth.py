@@ -21,6 +21,8 @@ from app.core.security import (
 from app.core.config import settings
 from app.core.forward_auth import detect_forward_auth, loadForwardAuthConfig
 from app.core.login_limits import (
+    SIGN_UP_DETAIL,
+    signUpKey,
     addressKey,
     clearFailures,
     clientAddress,
@@ -111,9 +113,23 @@ REGISTRATION_SETTING_KEY = "allow_user_registration"
 
 
 async def isRegistrationOpen(conn: asyncpg.Connection) -> bool:
-    """Registration is open unless the setting holds the string "false". A missing row reads as open."""
+    """
+    Whether anyone may create an account. It is always open while there are no accounts, so the first
+    one can be made. After that it is closed unless an administrator turned it on.
+    """
     value = await conn.fetchval("SELECT value FROM app_settings WHERE key = $1", REGISTRATION_SETTING_KEY)
-    return value != "false"
+    return value == "true" or not await conn.fetchval("SELECT EXISTS (SELECT 1 FROM users)")
+
+
+async def closeRegistration(conn: asyncpg.Connection) -> None:
+    await conn.execute(
+        """
+        INSERT INTO app_settings (key, value, value_type, is_encrypted, category, description)
+        VALUES ($1, 'false', 'boolean', FALSE, 'system', 'Allow new users to register accounts')
+        ON CONFLICT (key) DO UPDATE SET value = 'false', updated_at = NOW()
+        """,
+        REGISTRATION_SETTING_KEY,
+    )
 
 
 @router.get("/registration-status")
@@ -142,10 +158,12 @@ async def createSelfServiceUser(
 ) -> asyncpg.Record:
     """
     Create an account for someone signing up by themselves, through the register form or an
-    auth provider. The first account joins FIRST_USER_GROUP. Later accounts need registration
-    to be open, or an invite link, and join SELF_REGISTERED_GROUP or the invite's groups. A
-    taken username raises 400 with takenDetail.
+    auth provider. The first account joins FIRST_USER_GROUP and closes registration behind it.
+    Later accounts need registration to be open, or an invite link, and join
+    SELF_REGISTERED_GROUP or the invite's groups. A taken username raises 400 with takenDetail.
+    Runs in the caller's transaction, whose lock lets only one account at a time be the first.
     """
+    await conn.execute("SELECT pg_advisory_xact_lock(hashtext('kinora:first-account'))")
     isFirstUser = await conn.fetchval("SELECT COUNT(*) FROM users") == 0
 
     if not isFirstUser and invite is None and not await isRegistrationOpen(conn):
@@ -175,6 +193,8 @@ async def createSelfServiceUser(
         group = await getGroupByName(conn, FIRST_USER_GROUP if isFirstUser else SELF_REGISTERED_GROUP)
         if group:
             await assignUserToGroup(conn, userRow["id"], group["id"])
+    if isFirstUser:
+        await closeRegistration(conn)
 
     return userRow
 
@@ -345,11 +365,14 @@ INVALID_LINK_DETAIL = "This link is not valid. It may have been used already or 
 
 
 @router.post("/register", response_model=User, status_code=status.HTTP_201_CREATED)
-async def register(user_data: RegisterRequest, conn: asyncpg.Connection = Depends(get_db)):
+async def register(request: Request, user_data: RegisterRequest, conn: asyncpg.Connection = Depends(get_db)):
     """
     Register a new user. The group assignment is described on createSelfServiceUser. With an
     invite token the account is created even while registration is closed, and the invite is spent.
+    One address may create a limited number of accounts in a while.
     """
+    signUps = [signUpKey(clientAddress(request))]
+    await requireNotLocked(signUps, SIGN_UP_DETAIL)
     invite = None
     if user_data.invite:
         invite = await account_links.findUsable(conn, account_links.INVITE, user_data.invite)
@@ -368,6 +391,7 @@ async def register(user_data: RegisterRequest, conn: asyncpg.Connection = Depend
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=INVALID_LINK_DETAIL)
     if invite is not None:
         await bumpAuthVersion()
+    await recordFailure(signUps)
     return User(**dict(user_row))
 
 

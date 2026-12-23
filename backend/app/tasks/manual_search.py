@@ -14,7 +14,7 @@ import logging
 from app.tasks.celery_app import celery_app, runAsync
 from app.db import get_pool
 from app.services.automation.search_engine import search_engine
-from app.services.media_profile import MediaProfile
+from app.services.media_profile import MediaProfile, musicProfile
 from app.services import media_types, series_search
 
 logger = logging.getLogger(__name__)
@@ -51,6 +51,48 @@ def queueItemSearch(media_type: str, media_id: int) -> bool:
         return False
 
 
+@celery_app.task(name="app.tasks.manual_search.search_replacement")
+def search_replacement(media_type: str, media_id: int, episode_ids: list, upgrade: bool):
+    """Search for another release of what a given up download held."""
+    return runAsync(_searchReplacement(media_type, media_id, episode_ids, upgrade))
+
+
+def queueReplacementSearch(mediaType: str, mediaId: int, episodeIds: list, upgrade: bool) -> bool:
+    """Queue search_replacement. Returns False when the task queue cannot be reached."""
+    try:
+        search_replacement.delay(mediaType, mediaId, episodeIds, upgrade)
+        return True
+    except Exception as e:
+        logger.warning("Could not queue the search for %s %s. %s", mediaType, mediaId, e)
+        return False
+
+
+async def _searchReplacement(mediaType: str, mediaId: int, episodeIds: list, upgrade: bool):
+    """
+    Search for exactly what the download held, monitored or not. Episodes that have a file, and a
+    movie or album whose download was an upgrade, only take a better release than their file.
+    """
+    from app.services.mesh.searchcache import manualSearch
+    from app.tasks.upgrade_search import searchEpisodesForUpgrade, searchItemForUpgrade
+
+    with manualSearch():
+        if mediaType in ("show", "anime"):
+            conn = await get_pool()
+            missing = await series_search.searchMissingEpisodes(
+                conn, mediaType, mediaId, monitoredOnly=True, episodeIds=episodeIds
+            )
+            if missing.get("reason") == "no_episodes":
+                # A series whose episodes are not listed yet was downloaded by its title.
+                return await async_search_media_item(mediaType, mediaId)
+            upgraded = 0
+            if upgrade and not missing["downloaded"]:
+                upgraded = await searchEpisodesForUpgrade(conn, mediaType, episodeIds)
+            return {"status": "success", **missing, "upgraded": upgraded}
+        if upgrade:
+            return await searchItemForUpgrade(await get_pool(), mediaType, mediaId)
+        return await async_search_media_item(mediaType, mediaId)
+
+
 async def _searchSeries(conn, mediaType: str, seriesId: int):
     """
     Search a show or anime for its missing episodes. A monitored series is searched for
@@ -64,6 +106,12 @@ async def _searchSeries(conn, mediaType: str, seriesId: int):
         return None
     if result.get("reason"):
         return {"status": "skipped", **result}
+    if not result["searched"]:
+        return {
+            "status": "skipped",
+            **result,
+            "reason": "Every aired episode already has a file or is downloading",
+        }
     return {"status": "success", **result}
 
 
@@ -132,13 +180,9 @@ async def async_search_media_item(media_type: str, media_id: int):
             """,
             media_id,
         )
-        if not album or not album["media_profile_id"]:
-            return {"status": "skipped", "reason": "Album or profile not found"}
-
-        profile_row = await conn.fetchrow("SELECT * FROM media_profiles WHERE id = $1", album["media_profile_id"])
-        if not profile_row:
-            return {"status": "skipped", "reason": "Profile not found"}
-        profile = MediaProfile.from_row(dict(profile_row))
+        if not album:
+            return {"status": "skipped", "reason": "Album not found"}
+        profile = await musicProfile(conn, album["media_profile_id"])
 
         artist_name = album["artist_name"] or ""
         query = f"{artist_name} {album['title']}".strip()

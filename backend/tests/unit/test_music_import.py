@@ -122,7 +122,7 @@ def test_tags_win_over_names_and_names_fill_missing_tags(tmp_path):
     subprocess.run(
         ["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "sine=d=0.1", "-c:a", "flac", path], check=True
     )
-    music_tagging.write_tags(path, {"title": "Tag Title", "album": "Tag Album"})
+    music_tagging.writeTags(path, {"title": "Tag Title", "album": "Tag Album"})
     details = music_import.scanFile(path)
     assert details["title"] == "Tag Title"
     assert details["album"] == "Tag Album"

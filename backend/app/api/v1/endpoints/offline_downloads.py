@@ -11,7 +11,8 @@ refused, see app.services.offline.licences.
 The licence and progress routes authenticate with the licences themselves, since a device
 whose session was revoked has no working access token but must still learn that its
 downloads stopped being playable, and progress made offline is sent before the device signs
-in again.
+in again. A device that is signed in to the same account when it asks takes its downloads over
+to the new sign-in.
 """
 
 import logging
@@ -22,7 +23,13 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 
 from app.api.v1.endpoints.auth import get_current_user, require_permission
-from app.api.v1.endpoints.playback import DeviceCapabilitiesBody, chooseAudio, mediaInfo, numberedSubtitles
+from app.api.v1.endpoints.playback import (
+    DeviceCapabilitiesBody,
+    chooseAudio,
+    mediaInfo,
+    numberedSubtitles,
+    optionalCurrentUser,
+)
 from app.core.cache import getCacheClient
 from app.core.sessions import listSessions
 from app.db import get_db, get_statement_db
@@ -398,8 +405,19 @@ async def deleteDownload(
         raise HTTPException(status_code=404, detail="There is no such download.")
 
 
+def signedInAs(currentUser: Optional[UserWithPermissions]) -> Tuple[Optional[int], Optional[str]]:
+    """The account and session a device is signed in with, both None without a working sign-in."""
+    if currentUser is None or not currentUser.sessionId:
+        return None, None
+    return currentUser.id, str(currentUser.sessionId)
+
+
 @router.post("/licences")
-async def refreshLicences(body: LicencesBody, conn: asyncpg.Connection = Depends(get_db)) -> Dict[str, Any]:
+async def refreshLicences(
+    body: LicencesBody,
+    currentUser: Optional[UserWithPermissions] = Depends(optionalCurrentUser),
+    conn: asyncpg.Connection = Depends(get_db),
+) -> Dict[str, Any]:
     """
     New licences for the ones a device holds. Each result names its download and carries either
     a licence or a refusal with its reason. A licence that is not genuine gets a refusal
@@ -413,7 +431,7 @@ async def refreshLicences(body: LicencesBody, conn: asyncpg.Connection = Depends
         except licences.LicenceError:
             results.append({"downloadId": None, "refusal": "invalid", "message": "This licence is not valid."})
             continue
-        row, refusal = await store.licenceRefusal(conn, claims)
+        row, refusal = await store.licenceRefusal(conn, claims, *signedInAs(currentUser))
         if refusal:
             results.append({"downloadId": claims["d"], "refusal": refusal, "message": store.REFUSAL_MESSAGES[refusal]})
             continue
@@ -425,7 +443,11 @@ async def refreshLicences(body: LicencesBody, conn: asyncpg.Connection = Depends
 
 
 @router.post("/progress")
-async def syncProgress(body: ProgressBody, conn: asyncpg.Connection = Depends(get_db)) -> Dict[str, Any]:
+async def syncProgress(
+    body: ProgressBody,
+    currentUser: Optional[UserWithPermissions] = Depends(optionalCurrentUser),
+    conn: asyncpg.Connection = Depends(get_db),
+) -> Dict[str, Any]:
     """
     Positions a device kept while offline, each with the licence of its download. The latest
     position of an item wins, and the server's watched rule applies to each.
@@ -437,7 +459,7 @@ async def syncProgress(body: ProgressBody, conn: asyncpg.Connection = Depends(ge
         except licences.LicenceError:
             results.append({"downloadId": None, "applied": False, "reason": "invalid"})
             continue
-        row, refusal = await store.licenceRefusal(conn, claims)
+        row, refusal = await store.licenceRefusal(conn, claims, *signedInAs(currentUser))
         if refusal:
             results.append({"downloadId": claims["d"], "applied": False, "reason": refusal})
             continue

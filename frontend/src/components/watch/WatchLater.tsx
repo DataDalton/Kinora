@@ -232,6 +232,7 @@ function StateChip({ entry }: { entry: LaterEntry }) {
 function RemoveButton({ entry }: { entry: LaterEntry }) {
 	const invalidate = useInvalidate();
 	const remove = useMutation({
+		meta: { inlineError: true },
 		mutationFn: () => removeLaterEntry(entry.id),
 		onSuccess: invalidate,
 	});
@@ -286,6 +287,7 @@ function StatusButton({ entry }: { entry: LaterEntry }) {
 function RequestButton({ entry }: { entry: LaterEntry }) {
 	const invalidate = useInvalidate();
 	const request = useMutation({
+		meta: { inlineError: true },
 		mutationFn: () =>
 			createRequest({
 				mediaType: entry.mediaType,
@@ -630,6 +632,7 @@ function PlanFigure({ label, value }: { label: string; value: string }) {
 function PlanCard({ plan }: { plan: CatchupPlan }) {
 	const invalidate = useInvalidate();
 	const remove = useMutation({
+		meta: { inlineError: true },
 		mutationFn: () => removeCatchupPlan(plan.seriesType, plan.seriesId),
 		onSuccess: invalidate,
 	});

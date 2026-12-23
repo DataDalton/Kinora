@@ -1,25 +1,26 @@
 """
 Database backups.
 
-A backup is one zip holding a pg_dump of the database, the portable settings and a
-manifest, the same contents as the full export in Settings. The scheduled job writes one
-a day into BACKUP_ROOT, inside Kinora's data folder, and keeps the newest copies up to
-the kept count. A backup can be downloaded, restored or removed by an administrator.
+A backup is one zip holding a pg_dump of the whole database and a manifest. The scheduled
+job writes one a day into BACKUP_ROOT, inside Kinora's data folder, and keeps the newest
+copies up to the kept count. The file an administrator downloads is the same zip together
+with the key that opens the saved passwords, encrypted under a password, see backup_file.
+Restoring either one is in database_restore.
 """
 
 import asyncio
 import datetime
-import decimal
 import json
 import os
 import re
+import shutil
 import tempfile
-import uuid
 import zipfile
 from typing import Any, Dict, List, Optional
 
 from app.core.clock import utcNow, utcNowIso
 from app.core.config import settings
+from app.services import backup_file
 
 ENABLED_SETTING = "database_backup_enabled"
 KEEP_SETTING = "database_backup_keep"
@@ -28,37 +29,19 @@ DEFAULT_KEEP = 7
 # The kept counts offered in Settings.
 KEEP_CHOICES = (3, 7, 14, 30)
 
-# Settings tables in the portable settings export. The database dump carries everything.
-SETTINGS_TABLES = ["app_settings", "media_profiles", "root_folders"]
-
 # pg_dump flags shared by every dump, so a restore drops and recreates each object.
 DUMP_FLAGS = ["--no-owner", "--no-acl", "--clean", "--if-exists"]
 
 FILE_PREFIX = "kinora-backup-"
+# The files inside a backup zip. The key is only in the encrypted download.
+DUMP_ENTRY = "database.sql"
+MANIFEST_ENTRY = "manifest.json"
+SECRET_KEY_ENTRY = "secret_key"
 _namePattern = re.compile(r"^kinora-backup-\d{8}-\d{6}\.zip$")
 
 
 class BackupError(Exception):
     """A dump, restore or file step failed. The message is safe to show an administrator."""
-
-
-def jsonSafe(value: Any) -> Any:
-    """A database value as something JSON can hold."""
-    if value is None or isinstance(value, (bool, int, float, str)):
-        return value
-    if isinstance(value, (datetime.datetime, datetime.date, datetime.time)):
-        return value.isoformat()
-    if isinstance(value, decimal.Decimal):
-        return float(value)
-    if isinstance(value, uuid.UUID):
-        return str(value)
-    if isinstance(value, (bytes, bytearray, memoryview)):
-        return bytes(value).hex()
-    if isinstance(value, (list, tuple)):
-        return [jsonSafe(v) for v in value]
-    if isinstance(value, dict):
-        return {k: jsonSafe(v) for k, v in value.items()}
-    return str(value)
 
 
 def pgEnv() -> Dict[str, str]:
@@ -68,18 +51,9 @@ def pgEnv() -> Dict[str, str]:
     return env
 
 
-def directConnArgs() -> List[str]:
-    """pg_dump and psql connection flags for the direct PostgreSQL connection."""
-    return [
-        "-h",
-        settings.POSTGRES_HOST,
-        "-p",
-        str(settings.POSTGRES_PORT),
-        "-U",
-        settings.POSTGRES_USER,
-        "-d",
-        settings.POSTGRES_DB,
-    ]
+def serverArgs() -> List[str]:
+    """pg_dump and psql flags for the direct PostgreSQL connection, without the database."""
+    return ["-h", settings.POSTGRES_HOST, "-p", str(settings.POSTGRES_PORT), "-U", settings.POSTGRES_USER]
 
 
 async def dumpDatabase(path: str) -> None:
@@ -87,7 +61,9 @@ async def dumpDatabase(path: str) -> None:
     try:
         process = await asyncio.create_subprocess_exec(
             "pg_dump",
-            *directConnArgs(),
+            *serverArgs(),
+            "-d",
+            settings.POSTGRES_DB,
             *DUMP_FLAGS,
             "-f",
             path,
@@ -102,57 +78,55 @@ async def dumpDatabase(path: str) -> None:
         raise BackupError(f"pg_dump failed: {stderr.decode('utf-8', 'replace')[:500]}")
 
 
-async def restoreDatabase(sql: bytes) -> None:
-    """Apply a plain SQL dump with psql, stopping at the first error. Raises BackupError on failure."""
-    try:
-        process = await asyncio.create_subprocess_exec(
-            "psql",
-            *directConnArgs(),
-            "-v",
-            "ON_ERROR_STOP=1",
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            env=pgEnv(),
-        )
-    except FileNotFoundError:
-        raise BackupError("psql is not available in this environment")
-    _, stderr = await process.communicate(input=sql)
-    if process.returncode != 0:
-        raise BackupError(f"Restore failed: {stderr.decode('utf-8', 'replace')[:500]}")
-
-
-async def collectSettings(conn) -> Dict[str, Any]:
-    """The portable settings tables as a plain dict of table to rows."""
-    rows = await conn.fetch(
-        "SELECT table_name FROM information_schema.tables "
-        "WHERE table_schema = 'public' AND table_type = 'BASE TABLE'"
-    )
-    existing = {row["table_name"] for row in rows}
-    data: Dict[str, Any] = {}
-    for table in SETTINGS_TABLES:
-        if table in existing:
-            tableRows = await conn.fetch(f'SELECT * FROM "{table}"')
-            data[table] = [{k: jsonSafe(v) for k, v in dict(r).items()} for r in tableRows]
-    return data
-
-
 async def writeBackupZip(conn, zipPath: str) -> None:
-    """Write a backup zip with the database dump, the settings and a manifest to zipPath."""
-    settingsPayload = {"kind": "kinora-settings", "exported_at": utcNowIso(), "data": await collectSettings(conn)}
+    """Write a backup zip with the database dump and a manifest to zipPath."""
     manifest = {
         "app": settings.APP_NAME,
         "version": settings.APP_VERSION,
+        "revision": await conn.fetchval("SELECT version_num FROM alembic_version LIMIT 1"),
         "exported_at": utcNowIso(),
-        "contents": ["database.sql", "settings.json", "manifest.json"],
+        "contents": [DUMP_ENTRY, MANIFEST_ENTRY],
     }
     with tempfile.TemporaryDirectory(prefix="kinora-backup-") as workDir:
-        dumpPath = os.path.join(workDir, "database.sql")
+        dumpPath = os.path.join(workDir, DUMP_ENTRY)
         await dumpDatabase(dumpPath)
-        with zipfile.ZipFile(zipPath, "w", zipfile.ZIP_DEFLATED) as archive:
-            archive.write(dumpPath, "database.sql")
-            archive.writestr("settings.json", json.dumps(settingsPayload, indent=2))
-            archive.writestr("manifest.json", json.dumps(manifest, indent=2))
+        await asyncio.to_thread(_zipDump, dumpPath, zipPath, manifest)
+
+
+def _zipDump(dumpPath: str, zipPath: str, manifest: Dict[str, Any]) -> None:
+    with zipfile.ZipFile(zipPath, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.write(dumpPath, DUMP_ENTRY)
+        archive.writestr(MANIFEST_ENTRY, json.dumps(manifest, indent=2))
+
+
+def _encryptWithKey(zipPath: str, workDir: str, password: str) -> str:
+    withKey = os.path.join(workDir, "with-key.zip")
+    shutil.copyfile(zipPath, withKey)
+    with zipfile.ZipFile(withKey, "a", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr(SECRET_KEY_ENTRY, settings.SECRET_KEY)
+    encrypted = os.path.join(workDir, "backup" + backup_file.FILE_SUFFIX)
+    backup_file.encryptFile(withKey, encrypted, password)
+    os.remove(withKey)
+    return encrypted
+
+
+async def writeDownload(conn, workDir: str, password: str, name: Optional[str] = None) -> Dict[str, str]:
+    """
+    Write the encrypted download into workDir, from a stored backup when a name is given and
+    from a new one otherwise. Returns its path and the file name to offer.
+    """
+    if name is not None:
+        zipPath = backupPath(name)
+        stem = name[: -len(".zip")]
+    else:
+        zipPath = os.path.join(workDir, "backup.zip")
+        stem = f"{FILE_PREFIX}{utcNow().strftime('%Y%m%d-%H%M%S')}"
+        await writeBackupZip(conn, zipPath)
+    try:
+        path = await asyncio.to_thread(_encryptWithKey, zipPath, workDir, password)
+    except (OSError, zipfile.BadZipFile) as e:
+        raise BackupError(f"Could not write the download. {e}") from e
+    return {"path": path, "filename": stem + backup_file.FILE_SUFFIX}
 
 
 def backupDir() -> str:
@@ -281,17 +255,6 @@ async def createBackup(conn, keep: Optional[int] = None) -> Dict[str, Any]:
         keep = (await loadSettings(conn))["keep"]
     pruneBackups(keep)
     return {"name": name, "size": os.path.getsize(finalPath)}
-
-
-async def restoreBackup(name: str) -> None:
-    """Restore the database from a stored backup's dump."""
-    path = backupPath(name)
-    try:
-        with zipfile.ZipFile(path) as archive:
-            sql = archive.read("database.sql")
-    except (KeyError, zipfile.BadZipFile, OSError) as e:
-        raise BackupError(f"The backup could not be read. {e}")
-    await restoreDatabase(sql)
 
 
 def deleteBackup(name: str) -> None:

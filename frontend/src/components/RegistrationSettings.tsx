@@ -15,7 +15,7 @@ export default function RegistrationSettings() {
 	const [saved, setSaved] = useState(false);
 
 	// The backend resolves the stored setting to a boolean, the same value the register endpoint checks.
-	const { data: registrationEnabled = true, isPending: loading } =
+	const { data: registrationEnabled = false, isPending: loading } =
 		useQuery<boolean>({
 			queryKey: statusQueryKey,
 			queryFn: async () => {
@@ -66,7 +66,8 @@ export default function RegistrationSettings() {
 						User Registration
 					</h2>
 					<p className="text-sm text-muted-foreground">
-						Control whether visitors can create their own accounts
+						Sign-ups close by themselves once the first account
+						exists
 					</p>
 				</div>
 			</div>
@@ -75,15 +76,12 @@ export default function RegistrationSettings() {
 				<div className="flex gap-2">
 					<Info className="w-5 h-5 text-blue-600 dark:text-blue-400 flex-shrink-0 mt-0.5" />
 					<div className="text-sm text-blue-900 dark:text-blue-100">
-						<p className="font-semibold mb-1">
-							What turning this off does:
-						</p>
 						<p>
-							The register page redirects to the login page, and
-							the register endpoint rejects new accounts. Existing
-							users keep their accounts and can still sign in, and
-							administrators can still create users from the Users
-							section.
+							While this is off, people join through an invite
+							link or an account you create under User Management.
+							Turn it on to let anyone who can open Kinora make
+							their own account. Those accounts can watch and
+							request, and nothing more until you change them.
 						</p>
 					</div>
 				</div>
@@ -108,8 +106,8 @@ export default function RegistrationSettings() {
 					<div className="font-semibold">Allow new registrations</div>
 					<div className="text-xs text-muted-foreground">
 						{registrationEnabled
-							? "Anyone who can reach the login page can create an account"
-							: "New account creation is closed"}
+							? "Anyone who can open Kinora can create an account"
+							: "Only people you invite can join"}
 					</div>
 				</div>
 				<div className="flex items-center gap-2">

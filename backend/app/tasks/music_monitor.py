@@ -5,10 +5,10 @@ from app.tasks.celery_app import celery_app, runAsync
 from app.tasks.jobs import recordTaskRun
 from app.db import get_pool
 from app.services.automation.search_engine import search_engine
-from app.services.media_profile import MediaProfile
-from app.services import music_quality
+from app.services import album_tracks
+from app.services.media_profile import musicProfile
 from app.services.metadata.deezer import deezer_service
-from app.services.search_backoff import eligibilityClause, recordSearchAttempt
+from app.services.search_backoff import eligibilityClause, recordSearchAttempt, searchInconclusive
 from app.core.clock import utcNowIso
 
 
@@ -43,7 +43,8 @@ def check_new_releases():
 async def async_search_wanted_music():
     """
     Async implementation of wanted music search
-    Searches for all albums with status='wanted' and monitored=TRUE
+    Searches for all albums with status='wanted' and monitored=TRUE. One that has some of its
+    tracks waits longer between searches than a new one, even right after its release.
     """
     taskName = "music_wanted_search"
     startTime = time.time()
@@ -63,7 +64,7 @@ async def async_search_wanted_music():
             LEFT JOIN artists ar ON a.artist_id = ar.id
             WHERE a.monitored = TRUE
             AND a.status = 'wanted'
-            AND {eligibilityClause("a", "release_date")}
+            AND CASE WHEN a.has_file THEN {eligibilityClause("a")} ELSE {eligibilityClause("a", "release_date")} END
             ORDER BY a.last_search_at ASC NULLS FIRST, a.release_date DESC NULLS LAST
             LIMIT 50
             """)
@@ -77,22 +78,7 @@ async def async_search_wanted_music():
             album_title = album["title"]
             query = f"{artist_name} {album_title}"
 
-            # Get media profile
-            profile = None
-            if album["media_profile_id"]:
-                profile_row = await conn.fetchrow(
-                    "SELECT * FROM media_profiles WHERE id = $1", album["media_profile_id"]
-                )
-                if profile_row:
-                    profile = MediaProfile.from_row(dict(profile_row))
-
-            if not profile:
-                # Use default music profile settings
-                profile = MediaProfile(
-                    id=0,
-                    name="Default Music",
-                    music_quality_tiers=music_quality.DEFAULT_TIERS,
-                )
+            profile = await musicProfile(conn, album["media_profile_id"])
 
             # Search and download. The paired folder (hardlink target + organize path)
             # is resolved from the album's assigned root folder inside the engine.
@@ -112,7 +98,7 @@ async def async_search_wanted_music():
                     "albums",
                     album["id"],
                     found=bool(torrent_hash),
-                    indexer_outage=searchStats.get("all_indexers_failed", False),
+                    indexer_outage=searchInconclusive(searchStats),
                 )
 
                 if torrent_hash:
@@ -155,11 +141,37 @@ async def async_search_wanted_music():
         await recordTaskRun(taskName, status, startTime)
 
 
+async def artistProfileId(conn, artistId: int):
+    """
+    The profile a new album of an artist gets, which is the one most of the artist's albums have,
+    or the one most albums of the library have when the artist has none.
+    """
+    return await conn.fetchval(
+        """
+        SELECT media_profile_id FROM albums WHERE media_profile_id IS NOT NULL
+        GROUP BY media_profile_id
+        ORDER BY COUNT(*) FILTER (WHERE artist_id = $1) DESC, COUNT(*) DESC, media_profile_id
+        LIMIT 1
+        """,
+        artistId,
+    )
+
+
+@celery_app.task(name="app.tasks.music_monitor.fill_album_tracks")
+def fill_album_tracks():
+    """List the tracks of albums that have none yet, and link the files they already have."""
+    return runAsync(async_fill_album_tracks())
+
+
+async def async_fill_album_tracks():
+    return {"status": "success", "albums": await album_tracks.backfill(await get_pool())}
+
+
 async def async_check_new_releases():
     """
     Adds the albums Deezer lists for the library's artists and the library lacks. An artist is
     to its albums what a show is to its episodes, so every artist is read, and an added album
-    starts monitored when its artist is.
+    starts monitored when its artist is. Albums without track rows gain them afterwards.
     """
     taskName = "music_new_releases"
     startTime = time.time()
@@ -201,9 +213,9 @@ async def async_check_new_releases():
                         INSERT INTO albums (
                             title, cover, cover_medium, cover_big, cover_xl, release_date,
                             deezer_id, artist_id, monitored, root_folder_id,
-                            nb_tracks, record_type, artist_name, status, has_file
+                            nb_tracks, record_type, artist_name, status, has_file, media_profile_id
                         )
-                        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $13, $9, $10, $11, $12, 'wanted', FALSE)
+                        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $13, $9, $10, $11, $12, 'wanted', FALSE, $14)
                         """,
                         album_info.get("title"),
                         album_info.get("cover"),
@@ -218,6 +230,7 @@ async def async_check_new_releases():
                         album_info.get("record_type"),
                         artist["name"],
                         bool(artist["monitored"]),
+                        await artistProfileId(conn, artist["id"]),
                     )
 
                     new_albums_added += 1
@@ -232,6 +245,8 @@ async def async_check_new_releases():
 
             # Small delay between artist checks
             await asyncio.sleep(1)
+
+        await album_tracks.backfill(pool)
 
         return {
             "status": "success",
@@ -295,19 +310,7 @@ async def async_search_discography(artist_id: int):
 
             query = f"{artist['name']} {album['title']}"
 
-            # Get or create default profile
-            profile = MediaProfile(
-                id=0,
-                name="Default Music",
-                music_quality_tiers=music_quality.DEFAULT_TIERS,
-            )
-
-            if album["media_profile_id"]:
-                profile_row = await conn.fetchrow(
-                    "SELECT * FROM media_profiles WHERE id = $1", album["media_profile_id"]
-                )
-                if profile_row:
-                    profile = MediaProfile.from_row(dict(profile_row))
+            profile = await musicProfile(conn, album["media_profile_id"])
 
             searchStats = {}
             try:

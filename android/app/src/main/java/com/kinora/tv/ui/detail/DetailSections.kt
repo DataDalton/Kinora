@@ -77,9 +77,19 @@ fun SectionTitle(title: String, padded: Boolean = true) {
 /** The season's title, Specials for season zero, else Season and its number, as the web season picker names them. */
 fun seasonLabel(seasonNumber: Int, title: String?): String = title ?: if (seasonNumber == 0) "Specials" else "Season $seasonNumber"
 
-/** The Episodes heading with the season dropdown beside it when the series has several seasons. */
+/** The Episodes heading with the season dropdown beside it when the series has several seasons, then the season's More menu. */
 @Composable
-fun EpisodesHeader(detail: WatchDetail, seasonIndex: Int, onSelect: (Int) -> Unit, memory: FocusMemory) {
+fun EpisodesHeader(
+    detail: WatchDetail,
+    seasonIndex: Int,
+    onSelect: (Int) -> Unit,
+    memory: FocusMemory,
+    menuOpen: Boolean,
+    menuEntries: List<MenuEntry>,
+    onOpenMenu: () -> Unit,
+    onCloseMenu: () -> Unit,
+    onMenuSelect: (MenuEntry) -> Unit,
+) {
     Row(Modifier.padding(horizontal = Overscan.horizontal), verticalAlignment = Alignment.CenterVertically) {
         Text("Episodes", style = MaterialTheme.typography.headlineSmall, color = KinoraColors.Text)
         if (detail.seasons.size > 1) {
@@ -90,6 +100,20 @@ fun EpisodesHeader(detail: WatchDetail, seasonIndex: Int, onSelect: (Int) -> Uni
                 onSelect,
                 modifier = Modifier.remembered(memory, "season"),
                 width = 240.dp,
+            )
+        }
+        val season = detail.seasons.getOrNull(seasonIndex)
+        if (season != null && menuEntries.isNotEmpty()) {
+            Spacer(Modifier.width(12.dp))
+            MoreButton(
+                "More for ${seasonLabel(season.seasonNumber, season.title)}",
+                menuOpen,
+                menuEntries,
+                onOpenMenu,
+                onCloseMenu,
+                onMenuSelect,
+                modifier = Modifier.remembered(memory, "seasonMore"),
+                small = true,
             )
         }
     }
@@ -195,7 +219,7 @@ private fun EpisodeStill(episode: WatchEpisode, watched: Boolean, modifier: Modi
             }
         }
         if (watched) WatchedBadge(Modifier.align(Alignment.TopStart).padding(8.dp))
-        (if (watched) 1f else episode.progress?.fraction())?.let { ProgressBar(it, Modifier.align(Alignment.BottomCenter).padding(8.dp)) }
+        (episode.progress?.fraction() ?: if (watched) 1f else null)?.let { ProgressBar(it, Modifier.align(Alignment.BottomCenter).padding(8.dp)) }
     }
 }
 

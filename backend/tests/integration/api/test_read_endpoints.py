@@ -65,7 +65,7 @@ async def test_read_endpoint_answers_on_an_empty_library(systemAdminClient, path
 @pytest.mark.parametrize(
     "path, expected",
     [
-        ("/movies/", {"movies": [], "total": 0}),
+        ("/movies/", {"movies": [], "total": 0, "movie_total": 0}),
         ("/blocklist/count", {"count": 0}),
         ("/requests/count", {"pending": 0, "approved": 0, "denied": 0, "cancelled": 0, "total": 0}),
         ("/notifications/unread-count", {"count": 0}),

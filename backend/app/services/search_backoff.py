@@ -5,7 +5,8 @@ Every searchable media table carries last_search_at and search_attempts. An item
 becomes eligible again after 2^attempts hours (capped at one week), so items that
 keep coming up empty consume less and less indexer budget while never being
 abandoned. Items released within the last 30 days stay on a fast 4-hour retry
-because that is when a release is most likely to appear.
+because that is when a release is most likely to appear. Items that are not out yet wait
+the longest, since the fast retry starts on their release date.
 
 The RSS monitor matches every feed cycle with no backoff, so a release appearing
 after any backoff window is still picked up within minutes of being uploaded.
@@ -30,8 +31,8 @@ def backoffHoursSql(alias: str, release_date_column: str | None = None) -> str:
     if release_date_column:
         hours = f"""
             CASE
-                WHEN {alias}.{release_date_column} IS NOT NULL
-                     AND {alias}.{release_date_column} > NOW() - INTERVAL '30 days'
+                WHEN {alias}.{release_date_column} > CURRENT_DATE THEN {MAX_BACKOFF_HOURS}
+                WHEN {alias}.{release_date_column} > NOW() - INTERVAL '30 days'
                 THEN {RECENT_RELEASE_RETRY_HOURS}
                 ELSE LEAST(POWER(2, LEAST({alias}.search_attempts, {MAX_COUNTED_ATTEMPTS}))::int, {MAX_BACKOFF_HOURS})
             END
@@ -64,11 +65,19 @@ def nextEligibleSql(alias: str, release_date_column: str | None = None) -> str:
     return f"({alias}.last_search_at + (({hours}) * INTERVAL '1 hour'))"
 
 
+def searchInconclusive(searchStats: dict) -> bool:
+    """
+    Whether an empty search says nothing about the item, because every indexer failed or the
+    release it chose did not fit on the disk.
+    """
+    return bool(searchStats.get("all_indexers_failed") or searchStats.get("no_room"))
+
+
 async def recordSearchAttempt(conn, table: str, media_id: int, found: bool, indexer_outage: bool = False) -> None:
     """
     Stamp an item after a search. A successful search resets the attempt counter,
-    an empty one advances the backoff. When every indexer failed (indexer_outage), the
-    empty result says nothing about the item, so the counter is left as it was and the
+    an empty one advances the backoff. When the search was inconclusive (indexer_outage, see
+    searchInconclusive), the empty result says nothing about the item, so the counter is left as it was and the
     item is retried at its current interval. Best effort, never raises.
     """
     try:

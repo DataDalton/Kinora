@@ -34,15 +34,16 @@ export interface MediaTypeCatalog {
 	scopes: MediaScope[];
 }
 
+export const mediaTypesQuery = {
+	queryKey: ["media-types"],
+	queryFn: async () =>
+		(await api.get("/media-types/")).data as MediaTypeCatalog,
+	staleTime: Infinity,
+};
+
 // enabled is false where the page may have no session, so the request is not sent there.
 export function useMediaTypes(enabled = true) {
-	return useQuery({
-		queryKey: ["media-types"],
-		queryFn: async () =>
-			(await api.get("/media-types/")).data as MediaTypeCatalog,
-		staleTime: Infinity,
-		enabled,
-	});
+	return useQuery({ ...mediaTypesQuery, enabled });
 }
 
 // Every download client category once, named by the library it belongs to, in display order.

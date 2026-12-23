@@ -4,6 +4,7 @@ from dataclasses import replace
 
 import pytest
 
+from app.benchmarks import runner
 from app.services import ffmpeg_hardware as fh
 from app.services import transcoding
 
@@ -781,3 +782,17 @@ def test_without_a_model_the_gpu_is_named_by_its_render_node(monkeypatch):
         transcoding.HardwareAccelerationService.renderNodeName("amd", "/dev/dri/renderD128")
         == "AMD GPU (/dev/dri/renderD128)"
     )
+
+
+async def test_a_benchmark_names_the_gpu_by_model_before_its_driver(monkeypatch):
+    """One Intel driver serves the built-in graphics and the graphics card, so its name cannot tell them apart."""
+
+    async def driver(path):
+        return "Intel iHD driver for Intel(R) Gen Graphics"
+
+    monkeypatch.setattr(fh, "vainfoDriver", driver)
+    monkeypatch.setattr(fh, "gpuModel", lambda path: {"/dev/dri/renderD129": "Arc A770"}.get(path))
+    card = fh.HardwareInfo(kind="intel", device="/dev/dri/renderD129")
+    assert await runner.gpuName(card) == "Intel Arc A770"
+    unknown = fh.HardwareInfo(kind="intel", device="/dev/dri/renderD128")
+    assert await runner.gpuName(unknown) == "Intel iHD driver for Intel(R) Gen Graphics"

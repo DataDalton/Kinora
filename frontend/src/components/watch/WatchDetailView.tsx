@@ -34,6 +34,7 @@ import {
 	type ShowPreferencesUpdate,
 } from "@/lib/api/playback";
 import { languageName } from "@/lib/playback/labels";
+import { canResume } from "@/lib/playback/resume";
 import { formatTimecode } from "@/lib/playback/time";
 import {
 	getTitleMoments,
@@ -41,7 +42,6 @@ import {
 	progressPercent,
 	WATCH_QUERY_KEY,
 	watchImageUrl,
-	type CardProgress,
 	type DetailMediaType,
 	type WatchDetail,
 	type WatchEpisode,
@@ -61,7 +61,7 @@ import DiscoveryDetailExtras, {
 	PersonLink,
 } from "./DiscoveryDetailExtras";
 import DetailExtras from "./DetailExtras";
-import { DetailMoreMenu, EpisodeMoreMenu } from "./DetailMenus";
+import { DetailMoreMenu, EpisodeMoreMenu, SeasonMoreMenu } from "./DetailMenus";
 import { useVersionChoice, VersionDropdown } from "./VersionPicker";
 import { useShufflePlay } from "./WatchRow";
 
@@ -88,15 +88,6 @@ export function formatRuntime(minutes: number | null): string | null {
 	const rest = Math.round(minutes % 60);
 	if (hours === 0) return `${rest}m`;
 	return rest ? `${hours}h ${rest}m` : `${hours}h`;
-}
-
-function isResumable(progress: CardProgress | null): boolean {
-	return (
-		!!progress &&
-		!progress.watched &&
-		progress.position > 0 &&
-		progress.duration > 0
-	);
 }
 
 // Marks an item watched or unwatched and reloads Watch mode and the progress queries.
@@ -149,8 +140,8 @@ function remainingSeconds(detail: WatchDetail): number | null {
 	if (!total) return null;
 	const from =
 		detail.mediaType === "movie"
-			? isResumable(detail.progress)
-				? detail.progress!.position
+			? canResume(detail.progress)
+				? detail.progress.position
 				: 0
 			: (detail.next?.resumePosition ?? 0);
 	return Math.max(total - from, 0);
@@ -172,7 +163,8 @@ function EndsAt({ detail }: { detail: WatchDetail }) {
 	const now = useClock();
 	const left = remainingSeconds(detail);
 	if (now === null || left === null || !detail.playable) return null;
-	if (detail.mediaType !== "movie" && !detail.next) return null;
+	if (detail.mediaType !== "movie" && !detail.next && !detail.again)
+		return null;
 	const end = new Date(now + left * 1000).toLocaleTimeString([], {
 		hour: "numeric",
 		minute: "2-digit",
@@ -230,7 +222,7 @@ function PlayActions({ detail }: { detail: WatchDetail }) {
 
 	const buttons: ReactNode[] = [];
 	if (detail.mediaType === "movie" && detail.playable) {
-		const resumable = isResumable(detail.progress);
+		const resumable = canResume(detail.progress);
 		buttons.push(
 			<Link
 				key="play"
@@ -285,6 +277,19 @@ function PlayActions({ detail }: { detail: WatchDetail }) {
 				</Link>,
 			);
 	}
+	if (series && !detail.next && detail.again)
+		buttons.push(
+			<Link
+				key="play"
+				href={playHref(detail.again.mediaType, detail.again.id, 0)}
+				className={primaryButton}
+				data-spatial-default
+				title={detail.again.title}
+			>
+				<RotateCcw className="w-5 h-5" />
+				Play again
+			</Link>,
+		);
 	if (series && detail.playable)
 		buttons.push(<ShuffleSeries key="shuffle" detail={detail} />);
 	if (detail.mediaType === "album") {
@@ -599,7 +604,7 @@ function EpisodeRow({
 					Watched
 				</span>
 			)}
-			<ProgressLine percent={watched ? 100 : percent} />
+			<ProgressLine percent={percent ?? (watched ? 100 : null)} />
 		</div>
 	);
 
@@ -721,6 +726,13 @@ function SeasonsSection({ detail }: { detail: WatchDetail }) {
 							className="watch-focus w-full flex items-center justify-between gap-2 px-4 py-2.5 rounded-lg bg-muted border border-border text-left cursor-pointer font-medium"
 						/>
 					</div>
+				)}
+				{season && (
+					<SeasonMoreMenu
+						season={season}
+						label={seasonLabel(season.seasonNumber, season.title)}
+						detail={detail}
+					/>
 				)}
 			</div>
 			{season && (

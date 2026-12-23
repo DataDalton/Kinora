@@ -67,6 +67,7 @@ export function useLibraryImportJob(onFinished: (job: ImportJob) => void) {
 	});
 
 	const cancelMutation = useMutation({
+		meta: { inlineError: true },
 		mutationFn: async (id: number) => {
 			const response = await api.post(
 				`/library-import/jobs/${id}/cancel`,

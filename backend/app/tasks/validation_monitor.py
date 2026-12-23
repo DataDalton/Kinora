@@ -20,7 +20,7 @@ import time
 from app.tasks.celery_app import celery_app, runAsync
 from app.tasks.jobs import recordTaskRun
 from app.db import get_pool
-from app.services import media_types
+from app.services import failed_downloads, media_status, media_types
 from app.services.download_clients.qbittorrent import get_qbittorrent_client
 from app.services.media_profile import MediaProfile
 from app.services.torrent_validator import (
@@ -39,6 +39,10 @@ from app.services.torrent_validator import (
     STEP_PENDING,
 )
 from app.core.clock import utcNowIso
+
+# Seconds a magnet may wait for its file list, which needs one peer that has it.
+METADATA_TIMEOUT = 2 * 60 * 60
+METADATA_REASON = "no peer sent the torrent's file list"
 
 
 @celery_app.task(name="app.tasks.validation_monitor.check_validating_torrents")
@@ -119,13 +123,11 @@ async def _validateOne(client, pool, torrent) -> str:
     if torrent is None or "validating" not in (torrent.tags or []):
         return None
     if not torrent_validator.is_metadata_ready(torrent):
-        await write_validation_state(torrent.hash, STEP_PENDING)
-        return STEP_PENDING
+        return await _waitForMetadata(client, pool, torrent)
 
     files = await client.get_torrent_files(torrent.hash)
     if not files:
-        await write_validation_state(torrent.hash, STEP_PENDING)
-        return STEP_PENDING
+        return await _waitForMetadata(client, pool, torrent)
 
     async with pool.acquire() as conn:
         media_type, profileRow = await _get_profile_for_torrent(conn, torrent)
@@ -149,6 +151,36 @@ async def _validateOne(client, pool, torrent) -> str:
     await handle_validation_failure(client, torrent.hash, profile.validation_failure_action, report, media_type)
     print(f"Validation failed: {torrent.name} - {report.message}")
     await write_validation_state(torrent.hash, STEP_FAILED, report)
+    return STEP_FAILED
+
+
+async def _waitForMetadata(client, pool, torrent) -> str:
+    """
+    Leave a torrent without its file list pending, and give up on it once METADATA_TIMEOUT has
+    passed since it was added. Its release then counts as failed, so another one is searched. The
+    torrent stays in the download client, tagged as failed. One a person added by hand without a
+    library item keeps waiting.
+    """
+    addedOn = torrent.added_on or 0
+    waited = time.time() - addedOn if addedOn > 0 else 0
+    download = None
+    if waited > METADATA_TIMEOUT:
+        download = await pool.fetchrow(
+            "UPDATE download_history SET status = 'failed', error_message = $2, import_retry_started_at = NULL, "
+            f"updated_at = NOW() WHERE torrent_hash = $1 AND status IN {media_status.IN_CLIENT_SQL} "
+            "RETURNING torrent_hash, torrent_title, media_type, media_id, episode_ids",
+            torrent.hash,
+            METADATA_REASON,
+        )
+    if download is None:
+        await write_validation_state(torrent.hash, STEP_PENDING)
+        return STEP_PENDING
+    await write_validation_state(torrent.hash, STEP_FAILED)
+    await client.remove_tags(torrent.hash, ["validating"])
+    await client.set_tags(torrent.hash, ["validation-failed"])
+    await media_status.releaseDownloadingStatus(pool, download["media_type"], download["media_id"])
+    await failed_downloads.downloadFailed(pool, dict(download), METADATA_REASON)
+    print(f"Gave up on {torrent.name}. {METADATA_REASON}")
     return STEP_FAILED
 
 

@@ -74,11 +74,29 @@ async def itemHasFile(conn: asyncpg.Connection, mediaType: str, mediaId: int) ->
     return bool(await conn.fetchval(sql, mediaId))
 
 
+async def albumMissesTracks(conn: asyncpg.Connection, albumId: int) -> bool:
+    """
+    Whether an album has fewer files than tracks. Files are counted as well as the tracks linked
+    to one, since a file whose track could not be told still counts for the album.
+    """
+    return bool(
+        await conn.fetchval(
+            """
+            SELECT COUNT(*) FILTER (WHERE NOT has_file) > 0 AND COUNT(*) > (
+                SELECT COUNT(*) FROM media_files WHERE media_type = 'album' AND media_id = $1
+            )
+            FROM tracks WHERE album_id = $1
+            """,
+            albumId,
+        )
+    )
+
+
 async def releaseDownloadingStatus(conn: asyncpg.Connection, mediaType: str, mediaId: int) -> None:
     """
     Move an item out of 'downloading' once none of its downloads are active. It returns
     to 'completed' when it already has a file, such as a removed upgrade, and to 'wanted'
-    otherwise. An item in any other status is left alone.
+    otherwise, as does an album that still misses tracks. An item in any other status is left alone.
     """
     downloadType = media_types.downloadType(mediaType)
     if downloadType is None or mediaId is None:
@@ -94,11 +112,13 @@ async def releaseDownloadingStatus(conn: asyncpg.Connection, mediaType: str, med
     if stillActive:
         return
 
-    hasFile = await itemHasFile(conn, downloadType.key, mediaId)
+    done = await itemHasFile(conn, downloadType.key, mediaId)
+    if done and downloadType.key == media_types.ALBUM.key:
+        done = not await albumMissesTracks(conn, mediaId)
     await conn.execute(
         f"UPDATE {table} SET status = $2, updated_at = NOW() WHERE id = $1 AND status = 'downloading'",
         mediaId,
-        "completed" if hasFile else "wanted",
+        "completed" if done else "wanted",
     )
 
 

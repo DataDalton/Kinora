@@ -18,7 +18,6 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
-import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -29,8 +28,6 @@ import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import com.kinora.tv.core.api.ApiException
 import com.kinora.tv.core.api.KinoraJson
-import com.kinora.tv.core.api.NoServerException
-import com.kinora.tv.core.api.UnexpectedResponseException
 import com.kinora.tv.core.model.AudioSettings
 import com.kinora.tv.core.model.Bookmark
 import com.kinora.tv.core.model.BookmarkCreate
@@ -86,8 +83,11 @@ import com.kinora.tv.core.playback.SessionRequest
 import com.kinora.tv.core.playback.SleepState
 import com.kinora.tv.core.playback.SleepTimer
 import com.kinora.tv.core.playback.StreamChoice
+import com.kinora.tv.core.playback.StreamReconnect
 import com.kinora.tv.core.playback.SubtitleDelays
 import com.kinora.tv.core.playback.SubtitleOffsets
+import com.kinora.tv.core.playback.SubtitlePick
+import com.kinora.tv.core.playback.SubtitlePicks
 import com.kinora.tv.core.playback.TrackLabels
 import com.kinora.tv.core.playback.formatTimecode
 import com.kinora.tv.core.remote.PresenceSource
@@ -142,6 +142,8 @@ data class PlaybackTime(
 
 data class PlayerUiState(
     val loading: Boolean = true,
+    /** The stream dropped and is being opened again. */
+    val reconnecting: Boolean = false,
     val error: String? = null,
     val session: PlaybackSession? = null,
     val playing: Boolean = false,
@@ -223,6 +225,15 @@ data class PlayerUiState(
 ) {
     /** A song, which plays on into the next track of the queue without a gap. */
     val isMusic: Boolean get() = session?.media?.mediaType == MediaTypes.TRACK
+
+    /** The TV may sleep while playback is paused or over, or shows an error. A stream on its way keeps it awake. */
+    val keepsScreenOn: Boolean
+        get() = when {
+            error != null || ended -> false
+            playing || cinema != null -> true
+            session == null -> loading
+            else -> !paused
+        }
 
     val upNextImage: String? get() = nextItem?.imageUrl ?: session?.media?.backdropUrl ?: session?.media?.posterUrl
 
@@ -335,8 +346,12 @@ class PlayerViewModel(
     /** The subtitle shown before the captions key turned them off, to bring back with the next press. */
     private var lastSubtitleIndex: Int? = null
 
-    /** When the last session that answered 410 was opened again, see renewEndedSession. */
+    /** The subtitle the viewer picked for this item, or off, null while the server's pick stands. */
+    private var subtitlePick: SubtitlePick? = null
+
+    /** When the last session that answered 410 was opened again, see [recoverStream]. */
     private var lastRenewalAt = 0L
+    private val reconnect = StreamReconnect(viewModelScope, SystemClock::elapsedRealtime) { reopenStream() }
 
     /** The next song's session, already in the playlist after the playing one. */
     private var upcoming: PlaybackSession? = null
@@ -406,6 +421,8 @@ class PlayerViewModel(
             }
         }
         viewModelScope.launch { countdownLoop() }
+        // The account's socket opens again as soon as the server answers.
+        viewModelScope.launch { services.client.realtime.opened.collect { reconnect.tryNow() } }
         viewModelScope.launch {
             services.client.realtime.messages.collect { message ->
                 if ((message["type"] as? JsonPrimitive)?.contentOrNull != "playback_stopped") return@collect
@@ -490,12 +507,15 @@ class PlayerViewModel(
 
     /**
      * Opens a session. rememberVersion stores the requested file as the profile's version
-     * choice, which only a pick from the version page does.
+     * choice, which only a pick from the version page does. The viewer's subtitle pick goes
+     * along, and keepPaused leaves a paused player paused.
      */
-    private fun openSession(choice: StreamChoice, startPosition: Double?, rememberVersion: Boolean = false) {
+    private fun openSession(choice: StreamChoice, startPosition: Double?, rememberVersion: Boolean = false, keepPaused: Boolean = false) {
         val seq = ++requestSeq
         state.update { it.copy(loading = true, error = null) }
         val request = item
+        val pick = subtitlePick
+        val playingFile = state.value.session?.takeIf { it.media.mediaType == request.mediaType && it.media.mediaId == request.mediaId }?.fileId
         viewModelScope.launch {
             val capabilities = withContext(Dispatchers.Default) {
                 audioRoute = DeviceProbe.audioRoute(app)
@@ -503,37 +523,62 @@ class PlayerViewModel(
                 DeviceProbe.capabilities(app)
             }
             val serverAudio = if (request.mediaType == MediaTypes.TRACK) null else AudioRouting.serverAudioFor(settingsFor(request), audioRoute)
-            val created = try {
-                val body = SessionRequest(
-                    request.mediaType,
-                    request.mediaId,
-                    request.fileId,
-                    startPosition,
-                    choice,
-                    capabilities,
-                    rememberVersion,
-                    serverAudio,
-                )
-                if (request.whileDownloading && request.mediaType != MediaTypes.TRACK) {
-                    openPartial(body) { seq == requestSeq }
-                } else {
-                    services.playback.createSession(body)
-                }
-            } catch (error: IOException) {
-                if (seq == requestSeq) state.update { it.copy(loading = false, error = describePlaybackError(error)) }
-                return@launch
-            }
-            if (seq != requestSeq) {
-                services.reportScope.launch {
-                    try {
-                        services.playback.stopSession(created.playSessionId, created.startPosition)
-                    } catch (_: IOException) {
-                        // The server ends abandoned sessions on its own.
+            val opened = try {
+                SubtitlePicks.open(choice, pick, request.fileId ?: playingFile, ::discardSession) { wanted ->
+                    val body = SessionRequest(
+                        request.mediaType,
+                        request.mediaId,
+                        request.fileId,
+                        startPosition,
+                        wanted,
+                        capabilities,
+                        rememberVersion,
+                        serverAudio,
+                    )
+                    if (request.whileDownloading && request.mediaType != MediaTypes.TRACK) {
+                        openPartial(body) { seq == requestSeq }
+                    } else {
+                        services.playback.createSession(body)
                     }
                 }
+            } catch (error: IOException) {
+                if (seq == requestSeq) onOpenFailed(error)
                 return@launch
             }
-            attach(created, choice, serverAudio = serverAudio)
+            val created = opened.session
+            if (seq != requestSeq) {
+                discardSession(created)
+                return@launch
+            }
+            // A pick made while the session opened stays the one to show next.
+            if (subtitlePick == pick) subtitlePick = opened.pick
+            attach(created, choice, opened.drawnIndex, serverAudio = serverAudio, keepPaused = keepPaused)
+        }
+    }
+
+    /** A stream that played keeps trying while the server can't be reached. Everything else shows why nothing opened. */
+    private fun onOpenFailed(error: IOException) {
+        val message = describePlaybackError(error)
+        when {
+            state.value.session != null && StreamReconnect.isServerUnreachable(error) -> reconnectLater(false, message)
+            reconnect.failing && StreamReconnect.isServerFailure(error) -> reconnectLater(true, message)
+            else -> showError(message)
+        }
+    }
+
+    private fun showError(message: String) {
+        reconnect.cancel()
+        state.update { it.copy(loading = false, reconnecting = false, error = message) }
+    }
+
+    /** Ends a session nobody watched, at the position it started from. */
+    private fun discardSession(session: PlaybackSession) {
+        services.reportScope.launch {
+            try {
+                services.playback.stopSession(session.playSessionId, session.startPosition)
+            } catch (_: IOException) {
+                // The server ends abandoned sessions on its own.
+            }
         }
     }
 
@@ -582,49 +627,80 @@ class PlayerViewModel(
     }
 
     /**
-     * Opens a new session at the same position when the stream answers 410 because the server
-     * ended the session, after a long pause or when a conversion starts over with another
-     * encoder. The server is asked first, so a stop by an administrator or a watch limit shows
-     * its reason instead. At most one renewal runs per RENEW_INTERVAL_MILLIS, so a session that
-     * keeps ending shows the error.
+     * Continues a stream that stopped loading. The server is asked about the session first. One it
+     * ended after a long pause opens again at the same position, at most once per
+     * RENEW_INTERVAL_MILLIS, and one an administrator or a watch limit ended shows the reason. A
+     * lost connection or a server that restarts is tried again with growing waits, and so is a
+     * stream that stops while the server still answers. False for an error a new stream does
+     * not help.
      */
-    private fun renewEndedSession(error: PlaybackException): Boolean {
-        val code = (error.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode
-        val session = state.value.session
-        val now = SystemClock.elapsedRealtime()
-        if (code != GONE || session == null || room != null || now - lastRenewalAt < RENEW_INTERVAL_MILLIS) return false
-        lastRenewalAt = now
+    private fun recoverStream(error: PlaybackException): Boolean {
+        val session = state.value.session ?: return false
+        if (error.errorCode !in STREAM_ERRORS) return false
         val position = time.value.position
-        val choice = state.value.choice
         val failure = "This TV could not play the stream. ${error.errorCodeName}"
         state.update { it.copy(loading = true, error = null) }
         viewModelScope.launch {
-            val ended = try {
-                services.playback.reportProgress(session.playSessionId, ProgressReport(position, paused = true))
-                    ?.let { answer -> answer.reason ?: "An administrator stopped this playback." }
+            val problem = try {
+                val stop = services.playback.reportProgress(session.playSessionId, ProgressReport(position, paused = true))
+                if (stop != null) {
+                    if (state.value.session?.playSessionId == session.playSessionId) {
+                        showError(stop.reason ?: "An administrator stopped this playback.")
+                    }
+                    return@launch
+                }
+                null
             } catch (problem: IOException) {
-                if ((problem as? ApiException)?.status == GONE) null else failure
+                problem
             }
             if (state.value.session?.playSessionId != session.playSessionId) return@launch
-            if (ended != null) {
-                state.update { it.copy(loading = false, error = ended) }
-            } else {
-                openSession(choice, position)
+            val now = SystemClock.elapsedRealtime()
+            when {
+                (problem as? ApiException)?.status == GONE -> if (now - lastRenewalAt < RENEW_INTERVAL_MILLIS) {
+                    showError(failure)
+                } else {
+                    lastRenewalAt = now
+                    reopenStream()
+                }
+
+                problem != null && StreamReconnect.isServerUnreachable(problem) ->
+                    reconnectLater(false, StreamReconnect.UNREACHABLE_MESSAGE)
+
+                problem == null || StreamReconnect.isServerFailure(problem) -> reconnectLater(true, failure)
+
+                else -> showError(failure)
             }
         }
         return true
     }
 
+    /** Plans the next attempt to open the stream, or shows the message once there were enough. */
+    private fun reconnectLater(serverAnswered: Boolean, message: String) {
+        if (reconnect.schedule(serverAnswered)) {
+            state.update { it.copy(loading = true, reconnecting = true, error = null) }
+        } else {
+            showError(message)
+        }
+    }
+
+    /** A new session where playback stopped, or where the party is by now. */
+    private fun reopenStream() = openSession(state.value.choice, room?.currentPosition() ?: time.value.position, keepPaused = !player.playWhenReady)
+
     /**
      * Shows a session. continuing marks the next song, which already plays from the playlist,
-     * so the player keeps its stream.
+     * so the player keeps its stream. textIndex is the subtitle the player draws.
      */
-    private fun attach(session: PlaybackSession, choice: StreamChoice, continuing: Boolean = false, serverAudio: AudioSettings? = null) {
+    private fun attach(
+        session: PlaybackSession,
+        choice: StreamChoice,
+        textIndex: Int?,
+        continuing: Boolean = false,
+        serverAudio: AudioSettings? = null,
+        keepPaused: Boolean = false,
+    ) {
         reporter?.stop()
         val server = services.client.server.value ?: return
         if (!continuing) dropUpcoming()
-        val selected = session.subtitleTracks.firstOrNull { it.index == session.selectedSubtitleIndex }
-        val textIndex = selected?.takeIf { it.drawnByPlayer }?.index
         val queued = playQueue.next(session.media.mediaType, session.media.mediaId)
         val next = when {
             room != null -> null
@@ -637,8 +713,9 @@ class PlayerViewModel(
         val showKey = session.showPreferences?.let { "${it.showType}:${it.showId}" }
         val autoplay = autoplayChoice?.takeIf { it.first == showKey }?.second
             ?: session.autoplayNext ?: session.showPreferences?.effectiveAutoplayNext ?: true
+        reconnect.opened()
         reportedPosition = session.startPosition
-        reportedPaused = false
+        reportedPaused = keepPaused
         time.update { it.copy(position = session.startPosition, duration = session.duration) }
         state.update {
             it.copy(
@@ -651,6 +728,7 @@ class PlayerViewModel(
                 meshOffsets = emptyMap(),
                 nextItem = next,
                 showAutoplay = if (showKey != null) autoplay else null,
+                reconnecting = false,
                 error = null,
             )
         }
@@ -681,12 +759,12 @@ class PlayerViewModel(
             applyMusicMode()
             player.setMediaSource(StreamSources.build(session, server, dataSources), (session.startPosition * 1000).toLong())
             player.prepare()
-            player.playWhenReady = room?.view?.value?.let { it.ended != null || !it.state.paused } ?: true
+            player.playWhenReady = room?.view?.value?.let { it.ended != null || !it.state.paused } ?: !keepPaused
         }
         reporter = ProgressReporter(services.playback, session.playSessionId, reportedMedia, services.reportScope, onStopped = { reason ->
             viewModelScope.launch {
                 player.pause()
-                state.update { it.copy(error = reason, loading = false) }
+                showError(reason)
             }
         }).also { it.start() }
         health?.stop()
@@ -724,6 +802,8 @@ class PlayerViewModel(
     /** Opens another item in this player, the next episode or one a remote asked for. */
     fun load(mediaType: String, mediaId: Long, position: Double?) {
         endCrossfade()
+        reconnect.cancel()
+        subtitlePick = null
         reporter?.stop()
         reporter = null
         health?.stop()
@@ -744,6 +824,7 @@ class PlayerViewModel(
         state.update {
             it.copy(
                 session = null,
+                reconnecting = false,
                 subtitle = null,
                 secondSubtitle = null,
                 secondSubtitleIndex = null,
@@ -763,6 +844,7 @@ class PlayerViewModel(
             joinParty(partyId)
             return
         }
+        reconnect.cancel()
         val position = room?.currentPosition() ?: reportedPosition.takeIf { state.value.session != null }
         openSession(state.value.choice, position)
     }
@@ -821,7 +903,7 @@ class PlayerViewModel(
         while (player.currentMediaItemIndex > 0) player.removeMediaItem(0)
         services.streak.reset()
         item = PlayerRequest(next.media.mediaType, next.media.mediaId, 0.0)
-        attach(next, StreamChoice(), continuing = true)
+        attach(next, StreamChoice(), SubtitlePicks.drawnIndex(next), continuing = true)
     }
 
     /** Forgets the queued song, ending its session on the server. */
@@ -890,6 +972,7 @@ class PlayerViewModel(
         state.update { it.copy(speed = 1f, loop = false, storedReactions = emptyList(), canHost = false) }
         player.setPlaybackSpeed(1f)
         player.repeatMode = Player.REPEAT_MODE_OFF
+        if (item.mediaType != snapshot.party.mediaType || item.mediaId != snapshot.party.mediaId) subtitlePick = null
         item = PlayerRequest(snapshot.party.mediaType, snapshot.party.mediaId, partyId = partyId)
         // Everyone starts at the party's quality, which for the host is the quality it chose last.
         pickedOwnQuality = false
@@ -1106,7 +1189,7 @@ class PlayerViewModel(
 
         override fun play() {
             // Between items the next session sets the stream, so only the wish to play is kept.
-            if (state.value.session != null && player.playbackState == Player.STATE_IDLE) player.prepare()
+            if (state.value.session != null && player.playbackState == Player.STATE_IDLE && !state.value.reconnecting) player.prepare()
             player.playWhenReady = true
         }
 
@@ -1122,12 +1205,13 @@ class PlayerViewModel(
     // Playback controls
 
     fun togglePlay() {
-        if (player.isPlaying) pause() else play()
+        if (pausesOnToggle(player, state.value.reconnecting)) pause() else play()
     }
 
     fun play() {
         if (player.playbackState == Player.STATE_ENDED) player.seekTo(0)
-        if (player.playbackState == Player.STATE_IDLE) player.prepare()
+        // A stream that reconnects starts from its new session.
+        if (player.playbackState == Player.STATE_IDLE && !state.value.reconnecting) player.prepare()
         player.play()
         room?.userAction(PartyRoom.REASON_PLAY)
     }
@@ -1882,18 +1966,19 @@ class PlayerViewModel(
     override fun selectSubtitle(index: Int?) {
         val session = state.value.session ?: return
         val chosen = index?.let { wanted -> session.subtitleTracks.firstOrNull { it.index == wanted } }
+        subtitlePick = SubtitlePick.of(session, chosen)
         if (index == null) {
             remember(ShowPreferencesUpdate(subtitle = ShowSubtitleChoice(enabled = false)))
         } else if (chosen?.language != null) {
             remember(ShowPreferencesUpdate(subtitle = ShowSubtitleChoice(true, chosen.language, chosen.forced, chosen.hearingImpaired)))
         }
         if (chosen != null && !chosen.drawnByPlayer) {
-            changeStream(StreamChoice(subtitleIndex = chosen.index, subtitleChosen = true))
+            changeStream(StreamChoice())
             return
         }
         if (state.value.burnedSubtitle != null) {
             // The picture carries the current subtitle, so a clean stream is needed.
-            changeStream(StreamChoice(subtitleIndex = chosen?.index, subtitleChosen = true))
+            changeStream(StreamChoice())
             return
         }
         state.update { it.copy(textSubtitleIndex = chosen?.index) }
@@ -1924,11 +2009,11 @@ class PlayerViewModel(
         openSession(state.value.choice.copy(hdrMode = mode), player.currentPosition / 1000.0)
     }
 
-    /** Plays another file of the item at the same position, the web version picker. The track choices belong to the old file. */
+    /** Plays another file of the item at the same position, the web version picker. The audio choice belongs to the old file. */
     override fun selectVersion(fileId: Long) {
         if (state.value.session?.fileId == fileId) return
         item = item.copy(fileId = fileId)
-        val choice = state.value.choice.copy(audioIndex = null, subtitleIndex = null, subtitleChosen = false)
+        val choice = state.value.choice.copy(audioIndex = null)
         openSession(choice, player.currentPosition / 1000.0, rememberVersion = true)
     }
 
@@ -2295,6 +2380,7 @@ class PlayerViewModel(
         dropUpcoming()
         reporter?.stop()
         reporter = null
+        reconnect.cancel()
         health?.stop()
         health = null
         subtitleJob?.cancel()
@@ -2377,6 +2463,8 @@ class PlayerViewModel(
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             reportedPaused = !playWhenReady
             state.update { it.copy(paused = !playWhenReady) }
+            // Unplugged headphones and another app taking the sound pause for the viewer, so the party hears of it too.
+            if (!playWhenReady && reason in SYSTEM_PAUSES) room?.userAction(PartyRoom.REASON_PAUSE)
             if (!playWhenReady) reporter?.onPaused(ended = player.playbackState == Player.STATE_ENDED)
             if (!playWhenReady) health?.onSettled()
         }
@@ -2446,9 +2534,9 @@ class PlayerViewModel(
         }
 
         override fun onPlayerError(error: PlaybackException) {
-            if (renewEndedSession(error)) return
+            if (recoverStream(error)) return
             FileHealthKinds.of(error)?.let { health?.onProblem(it, time.value.position, error.errorCodeName) }
-            state.update { it.copy(loading = false, error = "This TV could not play the stream. ${error.errorCodeName}") }
+            showError("This TV could not play the stream. ${error.errorCodeName}")
         }
     }
 
@@ -2499,6 +2587,20 @@ class PlayerViewModel(
         const val PARTIAL_STATUS_MILLIS = 10_000L
         private const val RENEW_INTERVAL_MILLIS = 60_000L
 
+        /** The player errors of a stream that stopped loading, which a new session may continue. */
+        val STREAM_ERRORS = setOf(
+            PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+            PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+        )
+
+        /** Why ExoPlayer pauses on its own. */
+        private val SYSTEM_PAUSES = setOf(
+            Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS,
+            Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY,
+        )
+
         /** The next song's session opens this long before the playing one ends. */
         const val PREFETCH_LEAD_SECONDS = 30.0
         private const val POSITION_TICK_MILLIS = 250L
@@ -2547,8 +2649,19 @@ class PlayerViewModel(
             return start to minOf(seconds.toDouble(), end - start)
         }
 
+        /**
+         * Whether the play button pauses. That is while the video plays or loads, and while a dropped
+         * stream reconnects. A finished, failed or interrupted video plays instead.
+         */
+        fun pausesOnToggle(player: Player, reconnecting: Boolean): Boolean =
+            player.playWhenReady &&
+                player.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE &&
+                player.playbackState != Player.STATE_ENDED &&
+                (player.playbackState != Player.STATE_IDLE || reconnecting)
+
         /** A plain message for a failed session request, the same words as the web player. */
         fun describePlaybackError(error: IOException): String {
+            if (StreamReconnect.isServerUnreachable(error)) return StreamReconnect.UNREACHABLE_MESSAGE
             if (error is ApiException) {
                 return when (error.status) {
                     403 -> error.detail ?: "Your account does not have permission to play this."
@@ -2558,8 +2671,7 @@ class PlayerViewModel(
                     else -> error.detail ?: "Playback could not start."
                 }
             }
-            if (error is UnexpectedResponseException || error is NoServerException) return "Playback could not start."
-            return "The server could not be reached. Check the connection and try again."
+            return "Playback could not start."
         }
     }
 }

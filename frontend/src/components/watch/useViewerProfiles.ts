@@ -51,6 +51,7 @@ export function useNeedsProfileChoice(): {
 export function useSelectProfile() {
 	const queryClient = useQueryClient();
 	return useMutation({
+		meta: { inlineError: true },
 		mutationFn: ({ id, pin }: { id: number; pin?: string }) =>
 			selectProfile(id, pin),
 		onSuccess: (_result, { id }) => {

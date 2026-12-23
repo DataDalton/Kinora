@@ -1,6 +1,7 @@
 "use client";
 
 import Image from "next/image";
+import Link from "next/link";
 import { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import {
@@ -11,6 +12,7 @@ import {
 	User,
 	Calendar,
 	XCircle,
+	ExternalLink,
 } from "lucide-react";
 import { usePermissions } from "@/contexts/PermissionContext";
 import { api } from "@/lib/api";
@@ -26,11 +28,19 @@ import PageHeader from "@/components/PageHeader";
 import { useToast } from "@/components/toast/ToastProvider";
 import { useModalDismiss } from "@/hooks/useModalDismiss";
 import { relativeTime } from "@/lib/format";
-import { mediaTypeIcon, mediaTypeOf, useMediaTypes } from "@/lib/mediaTypes";
+import {
+	mediaItemPath,
+	mediaTypeIcon,
+	mediaTypeOf,
+	useMediaTypes,
+} from "@/lib/mediaTypes";
+import { PLACEHOLDER_POSTER, posterUrl } from "@/lib/posterUrl";
+import ConfirmModal from "@/components/ConfirmModal";
+import { LoadError } from "@/components/ListState";
 import { cardGridStyle, pageWidthClass } from "@/lib/pageLayout";
 import { apiErrorMessage } from "@/lib/apiError";
 
-type StatusFilter = "all" | "pending" | "approved" | "denied";
+type StatusFilter = "all" | "pending" | "approved" | "denied" | "cancelled";
 
 interface CurrentUser {
 	id: number;
@@ -47,6 +57,8 @@ export default function RequestsPage() {
 	);
 	const [showDetailModal, setShowDetailModal] = useState(false);
 	const [reviewNotes, setReviewNotes] = useState("");
+	// The request a deny was asked for, until it is confirmed.
+	const [denyTarget, setDenyTarget] = useState<MediaRequest | null>(null);
 	const toast = useToast();
 
 	// Fetch current user for ownership checks
@@ -66,7 +78,13 @@ export default function RequestsPage() {
 	});
 
 	// Fetch requests based on filter
-	const { data: requests, isLoading } = useQuery<MediaRequest[]>({
+	const {
+		data: requests,
+		isLoading,
+		error: requestsError,
+		refetch,
+		isFetching,
+	} = useQuery<MediaRequest[]>({
 		queryKey: ["requests", statusFilter],
 		queryFn: () =>
 			getRequests(statusFilter === "all" ? undefined : statusFilter),
@@ -180,10 +198,15 @@ export default function RequestsPage() {
 			cancelMutation.isPending,
 	});
 
-	const getPosterUrl = (path: string | null | undefined) => {
-		if (!path) return "/placeholder-poster.svg";
-		return `https://image.tmdb.org/t/p/w500${path}`;
-	};
+	// The page of the title an approved request added to the library.
+	const createdPath = (request: MediaRequest) =>
+		request.status === "approved"
+			? mediaItemPath(
+					mediaCatalog,
+					request.mediaType,
+					request.createdMediaId,
+				)
+			: null;
 
 	const getMediaTypeIcon = (mediaType: string) => {
 		const Icon = mediaTypeIcon(mediaType);
@@ -268,11 +291,13 @@ export default function RequestsPage() {
 		});
 	};
 
-	const handleDeny = (request: MediaRequest) => {
-		denyMutation.mutate({
-			request,
-			notes: reviewNotes || undefined,
-		});
+	const confirmDeny = () => {
+		if (denyTarget)
+			denyMutation.mutate({
+				request: denyTarget,
+				notes: reviewNotes || undefined,
+			});
+		setDenyTarget(null);
 	};
 
 	const handleCancel = (request: MediaRequest) => {
@@ -295,6 +320,11 @@ export default function RequestsPage() {
 			id: "denied" as StatusFilter,
 			label: "Denied",
 			count: counts?.denied || 0,
+		},
+		{
+			id: "cancelled" as StatusFilter,
+			label: "Cancelled",
+			count: counts?.cancelled || 0,
 		},
 	];
 
@@ -341,6 +371,13 @@ export default function RequestsPage() {
 					<div className="text-center py-12">
 						<div className="animate-pulse">Loading requests...</div>
 					</div>
+				) : requestsError && !requests ? (
+					<LoadError
+						what="the requests"
+						error={requestsError}
+						onRetry={() => refetch()}
+						isRetrying={isFetching}
+					/>
 				) : requests && requests.length > 0 ? (
 					/* Request Cards Grid */
 					<div className="grid gap-4" style={cardGridStyle}>
@@ -353,7 +390,10 @@ export default function RequestsPage() {
 								{/* Poster Section */}
 								<div className="relative aspect-[2/3]">
 									<Image
-										src={getPosterUrl(request.posterPath)}
+										src={
+											posterUrl(request.posterPath) ??
+											PLACEHOLDER_POSTER
+										}
 										alt={request.title}
 										className="w-full h-full object-cover"
 										width={500}
@@ -412,6 +452,17 @@ export default function RequestsPage() {
 										</div>
 									)}
 
+									{createdPath(request) && (
+										<Link
+											href={createdPath(request)!}
+											onClick={(e) => e.stopPropagation()}
+											className="w-full flex items-center justify-center gap-1 px-3 py-2 bg-primary text-primary-foreground rounded-lg hover:opacity-90 transition text-xs font-medium"
+										>
+											<ExternalLink className="w-3 h-3" />
+											Open in Library
+										</Link>
+									)}
+
 									{/* Action Buttons for Pending Requests */}
 									{request.status === "pending" && (
 										<div className="flex gap-2 pt-2">
@@ -437,10 +488,9 @@ export default function RequestsPage() {
 													<button
 														onClick={(e) => {
 															e.stopPropagation();
-															denyMutation.mutate(
-																{
-																	request,
-																},
+															setReviewNotes("");
+															setDenyTarget(
+																request,
 															);
 														}}
 														disabled={
@@ -509,7 +559,9 @@ export default function RequestsPage() {
 									? "No approved requests"
 									: statusFilter === "denied"
 										? "No denied requests"
-										: "No requests found"}
+										: statusFilter === "cancelled"
+											? "No cancelled requests"
+											: "No requests found"}
 						</h3>
 						<p className="text-muted-foreground">
 							{statusFilter === "pending"
@@ -530,7 +582,10 @@ export default function RequestsPage() {
 						{/* Modal Header */}
 						<div className="flex items-start gap-4 p-6 border-b border-border">
 							<Image
-								src={getPosterUrl(selectedRequest.posterPath)}
+								src={
+									posterUrl(selectedRequest.posterPath) ??
+									PLACEHOLDER_POSTER
+								}
 								alt={selectedRequest.title}
 								className="w-24 h-36 object-cover rounded-lg shadow-md"
 								width={96}
@@ -552,6 +607,7 @@ export default function RequestsPage() {
 										onClick={() =>
 											setShowDetailModal(false)
 										}
+										aria-label="Close"
 										className="p-2 hover:bg-accent rounded-lg transition cursor-pointer"
 									>
 										<X className="w-5 h-5" />
@@ -736,7 +792,9 @@ export default function RequestsPage() {
 											</button>
 											<button
 												onClick={() =>
-													handleDeny(selectedRequest)
+													setDenyTarget(
+														selectedRequest,
+													)
 												}
 												disabled={
 													denyMutation.isPending
@@ -766,6 +824,15 @@ export default function RequestsPage() {
 									)}
 								</>
 							)}
+							{createdPath(selectedRequest) && (
+								<Link
+									href={createdPath(selectedRequest)!}
+									className="flex-1 flex items-center justify-center gap-2 px-6 py-3 bg-primary text-primary-foreground rounded-lg hover:opacity-90 transition font-medium"
+								>
+									<ExternalLink className="w-5 h-5" />
+									Open in Library
+								</Link>
+							)}
 							<button
 								onClick={() => setShowDetailModal(false)}
 								className={`${selectedRequest.status !== "pending" ? "flex-1" : ""} px-6 py-3 bg-muted text-foreground rounded-lg hover:opacity-90 transition font-medium cursor-pointer`}
@@ -776,6 +843,16 @@ export default function RequestsPage() {
 					</div>
 				</div>
 			)}
+
+			<ConfirmModal
+				isOpen={denyTarget !== null}
+				title="Deny this request?"
+				message={`${denyTarget?.username} asked for ${denyTarget?.title}. They will see that it was denied.`}
+				confirmText="Deny"
+				variant="danger"
+				onConfirm={confirmDeny}
+				onCancel={() => setDenyTarget(null)}
+			/>
 		</div>
 	);
 }

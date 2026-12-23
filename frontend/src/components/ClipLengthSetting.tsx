@@ -33,6 +33,7 @@ export default function ClipLengthSetting() {
 		retry: false,
 	});
 	const save = useMutation({
+		meta: { inlineError: true },
 		mutationFn: async (seconds: number) => {
 			await api.put(`/settings/${CLIP_LENGTH_SETTING}`, {
 				value: String(seconds),

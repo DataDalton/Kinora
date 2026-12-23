@@ -465,7 +465,7 @@ async def createPartialSession(
         "selectedAudioIndex": audio.get("index") if audio else None,
         "selectedSubtitleIndex": subtitle["apiIndex"] if subtitle else None,
         "next": await playbackRoutes.withImage(
-            conn, await playbackRoutes.nextItem(conn, profile["id"], body.mediaType, body.mediaId)
+            conn, await playbackRoutes.nextItem(conn, body.mediaType, body.mediaId)
         ),
         "quality": qualityInfo,
         "autoplayNext": profileAutoplay,

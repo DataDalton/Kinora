@@ -2,15 +2,10 @@
 
 import { useState, useRef, useEffect, useLayoutEffect } from "react";
 import Link from "next/link";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { Bell, Check, Trash2 } from "lucide-react";
-import {
-	listNotifications,
-	getUnreadCount,
-	markNotificationRead,
-	markAllNotificationsRead,
-	deleteNotification,
-} from "@/lib/api/notifications";
+import { listNotifications, getUnreadCount } from "@/lib/api/notifications";
+import { useNotificationActions } from "@/hooks/useNotificationActions";
 import { SEVERITY_DOT_CLASSES } from "@/lib/notificationSeverity";
 import { relativeTime } from "@/lib/format";
 import { usePermissions } from "@/contexts/PermissionContext";
@@ -21,7 +16,6 @@ const PANEL_WIDTH = 320;
 const PANEL_EDGE_GAP = 8;
 
 export default function NotificationBell() {
-	const queryClient = useQueryClient();
 	// Notifications are shared by every user, so only administrators delete them.
 	const { hasPermission } = usePermissions();
 	const canDelete = hasPermission("system.admin");
@@ -63,7 +57,7 @@ export default function NotificationBell() {
 		enabled: !covered,
 	});
 
-	const { data, refetch } = useQuery({
+	const { data, isLoading, isError } = useQuery({
 		queryKey: ["notif-list"],
 		queryFn: () => listNotifications(false, 20),
 		enabled: open && !covered,
@@ -78,26 +72,14 @@ export default function NotificationBell() {
 		return () => document.removeEventListener("mousedown", handler);
 	}, []);
 
-	const refresh = () => {
-		queryClient.invalidateQueries({ queryKey: ["notif-unread"] });
-		refetch();
-	};
-
+	const {
+		markRead,
+		markAllRead,
+		remove,
+		open: openNotification,
+	} = useNotificationActions();
 	const unreadCount = unread ?? 0;
 	const notifications = data?.notifications ?? [];
-
-	const handleMarkRead = async (id: number) => {
-		await markNotificationRead(id);
-		refresh();
-	};
-	const handleMarkAll = async () => {
-		await markAllNotificationsRead();
-		refresh();
-	};
-	const handleDelete = async (id: number) => {
-		await deleteNotification(id);
-		refresh();
-	};
 
 	return (
 		<div className="relative" ref={ref}>
@@ -130,7 +112,7 @@ export default function NotificationBell() {
 						</span>
 						{unreadCount > 0 && (
 							<button
-								onClick={handleMarkAll}
+								onClick={() => markAllRead.mutate()}
 								className="text-xs text-primary hover:underline cursor-pointer"
 							>
 								Mark all read
@@ -141,7 +123,11 @@ export default function NotificationBell() {
 					<div className="max-h-96 overflow-y-auto">
 						{notifications.length === 0 ? (
 							<p className="px-4 py-8 text-center text-sm text-muted-foreground">
-								No notifications
+								{isLoading
+									? "Loading..."
+									: isError
+										? "Notifications could not be loaded"
+										: "No notifications"}
 							</p>
 						) : (
 							notifications.map((n) => (
@@ -154,7 +140,14 @@ export default function NotificationBell() {
 									<span
 										className={`w-2 h-2 rounded-full mt-1.5 flex-shrink-0 ${SEVERITY_DOT_CLASSES[n.severity]}`}
 									/>
-									<div className="flex-1 min-w-0">
+									<button
+										type="button"
+										onClick={() => {
+											openNotification(n);
+											setOpen(false);
+										}}
+										className="flex-1 min-w-0 text-left cursor-pointer"
+									>
 										<p className="text-sm font-medium">
 											{n.title}
 										</p>
@@ -166,15 +159,16 @@ export default function NotificationBell() {
 										<p className="text-xs text-muted-foreground mt-1">
 											{relativeTime(n.created_at)}
 										</p>
-									</div>
+									</button>
 									<div className="flex flex-col gap-1">
 										{!n.read && (
 											<button
 												onClick={() =>
-													handleMarkRead(n.id)
+													markRead.mutate(n.id)
 												}
 												className="p-1 rounded hover:bg-accent cursor-pointer"
 												title="Mark read"
+												aria-label="Mark read"
 											>
 												<Check className="w-3.5 h-3.5" />
 											</button>
@@ -182,10 +176,11 @@ export default function NotificationBell() {
 										{canDelete && (
 											<button
 												onClick={() =>
-													handleDelete(n.id)
+													remove.mutate(n.id)
 												}
 												className="p-1 rounded hover:bg-destructive/10 hover:text-destructive cursor-pointer"
 												title="Delete"
+												aria-label="Delete"
 											>
 												<Trash2 className="w-3.5 h-3.5" />
 											</button>

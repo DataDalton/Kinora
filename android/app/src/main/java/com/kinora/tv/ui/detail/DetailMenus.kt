@@ -195,7 +195,8 @@ private fun entryIcon(action: MenuAction): ImageVector = when (action) {
     MenuAction.MediaInfo -> LucideIcons.Info
     MenuAction.Markers -> LucideIcons.ScanSearch
     MenuAction.Delete -> LucideIcons.Trash2
-    MenuAction.Watched -> LucideIcons.Eye
+    MenuAction.Watched, MenuAction.MarkWatched -> LucideIcons.Eye
+    MenuAction.MarkUnwatched -> LucideIcons.EyeOff
     MenuAction.PlayFromStart -> LucideIcons.RotateCcw
     MenuAction.Version -> LucideIcons.Layers
     MenuAction.Extra -> LucideIcons.Clapperboard

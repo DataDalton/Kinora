@@ -210,6 +210,11 @@ class TMDBService:
         params = {"append_to_response": TV_APPENDS, "include_image_language": imageLanguages(region)}
         return await self._request(f"tv/{tmdb_id}", params, ttl=CACHE_TTL_SHORT)
 
+    async def getTvTitles(self, tmdbId: int) -> List[str]:
+        """The names a show goes by in other countries, as TMDB lists them."""
+        data = await self._request(f"tv/{int(tmdbId)}/alternative_titles")
+        return list(dict.fromkeys(entry["title"] for entry in data.get("results") or [] if entry.get("title")))
+
     async def get_tv_season(self, tmdb_id: int, season_number: int) -> Dict[str, Any]:
         """
         Get TV show season details including episodes

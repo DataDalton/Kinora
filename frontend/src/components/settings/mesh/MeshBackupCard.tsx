@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 	Archive,
@@ -62,18 +63,18 @@ interface BackupSwitch {
 const BACKUP_SWITCHES: BackupSwitch[] = [
 	{
 		key: "backup_store",
-		label: "Also keep my settings with friends",
+		label: "Keep my settings with friends",
 		summary:
 			"Members of your private meshes keep an encrypted copy of the settings, which a restore fetches.",
 		description:
-			"A new backup replaces the old copy everywhere. Turning this off asks every holder to delete it.",
+			"A new copy replaces the old one everywhere. Turning this off asks every holder to delete it.",
 		icon: Upload,
 	},
 	{
 		key: "backup_include_key",
-		label: "Include the mesh key in the friends' copy",
+		label: "Include the mesh key",
 		summary:
-			"A copy a friend hands back then brings back the key and the meshes too.",
+			"A copy a friend hands you as a file then brings back the key and the meshes too.",
 		description:
 			"Anyone with that copy and its password can act as this instance.",
 		icon: KeyRound,
@@ -97,9 +98,8 @@ const HOLD_PRESET_SIZES: { label: string; value: number }[] = [
 ];
 
 const SOURCE_LABELS: Record<MeshRestoreSource, string> = {
-	file: "A backup file",
 	members: "The copy friends keep",
-	own: "The copy kept here",
+	file: "A file a friend saved",
 };
 
 function saveFile(filename: string, text: string) {
@@ -126,7 +126,7 @@ function madeAt(seconds: number): string {
 	return relativeTime(new Date(seconds * 1000).toISOString());
 }
 
-// Two cards, the one backup of the key, meshes and settings with its restore, and the backups held here for friends.
+// Two cards, the settings copy friends keep with its restore, and the copies held here for friends.
 export default function MeshBackupCard({
 	meshEnabled,
 }: {
@@ -136,7 +136,7 @@ export default function MeshBackupCard({
 	const toast = useToast();
 	const [password, setPassword] = useState("");
 	const [repeat, setRepeat] = useState("");
-	const [source, setSource] = useState<MeshRestoreSource>("file");
+	const [source, setSource] = useState<MeshRestoreSource>("members");
 	const [fileText, setFileText] = useState<string | null>(null);
 	const [chosenFile, setChosenFile] = useState<{
 		name: string;
@@ -188,16 +188,15 @@ export default function MeshBackupCard({
 			return response.data as MeshBackupMade;
 		},
 		onSuccess: (result) => {
-			saveFile(result.filename, result.backup);
 			setPassword("");
 			setRepeat("");
 			refresh();
-			toast.success("Backup saved", {
-				description: `The file holds the mesh key, its meshes and ${result.rows} setting rows. Keep it apart from the password, which Kinora cannot recover.`,
+			toast.success("Copy made", {
+				description: `It holds ${result.rows} setting rows and goes to friends as they connect. Kinora cannot recover the password.`,
 			});
 		},
 		onError: (error: any) => {
-			toast.error("Couldn't make the backup", {
+			toast.error("Couldn't make the copy", {
 				description: errorDetail(error),
 			});
 		},
@@ -391,8 +390,7 @@ export default function MeshBackupCard({
 	const canOpen = restorePassword.length > 0 && !!fileText;
 	const canPreview =
 		restorePassword.length > 0 &&
-		(source !== "members" || !!state.fetch?.fetched_at) &&
-		(source !== "own" || !!state.own);
+		(source !== "members" || !!state.fetch?.fetched_at);
 	const planTables = preview?.plan.tables ?? [];
 	const pending = planTables.reduce(
 		(total, table) => total + table.added.length + table.changed.length,
@@ -438,10 +436,23 @@ export default function MeshBackupCard({
 			<div className={cardClass}>
 				<CardHeader
 					icon={Archive}
-					title="Backup"
+					title="Settings kept with friends"
 					status={state.own ? "active" : "off"}
-					statusTitle={state.own ? "Backup made" : "No backup yet"}
-					intro="One file and one password bring back the mesh key, its meshes and the settings. Only the password opens it."
+					statusTitle={state.own ? "Copy made" : "No copy yet"}
+					intro={
+						<>
+							Friends in your private meshes keep an encrypted
+							copy of your settings. For everything in Kinora,
+							download a{" "}
+							<Link
+								href="/settings?section=database&tab=backup"
+								className="text-primary hover:underline"
+							>
+								full backup
+							</Link>
+							.
+						</>
+					}
 				/>
 
 				<div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -451,10 +462,12 @@ export default function MeshBackupCard({
 				<div className="p-3 bg-muted/50 rounded-lg space-y-2">
 					<div className="flex items-center gap-2 text-sm font-medium">
 						<Lock className="w-4 h-4 text-muted-foreground" />
-						What a backup holds
+						What the copy holds
 					</div>
 					<div className="text-xs text-muted-foreground">
-						The mesh key with its meshes and member addresses,{" "}
+						{settings.backup_include_key
+							? "The mesh key with its meshes and member addresses, "
+							: "This instance's "}
 						{state.included.join(", ")}.
 					</div>
 					<div className="text-xs text-muted-foreground">
@@ -467,12 +480,11 @@ export default function MeshBackupCard({
 
 				<div className="grid grid-cols-1 md:grid-cols-2 gap-4">
 					<div className="p-3 bg-muted/50 rounded-lg space-y-2">
-						<div className="text-sm font-medium">Make a backup</div>
+						<div className="text-sm font-medium">Make a copy</div>
 						<p className="text-xs text-muted-foreground">
-							Kinora saves the file, encrypted with the password,
-							and never stores the password, so a lost password
-							cannot be recovered. Make a new backup after
-							changing settings or rotating the key.
+							Encrypted with a password that Kinora never stores,
+							so a lost password cannot be recovered. Make a new
+							copy after changing settings or rotating the key.
 						</p>
 						<input
 							type="password"
@@ -501,7 +513,7 @@ export default function MeshBackupCard({
 							) : (
 								<Archive className="w-4 h-4" />
 							)}
-							Make backup
+							Make copy
 						</button>
 					</div>
 
@@ -511,7 +523,7 @@ export default function MeshBackupCard({
 						</div>
 						{!state.own ? (
 							<p className="text-xs text-muted-foreground">
-								No backup yet.
+								No copy yet.
 							</p>
 						) : (
 							<>
@@ -527,7 +539,7 @@ export default function MeshBackupCard({
 									<div className="text-xs text-muted-foreground">
 										{settings.backup_store
 											? "No member holds it yet. It goes out once a member that holds backups connects."
-											: "Turn on Also keep my settings with friends to place it."}
+											: "Turn on Keep my settings with friends to place it."}
 									</div>
 								) : (
 									state.own.holders.map((holder) => (
@@ -571,11 +583,9 @@ export default function MeshBackupCard({
 						Restore
 					</div>
 					<p className="text-xs text-muted-foreground">
-						Open the backup file with its password. On a fresh
-						install in no mesh, Kinora installs the mesh key,
-						rejoins its meshes and asks friends for a newer copy of
-						the settings. The preview lists every change, nothing
-						applies until confirmed, and nothing is deleted.
+						Ask friends for the copy, or open a file a friend saved
+						for you. The preview lists every change, nothing applies
+						until confirmed, and nothing is deleted.
 					</p>
 					<div className="flex flex-wrap items-center gap-2">
 						<SelectDropdown<MeshRestoreSource>
@@ -594,7 +604,7 @@ export default function MeshBackupCard({
 								setPreview(null);
 								setOpened(null);
 							}}
-							className="w-48 flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-background border border-border focus:border-primary/50 focus:outline-none text-sm text-left cursor-pointer disabled:opacity-50"
+							className="w-64 max-w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-background border border-border focus:border-primary/50 focus:outline-none text-sm text-left cursor-pointer disabled:opacity-50"
 						/>
 						{source === "members" && (
 							<button
@@ -619,7 +629,7 @@ export default function MeshBackupCard({
 						<FilePicker
 							accept="application/json,.json"
 							file={chosenFile}
-							placeholder="Choose a mesh backup .json file"
+							placeholder="Choose the file your friend saved"
 							onFile={readFile}
 						/>
 					)}
@@ -631,7 +641,7 @@ export default function MeshBackupCard({
 							setPreview(null);
 							setOpened(null);
 						}}
-						placeholder="Password of the backup"
+						placeholder="Password of the copy"
 						className={inputClass}
 						autoComplete="off"
 					/>
@@ -647,7 +657,7 @@ export default function MeshBackupCard({
 							) : (
 								<FolderOpen className="w-4 h-4" />
 							)}
-							Open backup
+							Open file
 						</button>
 					) : (
 						<button
@@ -668,7 +678,7 @@ export default function MeshBackupCard({
 					{source === "file" && opened && (
 						<div className="space-y-2">
 							<div className="text-xs text-muted-foreground">
-								Backup made {madeAt(opened.made)}, holding{" "}
+								Copy made {madeAt(opened.made)}, holding{" "}
 								{opened.rows} setting rows.{" "}
 								{opened.installed !== null
 									? `Installed the mesh key and rejoining ${opened.installed} mesh(es).`
@@ -812,7 +822,7 @@ export default function MeshBackupCard({
 				<ConfirmModal
 					isOpen={confirmRestore}
 					title="Restore these settings"
-					message={`Kinora adds and changes the ${pending} setting rows listed in the preview. Nothing is deleted, and settings the backup does not hold stay as they are.`}
+					message={`Kinora adds and changes the ${pending} setting rows listed in the preview. Nothing is deleted, and settings the copy does not hold stay as they are.`}
 					confirmText="Restore"
 					variant="warning"
 					onConfirm={() =>
@@ -824,7 +834,7 @@ export default function MeshBackupCard({
 				<ConfirmModal
 					isOpen={confirmDelete}
 					title="Delete the copy friends keep"
-					message="The copy is deleted here, and every member holding it is asked to delete it too. Backup files and settings stay as they are."
+					message="The copy is deleted here, and every member holding it is asked to delete it too. Your settings stay as they are."
 					confirmText="Delete copy"
 					variant="danger"
 					onConfirm={() => deleteMutation.mutate()}

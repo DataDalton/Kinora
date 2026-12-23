@@ -9,6 +9,7 @@ Evaluated once per cycle by the seeding-monitor Celery task. Applies:
 - Seed-then-cleanup (remove imported torrents once goals and tracker minimums are met; opt-in)
 - Disk-space-aware pausing (pause downloads on a filesystem low on free space; never deletes)
 - Stalled/failed auto-recovery (blocklist and re-queue the media item; opt-in)
+- Stalled download notices (one per stall, for downloads auto-recovery leaves alone)
 - VPN kill switch + forwarded-port sync + drift notifications
 
 Per-torrent rule timers live in the durable torrent_rule_state table (not the
@@ -106,7 +107,7 @@ def _auto_recovery_on(profile_auto_recovery: Optional[bool], automation: Dict[st
     return bool(automation["auto_recovery_enabled"])
 
 
-def _stall_timeout_passed(stalled_since, automation: Dict[str, Any], now_dt) -> bool:
+def stallTimeoutPassed(stalled_since, automation: Dict[str, Any], now_dt) -> bool:
     """Whether a download stalled since stalled_since has reached the auto-recovery stall timeout."""
     elapsed_min = (now_dt - stalled_since).total_seconds() / 60.0
     return elapsed_min >= automation["stall_timeout_minutes"]
@@ -241,6 +242,11 @@ class SeedingRulesEngine:
 
         # Prune rule-state rows for torrents no longer present.
         await conn.execute("DELETE FROM torrent_rule_state WHERE torrent_hash <> ALL($1)", hashes)
+        await conn.execute(
+            "DELETE FROM raised_conditions WHERE starts_with(key, $1) AND key <> ALL($2::text[])",
+            notifications.DOWNLOAD_STALLED_PREFIX,
+            [f"{notifications.DOWNLOAD_STALLED_PREFIX}{torrentHash}" for torrentHash in hashes],
+        )
 
         return {"status": "success", "evaluated": len(torrents), **actions}
 
@@ -543,9 +549,13 @@ class SeedingRulesEngine:
         if not is_complete:
             # Auto-recovery deletes the torrent, so it only runs on torrents Kinora added.
             auto_recovery = ctx is not None and _auto_recovery_on(profile_auto_recovery, automation)
-            if auto_recovery and await self._handle_stall(conn, client, torrent, ctx, automation, state, now_dt):
-                actions["recovered"] += 1
-                return
+            if auto_recovery:
+                if await self._handle_stall(conn, client, torrent, ctx, automation, state, now_dt):
+                    actions["recovered"] += 1
+                    return
+            elif ctx is not None and ctx.get("status") in media_status.IN_CLIENT_STATUSES:
+                if await self._stallOverdue(conn, torrent, automation, state, now_dt):
+                    await self._announceStall(conn, torrent, ctx)
 
             # Disk-aware pausing of active downloads (pause only, never delete).
             if disk_low and torrent.state == TorrentState.DOWNLOADING and not rule_paused:
@@ -668,7 +678,7 @@ class SeedingRulesEngine:
         due = []
         for torrent in torrents:
             since = rule_states.get(torrent.hash, {}).get("stalled_since")
-            if since is None or not _stall_timeout_passed(since, automation, now_dt):
+            if since is None or not stallTimeoutPassed(since, automation, now_dt):
                 continue
             ctx = history_map.get(torrent.hash)
             if ctx is None:
@@ -680,13 +690,29 @@ class SeedingRulesEngine:
                 due.append(torrent.hash)
         return due
 
-    async def _handle_stall(self, conn, client, torrent, ctx, automation, state, now_dt) -> bool:
-        """
-        Track a stalled/errored download and, once the timeout passes, blocklist the
-        release, delete the torrent and move the media item out of downloading, so the
-        wanted search downloads another release when it has no file. Auto-recovery is
-        opt-in (per-profile or global setting). Returns True on recovery.
-        """
+    async def _announceStall(self, conn, torrent, ctx) -> None:
+        """Tell whoever manages downloads once that a download stopped receiving data. The torrent is left alone."""
+        # A torrent still waiting for its file list is given up by the validation monitor.
+        if "validating" in (torrent.tags or []) or torrent.state == TorrentState.ERROR:
+            return
+        from app.services import failed_downloads
+
+        title = await failed_downloads.itemTitle(conn, ctx.get("media_type"), ctx.get("media_id"))
+        await notifications.raiseCondition(
+            conn,
+            f"{notifications.DOWNLOAD_STALLED_PREFIX}{torrent.hash}",
+            f"The download of {title or torrent.name} has stalled",
+            f"{torrent.name} has no seeds and stopped at {torrent.progress * 100:.0f}%. "
+            "It keeps waiting for seeds, and the Downloads page can try the next release instead.",
+            data={
+                "media_type": ctx.get("media_type"),
+                "media_id": ctx.get("media_id"),
+                "torrent_hash": torrent.hash,
+            },
+        )
+
+    async def _stallOverdue(self, conn, torrent, automation, state, now_dt) -> bool:
+        """Track since when a download is stalled or errored, and return whether that reached the stall timeout."""
         # Only genuinely stuck downloads count as stalled. A torrent paused by the
         # disk-low or VPN kill-switch rules, or one waiting in the queue, also has
         # zero speed but must never be treated as stalled and auto-removed.
@@ -697,6 +723,7 @@ class SeedingRulesEngine:
         if not stalled:
             if state.get("stalled_since") is not None:
                 await self._set_timer(conn, torrent.hash, "stalled_since", None)
+                await notifications.clearCondition(conn, f"{notifications.DOWNLOAD_STALLED_PREFIX}{torrent.hash}")
             return False
 
         since = state.get("stalled_since")
@@ -704,7 +731,16 @@ class SeedingRulesEngine:
             await self._set_timer(conn, torrent.hash, "stalled_since", now_dt)
             return False
 
-        if not _stall_timeout_passed(since, automation, now_dt):
+        return stallTimeoutPassed(since, automation, now_dt)
+
+    async def _handle_stall(self, conn, client, torrent, ctx, automation, state, now_dt) -> bool:
+        """
+        Track a stalled/errored download and, once the timeout passes, blocklist the
+        release, delete the torrent and move the media item out of downloading, so the
+        wanted search downloads another release when it has no file. Auto-recovery is
+        opt-in (per-profile or global setting). Returns True on recovery.
+        """
+        if not await self._stallOverdue(conn, torrent, automation, state, now_dt):
             return False
 
         media_type = (ctx or {}).get("media_type")

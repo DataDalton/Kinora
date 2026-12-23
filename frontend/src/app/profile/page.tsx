@@ -2,7 +2,7 @@
 
 import { useState, Suspense } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import {
 	User,
 	Shield,
@@ -18,6 +18,7 @@ import {
 import { api } from "@/lib/api";
 import PageHeader from "@/components/PageHeader";
 import { pageWidthClass } from "@/lib/pageLayout";
+import AuthProvidersSection from "@/components/AuthProvidersSection";
 import TwoFactorSettings from "@/components/TwoFactorSettings";
 import SignedInDevices from "@/components/SignedInDevices";
 import NotificationPreferences from "@/components/NotificationPreferences";
@@ -267,13 +268,17 @@ function PasswordChangeSection() {
 }
 
 function ProfileContent() {
+	const router = useRouter();
 	const searchParams = useSearchParams();
+	// The open section is the one named in the address, so a reload and the back button keep it.
 	const requestedSection = searchParams?.get("section") as ProfileSection;
-	const initialSection = PROFILE_SECTIONS.includes(requestedSection)
+	const selectedSection = PROFILE_SECTIONS.includes(requestedSection)
 		? requestedSection
 		: "account";
-	const [selectedSection, setSelectedSection] =
-		useState<ProfileSection>(initialSection);
+	const openSection = (section: ProfileSection) => {
+		if (section === selectedSection) return;
+		router.push(`/profile?section=${section}`, { scroll: false });
+	};
 
 	const { data: user, isLoading } = useQuery<UserData>({
 		queryKey: ["current-user"],
@@ -320,7 +325,7 @@ function ProfileContent() {
 										<button
 											key={section.id}
 											onClick={() =>
-												setSelectedSection(section.id)
+												openSection(section.id)
 											}
 											className={`w-full flex items-center gap-3 px-4 py-3 rounded-lg transition-all cursor-pointer ${
 												selectedSection === section.id
@@ -456,6 +461,7 @@ function ProfileContent() {
 							<div className="space-y-6">
 								<PasswordChangeSection />
 								<TwoFactorSettings />
+								<AuthProvidersSection />
 								<SignedInDevices />
 							</div>
 						)}

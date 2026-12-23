@@ -41,7 +41,10 @@ async def makeSeries(pool, dice, showType):
 
 async def storeProgress(pool, profileId, mediaType, mediaId, dice):
     watched = dice.random() < 0.6
-    position = 0.0 if watched else dice.choice([0.0, 30.0, 60.0, 700.0, 1349.0, 1350.0, 1500.0])
+    # A watched episode with a position was played again halfway.
+    position = (
+        0.0 if watched and dice.random() < 0.7 else dice.choice([0.0, 30.0, 60.0, 700.0, 1349.0, 1350.0, 1500.0])
+    )
     await pool.execute(
         "INSERT INTO watch_progress (profile_id, user_id, media_type, media_id, position_seconds, duration_seconds, "
         "watched, play_count, last_watched_at) SELECT $1, vp.user_id, $2, $3, $4, $5, $6, 1, $7 "

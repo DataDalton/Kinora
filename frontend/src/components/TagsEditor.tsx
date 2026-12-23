@@ -71,6 +71,9 @@ export default function TagsEditor({
 	});
 
 	const addTagMutation = useMutation({
+		meta: {
+			errorTitle: "Couldn't add the tag",
+		},
 		mutationFn: async (tagId: number) => {
 			const response = await api.post(
 				`/tags/media/${mediaType}/${mediaId}/add/${tagId}`,
@@ -87,6 +90,9 @@ export default function TagsEditor({
 	});
 
 	const removeTagMutation = useMutation({
+		meta: {
+			errorTitle: "Couldn't remove the tag",
+		},
 		mutationFn: async (tagId: number) => {
 			const response = await api.delete(
 				`/tags/media/${mediaType}/${mediaId}/remove/${tagId}`,
@@ -103,6 +109,9 @@ export default function TagsEditor({
 	});
 
 	const createTagMutation = useMutation({
+		meta: {
+			errorTitle: "Couldn't create the tag",
+		},
 		mutationFn: async ({
 			name,
 			color,

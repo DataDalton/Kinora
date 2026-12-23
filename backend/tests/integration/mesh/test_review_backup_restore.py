@@ -86,8 +86,13 @@ def routePaths():
     return {(sorted(r.methods)[0], r.path) for r in meshApi.router.routes}
 
 
-async def createFile(conn):
-    return await meshApi.create_backup(meshApi.BackupCreate(password=PASSWORD), None, conn)
+async def createCopy(conn, includeKey=False):
+    """Make the copy members hold and return its text, with the mesh key in it when asked."""
+    await conn.execute("UPDATE mesh_settings SET backup_include_key = $1 WHERE id = 1", includeKey)
+    made = await meshApi.create_backup(meshApi.BackupCreate(password=PASSWORD), None, conn)
+    own = await backup.ownBackup(conn)
+    assert own["serial"] == made["serial"] and made["includes_key"] is includeKey and "backup" not in made
+    return own["blob"]
 
 
 def test_backup_endpoints_are_one_import_and_the_held_file():
@@ -103,36 +108,22 @@ def test_short_backup_password_is_refused():
         meshApi.BackupCreate(password="short")
 
 
-async def test_backup_file_holds_key_meshes_and_settings_without_secrets(instances, me):
+async def test_the_copy_holds_settings_without_secrets(instances, me):
     source = instances["source"]
-    await source.execute("UPDATE mesh_settings SET backup_store = TRUE, backup_include_key = FALSE WHERE id = 1")
-    made = await createFile(source)
-    envelope, payload = backup.decrypt(made["backup"], PASSWORD)
-    identity = payload.get("identity") or {}
-    assert identity.get("private_key") and envelope["owner"] == me.publicKey
-    meshes = identity.get("meshes") or []
-    assert len(meshes) == 1 and meshes[0]["peers"][0]["key"] == instances["friend"].publicKey, meshes
+    envelope, payload = backup.decrypt(await createCopy(source), PASSWORD)
+    assert envelope["owner"] == me.publicKey and payload["identity"] is None
     plain = {r["key"]: r.get("value") for r in payload["tables"].get("app_settings", [])}
     assert plain.get("zfe_plain") == "first"
     text = json.dumps(payload)
     assert "zfe_token" not in plain and "zfe-secret-token" not in text and "zfe-encrypted-value" not in text
-    assert made["filename"].startswith("kinora-backup-")
-    own = await backup.ownBackup(source)
-    ownEnvelope, ownPayload = backup.decrypt(own["blob"], PASSWORD)
-    assert ownPayload["tables"]["app_settings"] == payload["tables"]["app_settings"]
-    assert ownEnvelope["serial"] == envelope["serial"] == made["serial"]
-    assert ownPayload["identity"] is None and made["includes_key"] is False
 
 
-async def test_copy_for_friends_is_the_file_when_the_key_is_included(instances):
-    source = instances["source"]
-    await source.execute("UPDATE mesh_settings SET backup_include_key = TRUE WHERE id = 1")
-    try:
-        withKey = await createFile(source)
-        own = await backup.ownBackup(source)
-        assert own["blob"] == withKey["backup"]
-    finally:
-        await source.execute("UPDATE mesh_settings SET backup_include_key = FALSE WHERE id = 1")
+async def test_the_copy_holds_the_key_and_meshes_only_when_asked(instances):
+    _envelope, payload = backup.decrypt(await createCopy(instances["source"], includeKey=True), PASSWORD)
+    identity = payload["identity"]
+    assert identity["private_key"]
+    meshes = identity["meshes"]
+    assert len(meshes) == 1 and meshes[0]["peers"][0]["key"] == instances["friend"].publicKey, meshes
 
 
 async def test_friends_switch_controls_keeping_settings_with_friends(instances):
@@ -145,10 +136,6 @@ async def test_friends_switch_controls_keeping_settings_with_friends(instances):
     settings = await reports.featureSettings(source)
     assert view["settings"]["backup_store"] is False
     assert not reports.backupSwitchIn({**settings, "enabled": True}, {}, "backup", meshId)
-    fileOff = await createFile(source)
-    assert backup.decrypt(fileOff["backup"], PASSWORD)[1][
-        "identity"
-    ], "a backup file is still made with the switch off"
     on = meshApi.BackupSettingsUpdate(
         backup_store=True, backup_hold=False, backup_hold_cap_kb=2048, backup_include_key=False
     )
@@ -159,7 +146,7 @@ async def test_friends_switch_controls_keeping_settings_with_friends(instances):
 
 async def test_import_installs_the_key_and_queues_rejoins_without_settings(instances, me):
     source, fresh, state = instances["source"], instances["fresh"], instances["state"]
-    fileText = (await createFile(source))["backup"]
+    fileText = await createCopy(source, includeKey=True)
     state["fileText"] = fileText
     state["fileSerial"] = json.loads(fileText)["serial"]
     wrong = await refused(
@@ -189,7 +176,7 @@ async def test_restore_previews_and_applies_the_newer_copy_from_friends(instance
     assert added.get(("zfe_plain",), {}).get("value") == "first", added
 
     await source.execute("UPDATE app_settings SET value = 'second' WHERE key = 'zfe_plain'")
-    await createFile(source)
+    await createCopy(source)
     newer = await backup.ownBackup(source)
     holder = makeIdentity("Holder")
     stored = await backup.storeFetched(fresh, me.publicKey, holder.publicKey, newer["serial"], newer["blob"])

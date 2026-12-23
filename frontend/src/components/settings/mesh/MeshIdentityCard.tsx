@@ -29,7 +29,7 @@ import { relativeTime } from "@/lib/format";
 const actionButtonClass =
 	"flex items-center gap-2 px-4 py-2 bg-muted rounded-lg hover:bg-muted/80 disabled:opacity-50 transition cursor-pointer";
 
-// The mesh key card, with rotation, ending a leaked key and ending old keys. The Backup card keeps the key.
+// The mesh key card, with rotation, ending a leaked key and ending old keys.
 export default function MeshIdentityCard({
 	overview,
 }: {
@@ -58,7 +58,7 @@ export default function MeshIdentityCard({
 					(result.resigned
 						? ` ${result.resigned} membership record(s) were signed again with the new key.`
 						: "") +
-					" Make a new backup, since older backups hold the old key.",
+					" Download a new Kinora backup, since older ones hold the old key.",
 			});
 		},
 		onError: (error: any) => {
@@ -150,8 +150,8 @@ export default function MeshIdentityCard({
 			</div>
 
 			<p className="text-xs text-muted-foreground">
-				The Backup card keeps this key with its meshes and the settings
-				in one file.
+				A Kinora backup holds this key and its meshes. Download one from
+				Database &amp; Backup in Settings.
 			</p>
 
 			<div className="flex flex-wrap items-center gap-3">
@@ -215,7 +215,7 @@ export default function MeshIdentityCard({
 			<ConfirmModal
 				isOpen={confirmRotate}
 				title="Rotate the mesh key"
-				message="Kinora makes a new key, signs the change with both, and moves every membership and role to it. Make a new backup afterward, since older backups hold the old key."
+				message="Kinora makes a new key, signs the change with both, and moves every membership and role to it. Download a new Kinora backup afterward, since older ones hold the old key."
 				confirmText="Rotate"
 				variant="warning"
 				onConfirm={() => rotateMutation.mutate()}

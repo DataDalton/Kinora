@@ -476,13 +476,17 @@ def cpuModel() -> str:
 
 
 async def gpuName(hw: HardwareInfo) -> Optional[str]:
+    """
+    The model of the GPU that does the work. The VAAPI driver line stands in when the model is
+    unknown, since one driver serves every GPU of a vendor and does not tell them apart.
+    """
     if hw.kind == "nvidia" and shutil.which("nvidia-smi"):
         code, output = await fh._run(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], 15)
         if code == 0 and output.strip():
             return output.strip().splitlines()[0]
     if hw.kind in ("intel", "amd") and hw.device:
-        driver = await fh.vainfoDriver(hw.device)
-        return driver or fh.VENDOR_LABELS[hw.kind]
+        title = await asyncio.to_thread(fh.gpuTitle, hw.kind, hw.device)
+        return title or await fh.vainfoDriver(hw.device) or fh.VENDOR_LABELS[hw.kind]
     return None
 
 

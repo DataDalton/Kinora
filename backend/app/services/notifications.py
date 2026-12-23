@@ -36,14 +36,27 @@ TEMPLATE_BLOCKED_PREFIX = "template_blocked_"
 MESH_PREFIX = "mesh_"
 # A release players reported problems with, by file, see library_tie_ins.file_health.
 FILE_HEALTH_PREFIX = "file_health_"
+# Characters the type column holds. A longer type, such as one ending in a torrent hash, is cut there.
+TYPE_LENGTH = 50
+REQUEST_NEW = "request_new"
+# A download or import that failed and one that stopped receiving data, by torrent hash.
+DOWNLOAD_FAILED_PREFIX = "download_failed_"
+DOWNLOAD_STALLED_PREFIX = "download_stalled_"
+# A disk without room for downloads, by disk or folder, and a root folder that cannot be used, by id.
+DISK_LOW_PREFIX = "disk_low_"
+DISK_ROOM_PREFIX = "disk_room_"
+FOLDER_PROBLEM_PREFIX = "folder_problem_"
 
 NOTIFICATIONS_PATH = "/notifications"
 DOWNLOADS_PATH = "/downloads"
 REQUESTS_PATH = "/requests"
+FOLDERS_PATH = "/settings?section=root-folders"
 SYSTEM_STATUS_PATH = "/settings?section=system-status"
 HEALTH_PATH = "/settings/health"
 # Types about the download client, which open the downloads page.
 DOWNLOADS_PAGE_TYPES = frozenset({VPN_KILLSWITCH, VPN_RESTORED, PORT_DRIFT, AUTO_RECOVERY, VALIDATION_FAILED})
+DOWNLOADS_PAGE_PREFIXES = (DOWNLOAD_FAILED_PREFIX, DOWNLOAD_STALLED_PREFIX)
+FOLDERS_PAGE_PREFIXES = (DISK_LOW_PREFIX, DISK_ROOM_PREFIX, FOLDER_PROBLEM_PREFIX)
 
 # Types that also appear as a toast, and how. Every other type stays in the bell only.
 # Downloads have stopped for the first two, so they stay until dismissed and play the
@@ -53,12 +66,20 @@ TOAST_POLICY = {
     VALIDATION_FAILED: {"persistent": True, "sound": True, "media": False},
     NEW_DOWNLOAD: {"persistent": False, "sound": False, "media": True},
     REQUEST_DECISION: {"persistent": False, "sound": False, "media": True},
+    REQUEST_NEW: {"persistent": False, "sound": False, "media": True},
 }
 
 
 def notificationUrl(notificationType: str, data: Optional[Dict[str, Any]]) -> str:
     """The page a notification opens. Its media item first, then the page its type belongs to."""
     data = data or {}
+    # A download problem is dealt with on the downloads page, and a new request on the requests page.
+    if notificationType.startswith(DOWNLOADS_PAGE_PREFIXES):
+        return DOWNLOADS_PATH
+    if notificationType == REQUEST_NEW:
+        return REQUESTS_PATH
+    if notificationType.startswith(FOLDERS_PAGE_PREFIXES):
+        return FOLDERS_PATH
     itemPath = media_types.itemPath(data.get("media_type"), data.get("media_id"))
     if itemPath:
         return itemPath
@@ -98,6 +119,7 @@ async def create_notification(
     recurring condition does not spam the list. A caller that holds a connection passes
     it as conn, so storing the notification takes no second one.
     """
+    type = type[:TYPE_LENGTH]
     try:
         db = conn if conn is not None else await get_pool()
         if dedup_window_seconds:
@@ -144,6 +166,40 @@ async def create_notification(
     await _queueWebPush(notification, conn)
 
     return notification
+
+
+async def raiseCondition(
+    conn,
+    key: str,
+    title: str,
+    message: str,
+    severity: str = SEVERITY_WARNING,
+    data: Optional[Dict[str, Any]] = None,
+    detail: Optional[int] = None,
+) -> bool:
+    """
+    Announce a problem that lasts, such as a full disk, once until clearCondition ends it. key
+    names the problem and is the notification's type. detail is a number the check that ends it
+    needs, such as the bytes a download asked for. Returns whether this call announced it.
+    """
+    try:
+        raised = await conn.fetchval(
+            "INSERT INTO raised_conditions (key, detail) VALUES ($1, $2) ON CONFLICT (key) DO NOTHING RETURNING key",
+            key,
+            detail,
+        )
+        if raised is None:
+            return False
+        await create_notification(key, title, message, severity, data, conn=conn)
+        return True
+    except Exception as e:
+        logger.warning(f"Could not announce {key}. {e}")
+        return False
+
+
+async def clearCondition(conn, key: str) -> None:
+    """End a raised problem, so it is announced again when it comes back."""
+    await conn.execute("DELETE FROM raised_conditions WHERE key = $1", key)
 
 
 async def notifyUser(

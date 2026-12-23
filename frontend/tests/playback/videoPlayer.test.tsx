@@ -395,7 +395,7 @@ describe("video player", () => {
 			fatalErrorOf("first")(
 				"This browser could not decode the stream.",
 				undefined,
-				true,
+				"decode",
 			),
 		);
 		await waitFor(() => expect(createSession).toHaveBeenCalledTimes(2));
@@ -409,7 +409,7 @@ describe("video player", () => {
 			fatalErrorOf("restarted")(
 				"This browser could not decode the stream.",
 				undefined,
-				true,
+				"decode",
 			),
 		);
 		expect(
@@ -437,6 +437,89 @@ describe("video player", () => {
 			await screen.findByText("An administrator stopped this stream."),
 		).toBeTruthy();
 		expect(createSession).toHaveBeenCalledTimes(1);
+	});
+
+	test("a subtitle turned off stays off when the stream restarts", async () => {
+		createSession.mockResolvedValueOnce(
+			makeSession({ fileId: 5, selectedSubtitleIndex: 3 }),
+		);
+		renderPlayer();
+		await screen.findByText("The Movie");
+		pressKey("c");
+
+		createSession.mockResolvedValueOnce(
+			makeSession({ fileId: 5, playSessionId: "second" }),
+		);
+		fireEvent.click(
+			screen.getByRole("button", { name: "Playback settings" }),
+		);
+		fireEvent.click(await screen.findByRole("button", { name: "Quality" }));
+		fireEvent.click(screen.getByRole("option", { name: "720p" }));
+		await waitFor(() => expect(createSession).toHaveBeenCalledTimes(2));
+		expect(createSession.mock.calls[0][0]).not.toHaveProperty(
+			"subtitleStreamIndex",
+		);
+		expect(createSession.mock.calls[1][0]).toMatchObject({
+			maxHeight: 720,
+			subtitleStreamIndex: null,
+		});
+	});
+
+	test("a lost connection reconnects at the same position with growing waits", async () => {
+		attach.mockClear();
+		createSession.mockResolvedValueOnce(makeSession());
+		const { video } = renderPlayer();
+		await screen.findByText("The Movie");
+		await waitFor(() => expect(attach).toHaveBeenCalled());
+		video.currentTime = 900;
+
+		vi.useFakeTimers();
+		try {
+			checkSession.mockResolvedValueOnce({ kind: "unreachable" });
+			await act(async () =>
+				fatalErrorOf("first")(
+					"The stream stopped loading.",
+					undefined,
+					"network",
+				),
+			);
+			expect(
+				screen.getByText("Connection lost. Reconnecting"),
+			).toBeTruthy();
+			expect(screen.queryByRole("alert")).toBeNull();
+
+			createSession.mockRejectedValueOnce(
+				new AxiosError("Network Error", "ERR_NETWORK"),
+			);
+			await act(() => vi.advanceTimersByTimeAsync(1000));
+			expect(createSession).toHaveBeenCalledTimes(2);
+			await act(() => vi.advanceTimersByTimeAsync(1000));
+			expect(createSession).toHaveBeenCalledTimes(2);
+
+			createSession.mockResolvedValueOnce(
+				makeSession({ playSessionId: "back" }),
+			);
+			await act(() => vi.advanceTimersByTimeAsync(1000));
+			expect(createSession).toHaveBeenCalledTimes(3);
+			expect(createSession.mock.calls[2][0]).toMatchObject({
+				startPosition: 900,
+			});
+			expect(
+				screen.queryByText("Connection lost. Reconnecting"),
+			).toBeNull();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	test("a server that can't be reached is named when playback starts", async () => {
+		createSession.mockRejectedValueOnce(
+			new AxiosError("Network Error", "ERR_NETWORK"),
+		);
+		renderPlayer();
+		expect(
+			await screen.findByText(/The server can't be reached/),
+		).toBeTruthy();
 	});
 });
 

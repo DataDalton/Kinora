@@ -71,11 +71,11 @@ PUSH_CATEGORIES: Tuple[PushCategory, ...] = (
     ),
     PushCategory(
         key="requests",
-        label="Request decisions",
-        description="A request you made was approved or denied.",
+        label="Requests",
+        description="A request you made was approved or denied, or someone made one you can approve.",
         adminOnly=False,
         defaultEnabled=True,
-        exactTypes=(notifications.REQUEST_DECISION,),
+        exactTypes=(notifications.REQUEST_DECISION, notifications.REQUEST_NEW),
     ),
     PushCategory(
         key="vpn",
@@ -92,6 +92,7 @@ PUSH_CATEGORIES: Tuple[PushCategory, ...] = (
         adminOnly=True,
         defaultEnabled=True,
         exactTypes=(notifications.AUTO_RECOVERY,),
+        typePrefixes=(notifications.DOWNLOAD_FAILED_PREFIX, notifications.DOWNLOAD_STALLED_PREFIX),
     ),
     PushCategory(
         key="validation",

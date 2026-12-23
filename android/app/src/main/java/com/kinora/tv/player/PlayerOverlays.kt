@@ -61,6 +61,7 @@ import com.kinora.tv.core.model.PlaybackMarker
 import com.kinora.tv.core.model.PlaybackNextItem
 import com.kinora.tv.core.model.PlaybackThumbnails
 import com.kinora.tv.core.playback.Markers
+import com.kinora.tv.core.playback.StreamReconnect
 import com.kinora.tv.core.playback.chapterAt
 import com.kinora.tv.core.playback.formatTimecode
 import com.kinora.tv.core.playback.resolveServerLink
@@ -329,6 +330,17 @@ fun SleepNotice(modifier: Modifier = Modifier) {
         Spacer(Modifier.width(10.dp))
         Text("The sleep timer paused playback", style = MaterialTheme.typography.titleMedium, color = KinoraColors.Text)
     }
+}
+
+/** Says under the spinner that a dropped stream is being opened again. */
+@Composable
+fun ReconnectingNotice(modifier: Modifier = Modifier) {
+    Text(
+        StreamReconnect.RECONNECTING_MESSAGE,
+        style = MaterialTheme.typography.titleMedium,
+        color = KinoraColors.Text,
+        modifier = modifier.clip(panelShape).background(overlayBackground).padding(horizontal = 22.dp, vertical = 12.dp),
+    )
 }
 
 /** The Skip intro, recap, credits or preview button. OK presses it while it shows. */

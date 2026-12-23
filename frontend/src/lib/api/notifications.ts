@@ -4,9 +4,10 @@ import type { NotificationsResponse } from "../../types/notifications";
 export async function listNotifications(
 	unreadOnly = false,
 	limit = 50,
+	offset = 0,
 ): Promise<NotificationsResponse> {
 	const response = await api.get("/notifications", {
-		params: { unread_only: unreadOnly, limit },
+		params: { unread_only: unreadOnly, limit, offset },
 	});
 	return response.data;
 }

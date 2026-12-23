@@ -13,6 +13,8 @@ import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { useToast } from "@/components/toast/ToastProvider";
 import { apiErrorMessage } from "@/lib/apiError";
+import ConfirmModal from "@/components/ConfirmModal";
+import { withCleanup } from "@/lib/withCleanup";
 
 interface AuthProvider {
 	id: number;
@@ -33,6 +35,7 @@ interface OIDCProvider {
 
 export default function AuthProvidersSection() {
 	const [unlinkingId, setUnlinkingId] = useState<number | null>(null);
+	const [confirming, setConfirming] = useState<AuthProvider | null>(null);
 	const [linkingId, setLinkingId] = useState<number | null>(null);
 	const queryClient = useQueryClient();
 	const toast = useToast();
@@ -93,31 +96,30 @@ export default function AuthProvidersSection() {
 	};
 
 	const handleUnlink = async (providerId: number) => {
-		if (
-			!confirm(
-				"Are you sure you want to unlink this authentication provider?",
-			)
-		) {
-			return;
-		}
-
-		try {
-			setUnlinkingId(providerId);
-			await api.delete(`/auth/me/auth-providers/${providerId}`);
-			queryClient.setQueryData<AuthProvider[]>(
-				providersQueryKey,
-				(current) => (current ?? []).filter((p) => p.id !== providerId),
-			);
-		} catch (err: any) {
-			toast.error("Couldn't unlink provider", {
-				description: apiErrorMessage(
-					err,
-					"Make sure you have at least one authentication method.",
-				),
-			});
-		} finally {
-			setUnlinkingId(null);
-		}
+		setConfirming(null);
+		setUnlinkingId(providerId);
+		await withCleanup(
+			async () => {
+				try {
+					await api.delete(`/auth/me/auth-providers/${providerId}`);
+				} catch (err: any) {
+					toast.error("Couldn't unlink provider", {
+						description: apiErrorMessage(
+							err,
+							"Make sure you have at least one authentication method.",
+						),
+					});
+					return;
+				}
+				queryClient.setQueryData<AuthProvider[]>(
+					providersQueryKey,
+					(current) =>
+						(current ?? []).filter((p) => p.id !== providerId),
+				);
+				toast.success("Provider unlinked");
+			},
+			() => setUnlinkingId(null),
+		);
 	};
 
 	const getProviderDisplayName = (provider: AuthProvider) => {
@@ -212,7 +214,7 @@ export default function AuthProvidersSection() {
 							</div>
 
 							<button
-								onClick={() => handleUnlink(provider.id)}
+								onClick={() => setConfirming(provider)}
 								disabled={unlinkingId === provider.id}
 								className={cn(
 									"flex items-center gap-2 px-4 py-2 rounded-lg",
@@ -276,6 +278,17 @@ export default function AuthProvidersSection() {
 					make sure you have a password set.
 				</p>
 			</div>
+			{confirming && (
+				<ConfirmModal
+					isOpen
+					title="Unlink Provider"
+					message={`Unlink ${getProviderDisplayName(confirming)}? It can no longer be used to sign in to your account.`}
+					confirmText="Unlink"
+					variant="danger"
+					onConfirm={() => handleUnlink(confirming.id)}
+					onCancel={() => setConfirming(null)}
+				/>
+			)}
 		</div>
 	);
 }

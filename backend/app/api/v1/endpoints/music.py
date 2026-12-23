@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, status, Query
 from typing import List, Optional
 from datetime import datetime
+import logging
 from pydantic import BaseModel
 import asyncpg
 import os
@@ -44,18 +45,31 @@ from app.schemas.music import (
 from app.api.v1.endpoints.auth import require_permission
 from app.schemas.user import User
 from app.services.metadata.deezer import deezer_service
-from app.services import library_paths, music_library, music_quality
+from app.services import album_tracks, library_paths, music_library, music_quality
 from app.services.library_genres import addGenreConditions, genreElements, genreName, genreNamesOf, libraryGenres
 from app.services.playback.active_streams import removePath
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter()
+
+
+def queueTrackLists() -> None:
+    """List the tracks of albums added without them in the background. The new release job does it later when this fails."""
+    from app.tasks.music_monitor import fill_album_tracks
+
+    try:
+        fill_album_tracks.delay()
+    except Exception as e:
+        logger.warning("Could not queue the track lists of new albums. %s", e)
+
 
 # Library pages ask for one page at a time. The cap keeps one request bounded.
 MAX_PAGE_SIZE = 200
 # Most results one Deezer search asks for.
 MAX_SEARCH_LIMIT = 100
-# Status filters the library page offers. Wanted lists items without a file, downloading
-# lists items whose album has a download running.
+# Status filters the library page offers. Wanted lists items without a file and albums still
+# missing tracks, downloading lists items whose album has a download running.
 STATUS_FILTERS = ("wanted", "downloading")
 
 # An artist matches a genre filter when the artist or any of its albums carries the genre.
@@ -133,9 +147,7 @@ async def get_artists(
         params.append(containsPattern(search))
         conditions.append(f"a.name ILIKE ${len(params)}")
     if status == "wanted":
-        conditions.append(
-            "EXISTS (SELECT 1 FROM albums w WHERE w.artist_id = a.id AND w.status = 'wanted' AND NOT w.has_file)"
-        )
+        conditions.append("EXISTS (SELECT 1 FROM albums w WHERE w.artist_id = a.id AND w.status = 'wanted')")
     elif status == "downloading":
         conditions.append("EXISTS (SELECT 1 FROM albums w WHERE w.artist_id = a.id AND w.status = 'downloading')")
     addGenreConditions(conditions, params, "a.genres", genre, extra=ARTIST_ALBUM_GENRE)
@@ -305,7 +317,7 @@ async def get_albums(
         params.append(containsPattern(search))
         conditions.append(f"(al.title ILIKE ${len(params)} OR al.artist_name ILIKE ${len(params)})")
     if status == "wanted":
-        conditions.append("al.status = 'wanted' AND NOT al.has_file")
+        conditions.append("al.status = 'wanted'")
     elif status == "downloading":
         conditions.append("al.status = 'downloading'")
     addGenreConditions(conditions, params, "al.genres", genre)
@@ -432,6 +444,8 @@ async def add_album(
     }
 
     album = await albumRepo.create(albumData)
+    if await album_tracks.fill(db, album):
+        album = await albumRepo.getById(album["id"])
     return Album(**album)
 
 
@@ -808,6 +822,8 @@ async def add_artist_discography(
             }
         )
         addedAlbums.append(newAlbum)
+    if addedAlbums:
+        queueTrackLists()
 
     return {
         "message": f"Added {len(addedAlbums)} albums, skipped {len(skippedAlbums)} existing",

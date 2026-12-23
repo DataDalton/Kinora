@@ -122,6 +122,11 @@ export async function deleteTorrent(
 	});
 }
 
+// Blocklists the release, removes its unfinished torrent and searches for another release.
+export async function tryNextRelease(hash: string): Promise<void> {
+	await api.post(`/downloads/torrents/${hash}/try-next`);
+}
+
 export async function addTorrent(
 	input: AddTorrentInput,
 ): Promise<{ hash: string }> {

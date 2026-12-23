@@ -21,6 +21,11 @@ import { formatTimecode } from "@/lib/playback/time";
 import { updateDownload, type LocalDownload } from "@/lib/offline/db";
 import { EXPIRED_MESSAGE, playRefusal } from "@/lib/offline/licence";
 import { recordOfflineProgress } from "@/lib/offline/manager";
+import {
+	countOfflineSeconds,
+	offlineLimitReason,
+	type OfflineViewer,
+} from "@/lib/offline/viewer";
 import { storedMedia, storedSubtitle } from "@/lib/offline/storage";
 
 const SKIP_SECONDS = 10;
@@ -61,12 +66,15 @@ function bufferedEnd(media: HTMLMediaElement): number {
 
 // Plays a download from this device's storage with no network. Watch progress is kept on
 // the device and sent once the server can be reached. A download whose licence was
-// refused or ran out does not play.
+// refused or ran out does not play, and playback stops at the bedtime and the daily watch time
+// of the profile watching.
 export default function OfflinePlayer({
 	download,
+	viewer = null,
 	onExit,
 }: {
 	download: LocalDownload;
+	viewer?: OfflineViewer | null;
 	onExit: () => void;
 }) {
 	const mediaRef = useRef<HTMLVideoElement | null>(null);
@@ -81,13 +89,14 @@ export default function OfflinePlayer({
 	const [buffered, setBuffered] = useState(0);
 	const [muted, setMuted] = useState(false);
 	const [fullscreen, setFullscreen] = useState(false);
+	const [limit, setLimit] = useState(() => offlineLimitReason(viewer));
 	const refusal = playRefusal(download);
 	const isAudio =
 		download.mediaType === "track" ||
 		(download.contentType ?? "").startsWith("audio/");
 
 	useEffect(() => {
-		if (refusal) return;
+		if (refusal || limit) return;
 		let cancelled = false;
 		const urls: string[] = [];
 		(async () => {
@@ -163,7 +172,15 @@ export default function OfflinePlayer({
 		const media = mediaRef.current;
 		if (!media || !source) return;
 		const timer = window.setInterval(() => {
-			if (!media.paused) keepPosition();
+			if (media.paused) return;
+			keepPosition();
+			if (!viewer) return;
+			countOfflineSeconds(viewer.id, PROGRESS_INTERVAL_MS / 1000);
+			const reason = offlineLimitReason(viewer);
+			if (reason) {
+				media.pause();
+				setLimit(reason);
+			}
 		}, PROGRESS_INTERVAL_MS);
 		const onHidden = () => {
 			if (document.visibilityState === "hidden") keepPosition();
@@ -177,7 +194,7 @@ export default function OfflinePlayer({
 			window.removeEventListener("pagehide", onPageHide);
 			keepPosition();
 		};
-	}, [source, keepPosition]);
+	}, [source, keepPosition, viewer]);
 
 	useEffect(() => {
 		const media = mediaRef.current;
@@ -236,15 +253,17 @@ export default function OfflinePlayer({
 		return () => window.removeEventListener("keydown", onKey);
 	});
 
-	const message = loadError
-		? loadError
-		: refusal?.kind === "refused"
-			? refusal.message
-			: refusal?.kind === "expired"
-				? EXPIRED_MESSAGE
-				: refusal?.kind === "notStored"
-					? "This download is not saved on this device yet."
-					: null;
+	const message = limit
+		? limit
+		: loadError
+			? loadError
+			: refusal?.kind === "refused"
+				? refusal.message
+				: refusal?.kind === "expired"
+					? EXPIRED_MESSAGE
+					: refusal?.kind === "notStored"
+						? "This download is not saved on this device yet."
+						: null;
 
 	return (
 		<div

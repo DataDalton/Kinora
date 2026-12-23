@@ -396,3 +396,34 @@ async def test_night_prep_routes(apiClient, pool):
     assert status["enabled"] and status["ready"] == 0 and "hours" not in status
     assert status["background"]["summary"] and "paused" in status["background"]
     await apiClient.put("/compute-pool/night-prep", json={"enabled": False, "maxGb": 50})
+
+
+async def test_a_stored_benchmark_takes_the_model_of_the_gpu_it_was_measured_on(pool, relay, monkeypatch):
+    async def name(hw):
+        return "Intel Arc A770"
+
+    monkeypatch.setattr(relayModule.runner, "gpuName", name)
+    before = await pool.fetchrow("SELECT server_benchmark, server_benchmarked_at FROM pool_settings WHERE id = 1")
+    stored = {**SLOW_SERVER, "hardwareKind": "intel", "gpu": "Intel iHD driver"}
+    try:
+        async with pool.acquire() as conn:
+            await store.saveServerBenchmark(conn, stored)
+            measuredAt = (await store.serverBenchmarkRow(conn))["benchmarkedAt"]
+        relay.serverBenchmark = dict(stored)
+
+        await relay.nameServerGpu()
+        assert relay.serverBenchmark["gpu"] == "Intel iHD driver", "a benchmark of other hardware was renamed"
+
+        relay.serverHardware = HardwareInfo(kind="intel", device="/dev/dri/renderD129")
+        await relay.nameServerGpu()
+        async with pool.acquire() as conn:
+            row = await store.serverBenchmarkRow(conn)
+        assert row["benchmark"] == {**stored, "gpu": "Intel Arc A770"}
+        assert row["benchmarkedAt"] == measuredAt, "a new name moved the measurement date"
+        assert relay.serverBenchmark["gpu"] == "Intel Arc A770"
+    finally:
+        await pool.execute(
+            "UPDATE pool_settings SET server_benchmark = $1, server_benchmarked_at = $2 WHERE id = 1",
+            before["server_benchmark"],
+            before["server_benchmarked_at"],
+        )

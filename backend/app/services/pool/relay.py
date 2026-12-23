@@ -41,6 +41,7 @@ from typing import Any, Dict, List, Optional
 
 from aiohttp import web
 
+from app.benchmarks import runner
 from app.services import ffmpeg_hardware
 from app.services.ffmpeg_hardware import HardwareInfo
 from app.services.mesh.identity import tlsFiles
@@ -344,6 +345,20 @@ class Relay:
             self.serverHardware = ffmpeg_hardware.assumedHardware("cpu")
         if not self.serverBenchmark:
             await self.benchmarkServer()
+        else:
+            await self.nameServerGpu()
+
+    async def nameServerGpu(self) -> None:
+        """Bring the GPU name stored with the benchmark in line with the GPU it was measured on."""
+        measured = self.serverBenchmark
+        if measured is None or self.serverHardware is None or measured.get("hardwareKind") != self.serverHardware.kind:
+            return
+        name = await runner.gpuName(self.serverHardware)
+        if not name or name == measured.get("gpu"):
+            return
+        async with self.pool.acquire() as conn:
+            await store.saveServerGpuName(conn, name)
+        measured["gpu"] = name
 
     async def benchmarkServer(self) -> None:
         if self.serverBenchmarking or self.serverHardware is None:

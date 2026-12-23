@@ -44,11 +44,12 @@ async def show(pool):
 @pytest.fixture
 def searches(monkeypatch):
     """Records each engine search. A query listed in found starts a download holding the given episodes."""
-    record = SimpleNamespace(queries=[], targets=[], found={})
+    record = SimpleNamespace(queries=[], targets=[], calls=[], found={})
 
     async def fakeSearch(self, query, profile, **kwargs):
         record.queries.append(query)
-        record.targets.append(kwargs["episode_target"])
+        record.targets.append(kwargs.get("episode_target"))
+        record.calls.append(kwargs)
         episodeIds = record.found.get(query)
         if episodeIds is None:
             return None
@@ -289,3 +290,120 @@ async def test_a_reviewer_is_not_told_of_their_own_decision(systemAdminClient, a
         assert sent == []
     finally:
         await pool.execute("DELETE FROM media_requests WHERE id = $1", requestId)
+
+
+async def test_nothing_left_to_search_is_not_a_success(pool, show, searches):
+    from app.tasks.manual_search import async_search_media_item
+
+    await pool.execute("UPDATE episodes SET has_file = TRUE WHERE show_id = $1", show.id)
+    result = await async_search_media_item("show", show.id)
+    assert (result["status"], result["searched"]) == ("skipped", 0) and result["reason"]
+    assert searches.queries == []
+
+
+async def test_a_daily_show_is_searched_by_date_first(pool, show, searches):
+    """An episode aired on most days of a run, so releases carry its date instead of its number."""
+    await pool.execute("DELETE FROM episodes WHERE show_id = $1", show.id)
+    days = [AIRED + timedelta(days=offset) for offset in range(30) if (AIRED + timedelta(days=offset)).weekday() < 5]
+    for number, day in enumerate(days, start=1):
+        await insertRow(
+            pool, "episodes", show_id=show.id, season_number=1, episode_number=number, air_date=day,
+            has_file=number != 1, monitored=True,
+        )  # fmt: skip
+    async with pool.acquire() as conn:
+        await series_search.searchMissingEpisodes(conn, "show", show.id)
+    assert searches.queries == [f"Wanted Show {days[0]:%Y %m %d}", "Wanted Show S01E01"]
+
+
+@pytest.fixture
+async def anime(pool):
+    """Adds a finished monitored anime with episodes that have no air date. Yields a function returning its id."""
+    ids = []
+
+    async def add(form, episodeCount):
+        profileId = await pool.fetchval("SELECT id FROM media_profiles ORDER BY id LIMIT 1")
+        animeId = await insertRow(
+            pool, "anime", title="Old Film", monitored=True, media_profile_id=profileId, status="wanted",
+            metadata_status="FINISHED", format=form, has_file=False, absolute_numbering=True, episode_monitoring="all",
+        )  # fmt: skip
+        ids.append(animeId)
+        for number in range(1, episodeCount + 1):
+            await insertRow(
+                pool, "anime_episodes", anime_id=animeId, episode_number=number, monitored=True, has_file=False
+            )
+        return animeId
+
+    yield add
+    await pool.execute("DELETE FROM anime WHERE id = ANY($1)", ids)
+
+
+@pytest.mark.parametrize(
+    "form, count, expected", [("MOVIE", 1, ["Old Film"]), ("TV", 2, ["Old Film 01", "Old Film 02"])]
+)
+async def test_an_old_anime_without_air_dates_is_searched(pool, show, searches, anime, form, count, expected):
+    animeId = await anime(form, count)
+    async with pool.acquire() as conn:
+        result = await series_search.searchMissingEpisodes(conn, "anime", animeId)
+    assert result["searched"] >= count
+    assert [query for query in expected if query not in searches.queries] == [], searches.queries
+
+
+async def test_future_monitoring_leaves_the_old_episodes_of_a_finished_anime(pool, show, anime):
+    from app.services import anime_sync
+
+    animeId = await anime("TV", 2)
+    await pool.execute("UPDATE anime SET episode_monitoring = 'future' WHERE id = $1", animeId)
+    await anime_sync.applyEpisodeMonitoring(pool, animeId)
+    rows = await pool.fetch("SELECT monitored FROM anime_episodes WHERE anime_id = $1", animeId)
+    assert [row["monitored"] for row in rows] == [False, False]
+
+
+async def test_a_replacement_search_looks_only_for_what_the_download_held(pool, show, searches):
+    """The other missing episodes were not asked for, and an unmonitored one that was downloading still is."""
+    from app.tasks import manual_search
+
+    chosen = show.episodes[(1, 2)]
+    await pool.execute("UPDATE episodes SET monitored = FALSE WHERE id = $1", chosen)
+    result = await manual_search._searchReplacement("show", show.id, [chosen], False)
+    assert searches.queries == ["Wanted Show S01E02"] and result["searched"] == 1
+    wanted = {row["episode"]: row["monitored"] for row in searches.targets[0]["library"] if row["season"] == 1}
+    assert wanted[2] is True
+
+    searches.queries.clear()
+    result = await manual_search._searchReplacement("show", show.id, [], False)
+    assert searches.queries == [] and result["searched"] == 0
+
+
+async def test_a_replaced_upgrade_only_takes_a_better_file(pool, show, searches):
+    from app.tasks import manual_search
+
+    owned, other = show.episodes[(1, 1)], show.episodes[(1, 2)]
+    await pool.execute(
+        "UPDATE episodes SET has_file = TRUE, monitored = FALSE, quality_detected = '720p', last_search_at = NOW() "
+        "WHERE id = ANY($1::int[])",
+        [owned, other],
+    )
+    await manual_search._searchReplacement("show", show.id, [owned], True)
+    assert searches.queries == ["Wanted Show S01E01"]
+    assert searches.calls[0]["download_mode"] == "upgrade" and searches.calls[0]["current_quality"] == "720p"
+
+    # The same download as anything but an upgrade leaves the file alone.
+    searches.queries.clear()
+    await manual_search._searchReplacement("show", show.id, [owned], False)
+    assert searches.queries == []
+
+
+async def test_a_replaced_movie_upgrade_keeps_its_quality_rule(pool, show, searches):
+    from app.tasks import manual_search
+
+    profileId = await pool.fetchval("SELECT media_profile_id FROM shows WHERE id = $1", show.id)
+    movieId = await insertRow(
+        pool, "movies", title="Owned Movie", status="completed", monitored=False, has_file=True,
+        quality_detected="720p", release_date=date(2020, 1, 1), media_profile_id=profileId,
+    )  # fmt: skip
+    try:
+        assert (await manual_search._searchReplacement("movie", movieId, [], True))["status"] == "success"
+        assert searches.queries == ["Owned Movie 2020"]
+        assert searches.calls[0]["download_mode"] == "upgrade" and searches.calls[0]["current_quality"] == "720p"
+    finally:
+        await pool.execute("DELETE FROM movies WHERE id = $1", movieId)

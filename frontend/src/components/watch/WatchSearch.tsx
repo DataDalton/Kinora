@@ -79,6 +79,7 @@ export function RequestCard({ result }: { result: RequestableResult }) {
 		result.requestStatus,
 	);
 	const request = useMutation({
+		meta: { inlineError: true },
 		mutationFn: () =>
 			createRequest({
 				mediaType: result.mediaType,

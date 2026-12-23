@@ -111,9 +111,14 @@ def verify_token(token: str, token_type: str = "access") -> Union[dict, None]:
     return payload
 
 
+def cipherFor(secretKey: str) -> Fernet:
+    """The Fernet cipher for secrets stored under a server's secret key, keyed by its SHA-256 digest."""
+    return Fernet(base64.urlsafe_b64encode(hashlib.sha256(secretKey.encode()).digest()))
+
+
 def secretCipher() -> Fernet:
-    """The Fernet cipher for stored secrets, keyed by the SHA-256 digest of SECRET_KEY."""
-    return Fernet(base64.urlsafe_b64encode(hashlib.sha256(settings.SECRET_KEY.encode()).digest()))
+    """The cipher for this server's stored secrets."""
+    return cipherFor(settings.SECRET_KEY)
 
 
 def encrypt_value(value: str) -> str:

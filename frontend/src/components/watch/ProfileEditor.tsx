@@ -292,6 +292,7 @@ export default function ProfileEditor({
 	};
 
 	const save = useMutation({
+		meta: { inlineError: true },
 		mutationFn: (input: ProfileInput) =>
 			profile ? updateProfile(profile.id, input) : createProfile(input),
 		onSuccess: () => {
@@ -300,6 +301,7 @@ export default function ProfileEditor({
 		},
 	});
 	const remove = useMutation({
+		meta: { inlineError: true },
 		mutationFn: () => deleteProfile(profile!.id),
 		onSuccess: () => {
 			refresh();

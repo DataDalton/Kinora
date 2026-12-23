@@ -7,6 +7,7 @@ import { SidebarProvider, useSidebar } from "@/contexts/SidebarContext";
 import { PermissionProvider } from "@/contexts/PermissionContext";
 import { RealtimeProvider } from "@/contexts/RealtimeContext";
 import { ToastProvider } from "@/components/toast/ToastProvider";
+import MutationToasts from "@/components/toast/MutationToasts";
 import Navigation from "@/components/Navigation";
 import ServiceWorkerRegistrar from "@/components/ServiceWorkerRegistrar";
 import TableCardLabels from "./TableCardLabels";
@@ -55,6 +56,7 @@ export function ClientLayout({ children }: { children: ReactNode }) {
 			<PermissionProvider>
 				{/* Outside RealtimeProvider so server notifications can raise toasts. */}
 				<ToastProvider>
+					<MutationToasts />
 					<RealtimeProvider>
 						<PartyInviteToasts />
 						<PullToRefresh />

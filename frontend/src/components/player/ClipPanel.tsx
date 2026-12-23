@@ -96,6 +96,7 @@ export default function ClipPanel({
 	const span = clipSpan(position, chosenLength, anchor, duration);
 
 	const make = useMutation({
+		meta: { inlineError: true },
 		mutationFn: () =>
 			createClip({
 				mediaType,

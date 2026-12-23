@@ -1,6 +1,6 @@
-import { fireEvent, screen } from "@testing-library/react";
+import { fireEvent, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, test, vi } from "vitest";
-import { getTorrentDetail } from "@/lib/api/downloads";
+import { getTorrentDetail, tryNextRelease } from "@/lib/api/downloads";
 import TorrentCard from "@/app/downloads/components/TorrentCard";
 import type { Torrent } from "@/types/downloads";
 import { renderWithClient } from "../renderWithClient";
@@ -15,6 +15,7 @@ vi.mock("@/lib/api/downloads", () => ({
 	setSequentialDownload: vi.fn(),
 	queueAction: vi.fn(),
 	getTorrentDetail: vi.fn(),
+	tryNextRelease: vi.fn(),
 }));
 
 const TORRENT = {
@@ -59,6 +60,7 @@ const TORRENT = {
 	download_status: null,
 	validation_step: null,
 	validation_report: null,
+	stalled: false,
 } as unknown as Torrent;
 
 const onEditShareLimits = vi.fn();
@@ -107,5 +109,41 @@ describe("TorrentCard", () => {
 		fireEvent.click(screen.getByRole("button", { name: "Seed limits" }));
 		expect(onEditShareLimits).toHaveBeenCalledTimes(1);
 		expect(piecesShown()).toBe(false);
+	});
+});
+
+describe("a stalled download", () => {
+	const renderTorrent = (stalled: boolean, onAction = vi.fn()) => {
+		renderWithClient(
+			<TorrentCard
+				torrent={{ ...TORRENT, state: "downloading", stalled }}
+				canControl
+				onAction={onAction}
+				onDelete={vi.fn()}
+				onEditShareLimits={vi.fn()}
+				onEditSpeedLimits={vi.fn()}
+			/>,
+		);
+		return onAction;
+	};
+
+	test("offers the next release only while it is stalled", () => {
+		renderTorrent(false);
+		expect(screen.queryByText("Try next release")).toBeNull();
+	});
+
+	test("asks before giving up on the release", async () => {
+		const onAction = renderTorrent(true);
+		fireEvent.click(
+			screen.getByRole("button", { name: "Try next release" }),
+		);
+		expect(onAction).not.toHaveBeenCalled();
+		const dialog = screen.getByRole("dialog");
+		fireEvent.click(
+			within(dialog).getByRole("button", { name: "Try next release" }),
+		);
+		expect(onAction).toHaveBeenCalledTimes(1);
+		await onAction.mock.calls[0][0].request();
+		expect(tryNextRelease).toHaveBeenCalledWith("abc");
 	});
 });

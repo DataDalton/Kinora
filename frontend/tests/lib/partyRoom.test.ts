@@ -203,6 +203,23 @@ describe("PartyRoom", () => {
 		expect(transport.states()).toEqual([]);
 	});
 
+	it("takes play and pause in the picture in picture window as the viewer's own", () => {
+		const { media, transport } = setup("member");
+		sync(transport, { paused: false }, 2);
+		vi.stubGlobal("document", {
+			pictureInPictureElement: media,
+			addEventListener: () => {},
+			removeEventListener: () => {},
+		});
+		media.pause();
+		vi.unstubAllGlobals();
+		expect(transport.states().at(-1)).toMatchObject({
+			paused: true,
+			reason: "pause",
+		});
+		expect(media.paused).toBe(true);
+	});
+
 	it("keeps a watch-only guest with the party", () => {
 		const { room, media, transport } = setup("guest", false);
 		sync(transport, { paused: false }, 2);

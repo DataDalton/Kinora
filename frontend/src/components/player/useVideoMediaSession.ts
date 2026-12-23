@@ -12,8 +12,9 @@ function mediaSessionOf(): MediaSession | undefined {
 		: undefined;
 }
 
-// Lock screen, headset and notification controls for a video played in listen mode, so it plays
-// on with the screen off like music. Only active while enabled.
+// Lock screen, headset, media key and notification controls for a video, so listen mode plays on
+// with the screen off like music and a watch party hears about each press. Only active while
+// enabled.
 export function useVideoMediaSession({
 	videoRef,
 	session,
@@ -21,6 +22,7 @@ export function useVideoMediaSession({
 	playing,
 	currentTime,
 	duration,
+	onViewerAction,
 	onNext,
 }: {
 	videoRef: RefObject<HTMLVideoElement | null>;
@@ -29,6 +31,8 @@ export function useVideoMediaSession({
 	playing: boolean;
 	currentTime: number;
 	duration: number;
+	// Called before a press is carried out.
+	onViewerAction: () => void;
 	// Plays the next item, or null when nothing follows.
 	onNext: (() => void) | null;
 }) {
@@ -82,8 +86,14 @@ export function useVideoMediaSession({
 			["nexttrack", onNext ? () => onNext() : null],
 		];
 		for (const [action, handler] of handlers) {
+			const press: MediaSessionActionHandler | null = handler
+				? (details) => {
+						onViewerAction();
+						handler(details);
+					}
+				: null;
 			try {
-				mediaSession.setActionHandler(action, handler);
+				mediaSession.setActionHandler(action, press);
 			} catch {
 				// Browsers throw for actions they do not support.
 			}
@@ -98,7 +108,7 @@ export function useVideoMediaSession({
 			}
 			mediaSession.metadata = null;
 		};
-	}, [videoRef, enabled, media, onNext]);
+	}, [videoRef, enabled, media, onViewerAction, onNext]);
 
 	useEffect(() => {
 		const mediaSession = mediaSessionOf();

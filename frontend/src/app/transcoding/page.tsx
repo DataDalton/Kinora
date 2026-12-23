@@ -212,6 +212,10 @@ export default function TranscodingPage() {
 
 	// Cancel job mutation
 	const cancelJobMutation = useMutation({
+		meta: {
+			successMessage: "Job cancelled",
+			errorTitle: "Couldn't cancel the job",
+		},
 		mutationFn: async (jobId: number) => {
 			await api.delete(`/transcoding/jobs/${jobId}`);
 		},
@@ -224,6 +228,10 @@ export default function TranscodingPage() {
 
 	// Delete profile mutation
 	const deleteProfileMutation = useMutation({
+		meta: {
+			successMessage: "Profile deleted",
+			errorTitle: "Couldn't delete the profile",
+		},
 		mutationFn: async (profileId: number) => {
 			await api.delete(`/transcoding/profiles/${profileId}`);
 		},
@@ -236,6 +244,10 @@ export default function TranscodingPage() {
 
 	// Delete rule mutation
 	const deleteRuleMutation = useMutation({
+		meta: {
+			successMessage: "Rule deleted",
+			errorTitle: "Couldn't delete the rule",
+		},
 		mutationFn: async (ruleId: number) => {
 			await api.delete(`/transcoding/rules/${ruleId}`);
 		},
@@ -246,6 +258,9 @@ export default function TranscodingPage() {
 
 	// Toggle rule enabled
 	const toggleRuleMutation = useMutation({
+		meta: {
+			errorTitle: "Couldn't change the rule",
+		},
 		mutationFn: async ({
 			ruleId,
 			enabled,
@@ -262,6 +277,9 @@ export default function TranscodingPage() {
 
 	// Detect hardware
 	const detectHardwareMutation = useMutation({
+		meta: {
+			errorTitle: "Couldn't check the hardware",
+		},
 		mutationFn: async () => {
 			await api.post("/transcoding/hardware/detect");
 		},
@@ -993,6 +1011,7 @@ function JobCreationModal({
 	);
 
 	const createJobMutation = useMutation({
+		meta: { inlineError: true },
 		mutationFn: async (data: any) => {
 			await api.post("/transcoding/jobs", data);
 		},
@@ -1272,6 +1291,10 @@ function ProfileModal({
 		qualityRange !== null;
 
 	const createProfileMutation = useMutation({
+		meta: {
+			successMessage: "Profile saved",
+			errorTitle: "Couldn't save the profile",
+		},
 		mutationFn: async (data: any) => {
 			if (profile) {
 				await api.put(`/transcoding/profiles/${profile.id}`, data);
@@ -1564,6 +1587,10 @@ function RuleModal({
 	});
 
 	const createRuleMutation = useMutation({
+		meta: {
+			successMessage: "Rule saved",
+			errorTitle: "Couldn't save the rule",
+		},
 		mutationFn: async (data: any) => {
 			if (rule) {
 				await api.put(`/transcoding/rules/${rule.id}`, data);

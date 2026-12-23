@@ -46,6 +46,15 @@ query ($id: Int, $page: Int) {
 }
 """
 
+TITLES_QUERY = """
+query ($id: Int) {
+  Media(id: $id, type: ANIME) {
+    title { romaji english native }
+    synonyms
+  }
+}
+"""
+
 # Pages of an airing schedule read at most, fifty episodes each.
 SCHEDULE_MAX_PAGES = 40
 
@@ -515,6 +524,13 @@ class AnilistService:
         """
         data = await self._query(STAFF_QUERY, {"id": int(staffId)})
         return (data or {}).get("Staff") or {}
+
+    async def getTitles(self, anilistId: int) -> List[str]:
+        """The romaji, English and native titles of an anime and its synonyms."""
+        data = await self._query(TITLES_QUERY, {"id": int(anilistId)})
+        media = (data or {}).get("Media") or {}
+        titles = [*(media.get("title") or {}).values(), *(media.get("synonyms") or [])]
+        return list(dict.fromkeys(title for title in titles if isinstance(title, str) and title))
 
     async def getEpisodeSchedule(self, anilistId: int) -> Dict[str, Any]:
         """

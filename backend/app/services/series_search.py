@@ -10,17 +10,20 @@ season pack is found before its episodes are searched one at a time. Every relea
 checked against the library before it is accepted. It must hold a wanted episode, it may
 not hold an unmonitored missing episode when only monitored episodes are wanted, and
 every episode it holds that already has a file must get a better file.
+
+A daily show is searched by air date first, the way its releases are named. An anime with a
+single episode, such as a film or an OVA, is searched by its title alone.
 """
 
 import asyncio
 import logging
-from typing import List, Optional
+from typing import Iterable, List, Optional
 
-from app.services import media_types
+from app.services import anime_sync, media_types
 from app.services.automation.search_engine import search_engine
 from app.services.media_profile import MediaProfile
 from app.services.media_status import ACTIVE_DOWNLOAD_STATUSES
-from app.services.search_backoff import eligibilityClause, recordSearchAttempt
+from app.services.search_backoff import eligibilityClause, recordSearchAttempt, searchInconclusive
 
 logger = logging.getLogger(__name__)
 
@@ -37,8 +40,38 @@ _EPISODE_NUMBERS = {
     ),
 }
 
-# The condition for an episode row aliased e that has aired.
-AIRED_SQL = "(e.air_date IS NOT NULL AND e.air_date <= CURRENT_DATE)"
+# Dated episodes a season needs before it can count as a daily one, and the longest gap in days
+# between two of them, which spans a weekend.
+DAILY_EPISODES = 5
+DAILY_GAP_DAYS = 3
+
+
+def airedSql(mediaType: str) -> str:
+    """The condition for an episode row aliased e that has aired. AniList dates few older anime episodes."""
+    dated = "(e.air_date IS NOT NULL AND e.air_date <= CURRENT_DATE)"
+    return f"({dated} OR {anime_sync.UNDATED_AIRED_SQL})" if mediaType == "anime" else dated
+
+
+def airsDaily(episodes: List[dict], season: Optional[int]) -> bool:
+    """Whether most episodes of a season aired within days of the one before, each on a day of its own."""
+    dates = sorted(e["air_date"] for e in episodes if e["season"] == season and e.get("air_date"))
+    if not season or len(dates) < DAILY_EPISODES:
+        return False
+    gaps = [(later - earlier).days for earlier, later in zip(dates, dates[1:])]
+    return sum(1 for gap in gaps if 1 <= gap <= DAILY_GAP_DAYS) * 2 > len(gaps)
+
+
+def episodeQueries(mediaType: str, title: str, episode: dict, episodes: List[dict]) -> List[str]:
+    """
+    The search texts for one episode, tried in order. episode and episodes are dicts with season,
+    episode, absolute and air_date.
+    """
+    if mediaType == "anime" and len(episodes) == 1:
+        return [title]
+    numbered = episodeQuery(mediaType, title, episode["season"], episode["episode"], episode["absolute"])
+    if mediaType == "show" and episode.get("air_date") and airsDaily(episodes, episode["season"]):
+        return [f"{title} {episode['air_date']:%Y %m %d}", numbered]
+    return [numbered]
 
 
 def episodeQuery(mediaType: str, title: str, season: Optional[int], episode: Optional[int], absolute=None) -> str:
@@ -79,8 +112,8 @@ async def _loadEpisodes(conn, mediaType: str, seriesId: int) -> List[dict]:
     rows = await conn.fetch(
         f"""
         SELECT e.id, {season} AS season, {episode} AS episode, {absolute} AS absolute,
-               e.has_file, e.quality_detected AS quality, e.monitored,
-               {AIRED_SQL} AS aired, {eligibilityClause("e", "air_date")} AS due, e.last_search_at
+               e.has_file, e.quality_detected AS quality, e.monitored, e.air_date,
+               {airedSql(mediaType)} AS aired, {eligibilityClause("e", "air_date")} AS due, e.last_search_at
         FROM {series.episodeTable} e
         WHERE e.{series.episodeParentColumn} = $1
         """,
@@ -121,11 +154,13 @@ async def searchMissingEpisodes(
     monitoredOnly: bool = True,
     dueOnly: bool = False,
     searchLimit: int = SEARCHES_PER_CALL,
+    episodeIds: Optional[Iterable[int]] = None,
 ) -> dict:
     """
     Search for the wanted episodes of one show or anime and download what the profile
     allows. monitoredOnly leaves unmonitored episodes out. dueOnly searches only the
-    episodes whose backoff has run out, which is what the scheduled search uses. Returns
+    episodes whose backoff has run out, which is what the scheduled search uses. episodeIds keeps
+    to those episodes and counts them as monitored, so a pack may add other monitored ones. Returns
     the number of searches run and of downloads started. A series without episode rows
     reports no_episodes so the caller can decide what to do with it.
     """
@@ -139,6 +174,9 @@ async def searchMissingEpisodes(
     episodes = await _loadEpisodes(conn, mediaType, seriesId)
     if not episodes:
         return {**result, "reason": "no_episodes"}
+    chosen = None if episodeIds is None else set(episodeIds)
+    if chosen is not None:
+        episodes = [{**e, "monitored": e["monitored"] or e["id"] in chosen} for e in episodes]
     held = await _downloadingEpisodeIds(conn, mediaType, seriesId)
     if held is None:
         return {**result, "reason": "A download of this series is already running"}
@@ -147,7 +185,11 @@ async def searchMissingEpisodes(
         return [
             e
             for e in episodes
-            if not e["has_file"] and e["aired"] and e["id"] not in held and (e["monitored"] or not monitoredOnly)
+            if not e["has_file"]
+            and e["aired"]
+            and e["id"] not in held
+            and (e["monitored"] or not monitoredOnly)
+            and (chosen is None or e["id"] in chosen)
         ]
 
     # Never searched episodes first, then the least recently searched, in airing order.
@@ -164,7 +206,7 @@ async def searchMissingEpisodes(
     seriesTable = media_types.BY_KEY[mediaType].table
     episodeTable = media_types.BY_KEY[mediaType].episodeTable
     triedSeasons = set()
-    # Whether every indexer failed on the last search, which leaves the backoff untouched.
+    # Whether the last search was inconclusive, which leaves the backoff untouched.
     last = {"outage": False}
 
     async def run(query: str, tags: list, season, episode, absolute) -> Optional[str]:
@@ -193,7 +235,7 @@ async def searchMissingEpisodes(
             )
         except Exception as e:
             logger.warning("Episode search failed for %s. %s", query, e)
-        last["outage"] = stats.get("all_indexers_failed", False)
+        last["outage"] = searchInconclusive(stats)
         # Pause only when live indexer queries ran. Answers from the local index cost nothing.
         if stats.get("live_queries"):
             await asyncio.sleep(2)
@@ -247,15 +289,21 @@ async def searchMissingEpisodes(
                 break
         if mediaType == "anime" and episode["absolute"] is None:
             continue
-        torrentHash = await run(
-            episodeQuery(mediaType, title, season, episode["episode"], episode["absolute"]),
-            episodeTags(mediaType, seriesId, season, episode["episode"], episode["absolute"]),
-            season,
-            episode["episode"],
-            episode["absolute"],
-        )
+        torrentHash = None
+        outage = False
+        for query in episodeQueries(mediaType, title, episode, episodes):
+            torrentHash = await run(
+                query,
+                episodeTags(mediaType, seriesId, season, episode["episode"], episode["absolute"]),
+                season,
+                episode["episode"],
+                episode["absolute"],
+            )
+            outage = outage or last["outage"]
+            if torrentHash or result["searched"] >= searchLimit:
+                break
         if torrentHash:
             await started(torrentHash, episode["id"])
         else:
-            await recordSearchAttempt(conn, episodeTable, episode["id"], found=False, indexer_outage=last["outage"])
+            await recordSearchAttempt(conn, episodeTable, episode["id"], found=False, indexer_outage=outage)
     return result

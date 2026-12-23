@@ -2,18 +2,23 @@ package com.kinora.tv.player
 
 import android.media.MediaCodecInfo.CodecProfileLevel
 import androidx.media3.common.C
+import androidx.media3.common.Player
 import androidx.media3.common.text.Cue
 import androidx.media3.extractor.text.CuesWithTiming
 import com.kinora.tv.core.api.ApiException
 import com.kinora.tv.core.api.UnexpectedResponseException
+import com.kinora.tv.core.model.PlaybackMediaInfo
+import com.kinora.tv.core.model.PlaybackSession
 import com.kinora.tv.core.model.PlaybackSubtitleTrack
 import com.kinora.tv.core.playback.CueTimeline
 import com.kinora.tv.core.playback.TimedCues
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
+import java.lang.reflect.Proxy
 
 class PlayerLogicTest {
     @Test
@@ -101,8 +106,52 @@ class PlayerLogicTest {
         assertEquals("There is no playable file for this item.", PlayerViewModel.describePlaybackError(ApiException(404, null)))
         assertEquals("Playback could not start.", PlayerViewModel.describePlaybackError(UnexpectedResponseException("bad")))
         assertEquals(
-            "The server could not be reached. Check the connection and try again.",
+            "The server can't be reached. Check that it is running and that this TV is connected to the network.",
             PlayerViewModel.describePlaybackError(IOException()),
         )
+        assertEquals(
+            PlayerViewModel.describePlaybackError(IOException()),
+            PlayerViewModel.describePlaybackError(ApiException(502, null)),
+        )
+    }
+
+    @Test
+    fun thePlayButtonPausesOnlyWhatPlaysOrIsOnItsWay() {
+        fun pauses(state: Int, playWhenReady: Boolean = true, suppression: Int = 0, reconnecting: Boolean = false): Boolean {
+            val player = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(Player::class.java)) { _, method, _ ->
+                when (method.name) {
+                    "getPlayWhenReady" -> playWhenReady
+                    "getPlaybackState" -> state
+                    "getPlaybackSuppressionReason" -> suppression
+                    else -> error(method.name)
+                }
+            } as Player
+            return PlayerViewModel.pausesOnToggle(player, reconnecting)
+        }
+        assertTrue(pauses(Player.STATE_READY))
+        assertTrue(pauses(Player.STATE_BUFFERING))
+        assertFalse(pauses(Player.STATE_READY, playWhenReady = false))
+        assertFalse(pauses(Player.STATE_ENDED))
+        assertFalse(pauses(Player.STATE_READY, suppression = Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS))
+        // A failed player is idle, and so is one whose stream reconnects.
+        assertFalse(pauses(Player.STATE_IDLE))
+        assertTrue(pauses(Player.STATE_IDLE, reconnecting = true))
+        assertFalse(pauses(Player.STATE_IDLE, playWhenReady = false, reconnecting = true))
+    }
+
+    @Test
+    fun theScreenStaysOnOnlyWhilePlayingOrOnTheWay() {
+        val session = PlaybackSession(playSessionId = "s", streamUrl = "/s", media = PlaybackMediaInfo("movie", 1))
+        val opening = PlayerUiState()
+        assertTrue(opening.keepsScreenOn)
+        assertFalse(opening.copy(loading = false, error = "No").keepsScreenOn)
+        val playing = opening.copy(session = session, loading = false, playing = true, paused = false)
+        assertTrue(playing.keepsScreenOn)
+        assertTrue(playing.copy(playing = false, buffering = true).keepsScreenOn)
+        assertFalse(playing.copy(playing = false, paused = true).keepsScreenOn)
+        assertFalse(playing.copy(playing = false, ended = true).keepsScreenOn)
+        // A stream that reconnects keeps the screen on only for someone waiting to watch on.
+        assertTrue(playing.copy(playing = false, loading = true, reconnecting = true).keepsScreenOn)
+        assertFalse(playing.copy(playing = false, paused = true, loading = true, reconnecting = true).keepsScreenOn)
     }
 }

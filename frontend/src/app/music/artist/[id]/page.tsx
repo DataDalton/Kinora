@@ -24,6 +24,7 @@ import Link from "next/link";
 import GenreChips from "@/components/GenreChips";
 import { ListeningPanel } from "@/components/music/ItemListening";
 import PageHeader from "@/components/PageHeader";
+import { isMissing, LoadError } from "@/components/ListState";
 import {
 	DETAIL_PANELS_CLASS,
 	pageWidthClass,
@@ -120,7 +121,13 @@ export default function ArtistDetailPage() {
 		useState<RecordTypeFilter>("all");
 	const [albumView, setAlbumView] = useState<AlbumView>("all");
 
-	const { data: artist, isLoading: artistLoading } = useQuery({
+	const {
+		data: artist,
+		isLoading: artistLoading,
+		error: artistError,
+		refetch: refetchArtist,
+		isFetching: artistFetching,
+	} = useQuery({
 		queryKey: ["artist", artistId],
 		queryFn: async () => {
 			const response = await api.get(`/music/artists/${artistId}`);
@@ -166,6 +173,9 @@ export default function ArtistDetailPage() {
 	};
 
 	const toggleMonitoredMutation = useMutation({
+		meta: {
+			errorTitle: "Couldn't change monitoring",
+		},
 		mutationFn: async (monitored: boolean) => {
 			const response = await api.put(`/music/artists/${artistId}`, {
 				monitored,
@@ -179,6 +189,10 @@ export default function ArtistDetailPage() {
 	});
 
 	const addDiscographyMutation = useMutation({
+		meta: {
+			successMessage: "Discography added",
+			errorTitle: "Couldn't add the discography",
+		},
 		mutationFn: async () => {
 			const response = await api.post(
 				`/music/artists/${artistId}/add-discography`,
@@ -189,6 +203,10 @@ export default function ArtistDetailPage() {
 	});
 
 	const downloadAllWantedMutation = useMutation({
+		meta: {
+			successMessage: "Search started for every wanted album",
+			errorTitle: "Couldn't start the search",
+		},
 		mutationFn: async () => {
 			const response = await api.post(
 				`/music/artists/${artistId}/search-download-all`,
@@ -199,22 +217,26 @@ export default function ArtistDetailPage() {
 	});
 
 	const downloadAlbumMutation = useMutation({
+		meta: {
+			successMessage:
+				"Search started. A download begins when a release is found.",
+			errorTitle: "Couldn't start the search",
+		},
 		mutationFn: async (albumId: number) => {
 			const response = await api.post(
 				`/music/albums/${albumId}/search-download`,
 			);
 			return response.data;
 		},
-		onSuccess: () => {
-			invalidateArtistMusic();
-			setDownloadingAlbumId(null);
-		},
-		onError: () => {
-			setDownloadingAlbumId(null);
-		},
+		onSuccess: invalidateArtistMusic,
+		onSettled: () => setDownloadingAlbumId(null),
 	});
 
 	const refreshMetadataMutation = useMutation({
+		meta: {
+			successMessage: "Metadata refreshed",
+			errorTitle: "Couldn't refresh the metadata",
+		},
 		mutationFn: async () => {
 			const response = await api.post(
 				`/music/artists/${artistId}/refresh-metadata`,
@@ -227,6 +249,10 @@ export default function ArtistDetailPage() {
 	});
 
 	const deleteArtistMutation = useMutation({
+		meta: {
+			successMessage: "Removed from your library",
+			errorTitle: "Couldn't remove the artist",
+		},
 		mutationFn: async (deleteFiles: boolean) => {
 			const response = await api.delete(
 				`/music/artists/${artistId}/delete?delete_files=${deleteFiles}`,
@@ -240,6 +266,10 @@ export default function ArtistDetailPage() {
 	});
 
 	const monitorAllAlbumsMutation = useMutation({
+		meta: {
+			successMessage: "Albums updated",
+			errorTitle: "Couldn't change the albums",
+		},
 		mutationFn: async (monitored: boolean) => {
 			const response = await api.put(
 				`/music/artists/${artistId}/monitor-all-albums?monitored=${monitored}`,
@@ -250,6 +280,10 @@ export default function ArtistDetailPage() {
 	});
 
 	const addAlbumMutation = useMutation({
+		meta: {
+			successMessage: "Album added to your library",
+			errorTitle: "Couldn't add the album",
+		},
 		mutationFn: async (album: DiscographyAlbum) => {
 			const response = await api.post("/music/albums", {
 				title: album.title,
@@ -267,13 +301,8 @@ export default function ArtistDetailPage() {
 			});
 			return response.data;
 		},
-		onSuccess: () => {
-			invalidateArtistMusic();
-			setAddingAlbumId(null);
-		},
-		onError: () => {
-			setAddingAlbumId(null);
-		},
+		onSuccess: invalidateArtistMusic,
+		onSettled: () => setAddingAlbumId(null),
 	});
 
 	const getPictureUrl = (artist: Artist) => {
@@ -363,29 +392,43 @@ export default function ArtistDetailPage() {
 	}
 
 	if (!artist) {
+		const loadFailed = artistError !== null && !isMissing(artistError);
 		return (
 			<div className="min-h-screen">
 				<PageHeader
-					title="Not Found"
-					description="Artist not found"
+					title={loadFailed ? "Artist" : "Not Found"}
+					description={
+						loadFailed
+							? "The artist could not be loaded"
+							: "Artist not found"
+					}
 					gradientFrom="purple-600/10"
 					gradientVia="pink-600/10"
 					gradientTo="rose-600/10"
 					width="wide"
 				/>
 				<div className={`${pageWidthClass("wide")} py-8`}>
-					<div className="text-center py-12">
-						<p className="text-muted-foreground mb-4">
-							Artist not found
-						</p>
-						<Link
-							href="/music"
-							className="inline-flex items-center gap-2 px-6 py-3 bg-primary text-primary-foreground rounded-lg hover:opacity-90 transition font-medium"
-						>
-							<ArrowLeft className="w-5 h-5" />
-							Back to Music
-						</Link>
-					</div>
+					{loadFailed ? (
+						<LoadError
+							what="this artist"
+							error={artistError}
+							onRetry={() => refetchArtist()}
+							isRetrying={artistFetching}
+						/>
+					) : (
+						<div className="text-center py-12">
+							<p className="text-muted-foreground mb-4">
+								Artist not found
+							</p>
+							<Link
+								href="/music"
+								className="inline-flex items-center gap-2 px-6 py-3 bg-primary text-primary-foreground rounded-lg hover:opacity-90 transition font-medium"
+							>
+								<ArrowLeft className="w-5 h-5" />
+								Back to Music
+							</Link>
+						</div>
+					)}
 				</div>
 			</div>
 		);

@@ -413,6 +413,7 @@ export default function NetworkSection() {
 	} | null>(null);
 
 	const save = useMutation({
+		meta: { inlineError: true },
 		mutationFn: (update: NetworkSettingsUpdate) =>
 			updateNetworkSettings(update),
 		onSuccess: (saved, update) => {
@@ -431,6 +432,7 @@ export default function NetworkSection() {
 	});
 
 	const check = useMutation({
+		meta: { inlineError: true },
 		mutationFn: async (data: NetworkSettings) => {
 			setBrowserResult(null);
 			void access.refetch();

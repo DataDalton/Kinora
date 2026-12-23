@@ -8,6 +8,7 @@ share- and speed-limit management, and global transfer stats.
 
 import asyncio
 import logging
+from datetime import datetime
 from typing import List, Optional, Dict, Any, Set
 from dataclasses import asdict
 
@@ -17,14 +18,15 @@ import asyncpg
 
 from app.db import get_db, get_pool, get_statement_db
 from app.db.listing import containsPattern
-from app.services import download_episodes
+from app.services import download_episodes, download_folder, failed_downloads
 from app.services import media_types
 from app.core.cache import cacheGet, cacheSet, cacheDelete
-from app.services.media_status import DOWNLOAD_RESTART_SQL, releaseDownloadingStatus
+from app.services.media_status import DOWNLOAD_RESTART_SQL, IN_CLIENT_STATUSES, releaseDownloadingStatus
 from app.services.download_clients.qbittorrent import get_qbittorrent_client
 from app.services.download_clients.base import USE_GLOBAL_LIMIT, TorrentInfo, TorrentState
 from app.services import hash_blocklist
 from app.services.seeding import syncGlobalLimits
+from app.services.seeding_rules import stallTimeoutPassed
 from app.services.torrent_validator import profile_for_item, validate_and_resume_torrent
 from app.api.v1.endpoints.auth import get_current_user, require_permission
 from app.core.security import encrypt_value
@@ -131,6 +133,19 @@ async def _get_client_or_503():
     return client
 
 
+def _isStalled(torrent: TorrentInfo, history: Optional[Dict[str, Any]], automation: Dict[str, Any]) -> bool:
+    """
+    Whether a download Kinora tracks has made no progress for the stall timeout, or failed in the
+    download client, so another release is worth trying.
+    """
+    if not history or history["status"] not in IN_CLIENT_STATUSES or torrent.progress >= 1:
+        return False
+    if torrent.state == TorrentState.ERROR:
+        return True
+    since = history.get("stalled_since")
+    return since is not None and stallTimeoutPassed(since, automation, datetime.now())
+
+
 def _group_for_state(state: str) -> str:
     """Bucket a torrent state into a UI group."""
     if state == TorrentState.DOWNLOADING.value:
@@ -143,12 +158,12 @@ def _group_for_state(state: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Read endpoints (any authenticated user)
+# Read endpoints
 # ---------------------------------------------------------------------------
 @router.get("/torrents")
 async def list_torrents(
     fresh: bool = Query(False, description="Skip the cached snapshot and read qBittorrent directly"),
-    current_user: User = Depends(get_current_user),
+    current_user: UserWithPermissions = Depends(require_permission("system.downloads")),
 ):
     """
     List all torrents in the download client, merged with Kinora download history
@@ -177,8 +192,10 @@ async def list_torrents(
     async with (await get_pool()).acquire() as conn:
         if hashes:
             rows = await conn.fetch(
-                "SELECT torrent_hash, media_id, media_type, torrent_title, indexer, quality, status, "
-                "validation_step, validation_report FROM download_history WHERE torrent_hash = ANY($1)",
+                "SELECT h.torrent_hash, h.media_id, h.media_type, h.torrent_title, h.indexer, h.quality, h.status, "
+                "h.validation_step, h.validation_report, r.stalled_since FROM download_history h "
+                "LEFT JOIN torrent_rule_state r ON r.torrent_hash = h.torrent_hash "
+                "WHERE h.torrent_hash = ANY($1)",
                 hashes,
             )
             history_map = {row["torrent_hash"]: dict(row) for row in rows}
@@ -186,6 +203,7 @@ async def list_torrents(
         # Kinora's global ratio limit, which a torrent following the global limit is held to.
         clientRow = await enabledClientRow(conn)
     globalRatio = clientRow["seed_ratio_limit"] if clientRow else None
+    automation = mergeAutomation(clientRow["automation_settings"] if clientRow else None)
 
     result = []
     for torrent in torrents:
@@ -193,6 +211,7 @@ async def list_torrents(
         entry["group"] = _group_for_state(entry["state"])
         entry["global_ratio_limit"] = globalRatio
         history = history_map.get(torrent.hash)
+        entry["stalled"] = _isStalled(torrent, history, automation)
         if history:
             entry["media_id"] = history.get("media_id")
             entry["media_type"] = history.get("media_type")
@@ -221,7 +240,7 @@ async def list_torrents(
 @router.get("/stats")
 async def get_download_stats(
     fresh: bool = Query(False, description="Skip the cached snapshot and read qBittorrent directly"),
-    current_user: User = Depends(get_current_user),
+    current_user: UserWithPermissions = Depends(require_permission("system.downloads")),
 ):
     """
     Aggregate live stats for the download client (speeds, totals, group counts). A fresh
@@ -266,7 +285,7 @@ async def get_download_stats(
 @router.get("/history-stats")
 async def history_stats(
     hours: int = Query(24, ge=1, le=720),
-    current_user: User = Depends(get_current_user),
+    current_user: UserWithPermissions = Depends(require_permission("system.downloads")),
     conn: asyncpg.Connection = Depends(get_db),
 ):
     """Time-bucketed bandwidth/ratio history for the last N hours."""
@@ -335,7 +354,7 @@ async def validate_preview(
 @router.get("/torrents/{torrent_hash}")
 async def get_torrent_detail(
     torrent_hash: str,
-    current_user: User = Depends(get_current_user),
+    current_user: UserWithPermissions = Depends(require_permission("system.downloads")),
     conn: asyncpg.Pool = Depends(get_statement_db),
 ):
     """Detailed view for one torrent: live info, files, trackers, and piece states."""
@@ -349,9 +368,16 @@ async def get_torrent_detail(
     trackers = await client.get_torrent_trackers(torrent_hash)
     piece_states = await client.get_piece_states(torrent_hash)
 
-    history = await conn.fetchrow("SELECT * FROM download_history WHERE torrent_hash = $1", torrent_hash)
+    history = await conn.fetchrow(
+        "SELECT h.*, r.stalled_since FROM download_history h "
+        "LEFT JOIN torrent_rule_state r ON r.torrent_hash = h.torrent_hash WHERE h.torrent_hash = $1",
+        torrent_hash,
+    )
+    clientRow = await enabledClientRow(conn)
+    automation = mergeAutomation(clientRow["automation_settings"] if clientRow else None)
 
     entry = _serialize_torrent(torrent)
+    entry["stalled"] = _isStalled(torrent, dict(history) if history else None, automation)
     entry["group"] = _group_for_state(entry["state"])
     entry["files"] = files
     entry["trackers"] = trackers
@@ -538,6 +564,35 @@ async def delete_torrent(
     return {"success": True}
 
 
+@router.post("/torrents/{torrent_hash}/try-next")
+async def try_next_release(
+    torrent_hash: str,
+    current_user: UserWithPermissions = Depends(require_permission("system.downloads")),
+    conn: asyncpg.Pool = Depends(get_statement_db),
+):
+    """
+    Replace an unfinished download with another release. The release is blocklisted for its item,
+    the torrent is removed with its unfinished files, and the item is searched again.
+    """
+    client = await _get_client_or_503()
+    download = await conn.fetchrow(
+        "SELECT * FROM download_history WHERE torrent_hash = $1 AND status = ANY($2::text[])",
+        torrent_hash,
+        list(IN_CLIENT_STATUSES),
+    )
+    if not download or not media_types.itemTable(download["media_type"]) or not download["media_id"]:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="This is not a running download of a library title"
+        )
+    torrent = await client.get_torrent(torrent_hash)
+    if torrent and torrent.progress >= 1:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="This download already finished")
+
+    searching = await failed_downloads.tryNextRelease(conn, client, dict(download))
+    await _invalidateSnapshots()
+    return {"success": True, "searching": searching}
+
+
 @router.post("/add")
 async def add_torrent(
     body: AddTorrentRequest,
@@ -545,19 +600,25 @@ async def add_torrent(
     conn: asyncpg.Pool = Depends(get_statement_db),
 ):
     """
-    Manually add a magnet or .torrent URL. Optionally maps it to a media item so
-    it is tracked in download history like an automated download. The torrent is added
-    paused and validated before it downloads, using the item's profile when mapped
-    and the built-in defaults otherwise.
+    Manually add a magnet or .torrent URL. Optionally maps it to a library title, which
+    downloads into the title's root folder and is imported when it finishes, like a release
+    picked from a search. The torrent is added paused and validated before it downloads,
+    using the title's profile when mapped and the built-in defaults otherwise.
     """
+    recordType, recordId = await download_folder.recordTarget(conn, body.media_type, body.media_id)
+    table = media_types.itemTable(recordType) if recordType else None
+    mapped = bool(table and body.media_id)
+    itemFolderId = None
+    if mapped:
+        item = await conn.fetchrow(f"SELECT * FROM {table} WHERE id = $1", recordId)
+        if not item:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="This title is not in the library")
+        itemFolderId = dict(item).get("root_folder_id")
+
     client = await _get_client_or_503()
 
     infoHash = await _manualAddHash(conn, body.url)
-    if await hash_blocklist.isHashBlocked(conn, infoHash, body.media_type, body.media_id):
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="This torrent is blocklisted because it failed validation before",
-        )
+    await hash_blocklist.requireUnblocked(conn, infoHash, body.media_type, body.media_id)
 
     # A torrent mesh members reported as malware needs the user's confirmation.
     from app.services.mesh import reports as mesh_reports
@@ -570,10 +631,13 @@ async def add_torrent(
         f"Pasted link for torrent {infoHash}",
     )
 
+    folder = await download_folder.requireDownloadFolder(conn, recordType, itemFolderId) if mapped else None
     tags = ["kinora", "manual", "validating"] + (body.tags or [])
+    if folder:
+        tags.append(f"folder:{folder['id']}")
     torrent_hash = await client.add_torrent(
         torrent=body.url,
-        save_path=body.save_path,
+        save_path=body.save_path or (folder["download_path"] if folder else None),
         category=body.category or media_types.categoryOf(body.media_type),
         tags=tags,
         paused=True,
@@ -582,7 +646,7 @@ async def add_torrent(
     # Persist the source so a manually added release can be re-added later. The
     # media_id/media_type columns are required, so the archive row is recorded only
     # when the add is mapped to a media item.
-    if body.media_type and body.media_id:
+    if mapped:
         is_magnet = body.url.strip().startswith("magnet:")
         magnet_link = body.url if is_magnet else None
         torrent_url = None if is_magnet else body.url
@@ -593,10 +657,13 @@ async def add_torrent(
             f"""
             INSERT INTO download_history (
                 torrent_hash, media_type, media_id, torrent_title, indexer,
-                size, magnet_link, torrent_url, info_hash, status, progress,
+                size, magnet_link, torrent_url, info_hash, root_folder_id, status, progress,
                 source, download_mode, download_client, created_at
             )
-            VALUES ($1, $2, $3, $4, 'manual', $5, $6, $7, $8, 'downloading', 0.0, 'manual', 'manual', 'qbittorrent', NOW())
+            VALUES (
+                $1, $2, $3, $4, 'manual', $5, $6, $7, $8, $9, 'downloading', 0.0,
+                'manual', 'manual', 'qbittorrent', NOW()
+            )
             ON CONFLICT (torrent_hash) DO UPDATE SET
                 {DOWNLOAD_RESTART_SQL},
                 media_type = EXCLUDED.media_type,
@@ -605,20 +672,25 @@ async def add_torrent(
                 magnet_link = COALESCE(EXCLUDED.magnet_link, download_history.magnet_link),
                 torrent_url = COALESCE(EXCLUDED.torrent_url, download_history.torrent_url),
                 info_hash = COALESCE(EXCLUDED.info_hash, download_history.info_hash),
+                root_folder_id = EXCLUDED.root_folder_id,
+                download_mode = 'manual',
                 updated_at = NOW()
             """,
             torrent_hash,
-            body.media_type,
-            body.media_id,
+            recordType,
+            recordId,
             title,
             size,
             magnet_link,
             torrent_url,
             torrent_hash,
+            folder["id"],
         )
+        # The background search leaves a downloading title alone, so it is not downloaded twice.
+        await conn.execute(f"UPDATE {table} SET status = 'downloading', updated_at = NOW() WHERE id = $1", recordId)
         await download_episodes.recordCoveredEpisodes(conn, torrent_hash, body.media_type, body.media_id, title)
 
-    profile = await profile_for_item(conn, body.media_type, body.media_id)
+    profile = await profile_for_item(conn, recordType, recordId)
     report = await validate_and_resume_torrent(
         torrent_hash=torrent_hash,
         client=client,
@@ -840,7 +912,7 @@ class IndexerSeedRule(BaseModel):
 
 @router.get("/indexer-rules")
 async def list_indexer_rules(
-    current_user: User = Depends(get_current_user),
+    current_user: UserWithPermissions = Depends(require_permission("system.downloads")),
     conn: asyncpg.Connection = Depends(get_db),
 ):
     rows = await conn.fetch("SELECT * FROM indexer_seed_rules ORDER BY indexer")
@@ -893,7 +965,7 @@ class ResolveImportRequest(BaseModel):
 
 @router.get("/import")
 async def list_import_queue(
-    current_user: User = Depends(get_current_user),
+    current_user: UserWithPermissions = Depends(require_permission("system.downloads")),
     conn: asyncpg.Connection = Depends(get_db),
 ):
     """List files awaiting manual import mapping."""
@@ -904,7 +976,7 @@ async def list_import_queue(
 @router.get("/import/{item_id}/suggest")
 async def suggest_import_matches(
     item_id: int,
-    current_user: User = Depends(get_current_user),
+    current_user: UserWithPermissions = Depends(require_permission("system.downloads")),
     conn: asyncpg.Connection = Depends(get_db),
 ):
     """Suggest library items that match a queued file's name."""
@@ -1009,7 +1081,7 @@ async def dismiss_import(
 async def list_sources(
     search: Optional[str] = Query(None),
     limit: int = Query(100, ge=1, le=500),
-    current_user: User = Depends(get_current_user),
+    current_user: UserWithPermissions = Depends(require_permission("system.downloads")),
     conn: asyncpg.Connection = Depends(get_db),
 ):
     """List downloads with their stored magnet/.torrent sources for re-adding."""
@@ -1062,11 +1134,7 @@ async def re_add_source(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="No stored magnet or torrent URL")
 
     known_hash = row.get("info_hash") or row.get("torrent_hash")
-    if await hash_blocklist.isHashBlocked(conn, known_hash, row["media_type"], row["media_id"]):
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="This torrent is blocklisted because it failed validation before",
-        )
+    await hash_blocklist.requireUnblocked(conn, known_hash, row["media_type"], row["media_id"])
 
     client = await _get_client_or_503()
 
@@ -1127,7 +1195,7 @@ def _is_private_host(host: str) -> bool:
 
 @router.get("/connection-safety")
 async def connection_safety(
-    current_user: User = Depends(get_current_user),
+    current_user: UserWithPermissions = Depends(require_permission("system.downloads")),
     conn: asyncpg.Pool = Depends(get_statement_db),
 ):
     """Report VPN connection safety, authoritatively via gluetun when configured."""
@@ -1224,7 +1292,7 @@ async def connection_safety(
 
 @router.get("/gluetun")
 async def gluetun_status(
-    current_user: User = Depends(get_current_user),
+    current_user: UserWithPermissions = Depends(require_permission("system.downloads")),
 ):
     """Return gluetun tunnel status, public IP/location, forwarded port, and version."""
     from app.services.automation_settings import loadAutomation

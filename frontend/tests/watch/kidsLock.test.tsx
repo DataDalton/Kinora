@@ -77,6 +77,7 @@ describe("kids profile lock", () => {
 		expect(isKidsAllowedPath("/watch")).toBe(true);
 		expect(isKidsAllowedPath("/watch/movie/1")).toBe(true);
 		expect(isKidsAllowedPath("/play/episode/2")).toBe(true);
+		expect(isKidsAllowedPath("/offline")).toBe(true);
 		expect(isKidsAllowedPath("/watchlist")).toBe(false);
 		expect(isKidsAllowedPath("/")).toBe(false);
 	});

@@ -209,6 +209,19 @@ async def test_detail_of_a_show_lists_seasons_and_the_next_episode(pool, library
     assert detail["playable"] is True
 
 
+async def test_a_finished_show_offers_its_first_episode_again(pool, library, account):
+    async with watchApi(pool, account, ALL) as api:
+        assert (await api.get(f"/watch/item/show/{library['show']}")).json()["again"] is None
+        marked = await api.post(
+            "/playback/watched/series", json={"showType": "show", "showId": library["show"], "watched": True}
+        )
+        assert marked.status_code == 200, marked.text
+        detail = (await api.get(f"/watch/item/show/{library['show']}")).json()
+    assert detail["next"] is None
+    assert detail["again"]["id"] == library["episodes"][0] and detail["again"]["mediaType"] == "episode"
+    assert detail["again"]["title"].startswith("S1E1")
+
+
 async def test_detail_of_an_anime_and_an_album(pool, library, account):
     async with watchApi(pool, account, ALL) as api:
         anime = (await api.get(f"/watch/item/anime/{library['anime']}")).json()

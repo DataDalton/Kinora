@@ -853,7 +853,7 @@ async def revoke_identity(
     return {"success": True, **result}
 
 
-# One encrypted backup of the mesh key, its meshes and the settings, see backup
+# The encrypted copy of the settings members hold, see backup
 
 
 @router.get("/backup")
@@ -905,8 +905,8 @@ async def create_backup(
     conn: asyncpg.Connection = Depends(get_db),
 ):
     """
-    Encrypt the mesh key, its meshes and the settings under the password. Returns the backup file
-    to keep, and stores the copy members hold in place of the previous one.
+    Encrypt the settings under the password for members to hold, in place of the previous copy.
+    The mesh key is included only while its switch is on.
     """
     identity = await loadIdentity(create=False)
     try:
@@ -970,8 +970,8 @@ async def held_backup_file(
 
 
 class BackupRestore(BaseModel):
-    # own is the copy kept here for members, members the copy fetched from them, file a backup file.
-    source: str = Field(..., pattern="^(own|members|file)$")
+    # members is the copy fetched from them, file is one a member saved and handed over.
+    source: str = Field(..., pattern="^(members|file)$")
     backup: Optional[str] = Field(None, max_length=protocol.BACKUP_MAX_BLOB)
     password: str = Field(..., min_length=1, max_length=1024)
     # The digest of the previewed plan, required to apply it.
@@ -980,13 +980,7 @@ class BackupRestore(BaseModel):
 
 
 async def _restoreSource(conn: asyncpg.Connection, body: BackupRestore) -> str:
-    if body.source == "file":
-        text = body.backup
-    elif body.source == "members":
-        text = await backup.fetchedBackup(conn)
-    else:
-        own = await backup.ownBackup(conn)
-        text = own["blob"] if own else None
+    text = body.backup if body.source == "file" else await backup.fetchedBackup(conn)
     if not text:
         raise _refuse(ValueError("There is no backup to restore from that source"))
     return text

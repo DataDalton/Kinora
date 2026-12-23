@@ -72,6 +72,19 @@ import {
 	type ShowPreferencesUpdate,
 } from "@/lib/api/playback";
 import {
+	openWithSubtitle,
+	subtitleChoiceOf,
+	type OpenedSession,
+	type SubtitleChoice,
+} from "@/lib/playback/subtitleChoice";
+import {
+	isServerFailure,
+	isServerUnreachable,
+	RECONNECTING_MESSAGE,
+	StreamReconnect,
+	UNREACHABLE_MESSAGE,
+} from "@/lib/playback/reconnect";
+import {
 	CUE_TARGET_ATTRIBUTE,
 	SUBTITLE_CENTER_PERCENT,
 } from "@/lib/playback/subtitles/style";
@@ -96,6 +109,7 @@ import {
 	type StreamStatsSource,
 } from "@/lib/playback/attachStream";
 import {
+	mediaPosition,
 	startSessionReporting,
 	type SessionReporter,
 } from "@/lib/playback/sessionReporter";
@@ -208,7 +222,6 @@ export interface VideoPlayerProps {
 // The stream options picked in the menus, sent with each new session.
 export interface StreamRequest {
 	audioStreamIndex?: number;
-	subtitleStreamIndex?: number | null;
 	maxHeight?: number;
 	hdrMode?: HdrModeChoice;
 	// Listen mode, the audio without the picture.
@@ -326,14 +339,6 @@ async function prepareCinema(
 	return trailers.length > 0
 		? { state: "playing", trailers }
 		: { state: "done" };
-}
-
-// The session's subtitle track when this player draws it, or null when the picture carries it.
-function drawnSubtitleIndex(session: PlaybackSession): number | null {
-	const selected = session.subtitleTracks.find(
-		(track) => track.index === session.selectedSubtitleIndex,
-	);
-	return selected && isClientRendered(selected) ? selected.index : null;
 }
 
 function isTypingTarget(target: EventTarget | null): boolean {
@@ -529,6 +534,9 @@ export default function VideoPlayer({
 	const hideTimerRef = useRef<number | null>(null);
 
 	const [session, setSession] = useState<PlaybackSession | null>(null);
+	const sessionRef = useRef<PlaybackSession | null>(null);
+	// The subtitle picked during this item, or null while the server's own pick shows.
+	const subtitleChoiceRef = useRef<SubtitleChoice | null>(null);
 	const [request, setRequest] = useState<StreamRequest>({});
 	// The file playing, from a version picked in the player or the page's address.
 	const playingFileId = request.fileId ?? fileId;
@@ -565,6 +573,7 @@ export default function VideoPlayer({
 	// Shows a track that a download or a sync just added.
 	const showAddedTrack = useCallback((track: PlaybackSubtitleTrack) => {
 		if (!isClientRendered(track)) return;
+		subtitleChoiceRef.current = subtitleChoiceOf(sessionRef.current, track);
 		setTextSubtitleIndex(track.index);
 		setLastTextSubtitle(track.index);
 	}, []);
@@ -708,6 +717,34 @@ export default function VideoPlayer({
 	// Opens a session for the current item and replaces the one playing. The attach effect
 	// below stops the previous session once the new one is in place. Callers show the
 	// loading state themselves.
+	// While the stream is down and the server is asked again, the picture keeps playing what it
+	// has buffered and a notice says so.
+	const [reconnecting, setReconnecting] = useState(false);
+	const reconnectRef = useRef<StreamReconnect | null>(null);
+	const reconnectNowRef = useRef<() => void>(() => {});
+	useEffect(() => {
+		const reconnect = new StreamReconnect(() => reconnectNowRef.current());
+		reconnectRef.current = reconnect;
+		return () => {
+			reconnect.cancel();
+			reconnectRef.current = null;
+		};
+	}, []);
+	const stopReconnecting = useCallback(() => {
+		reconnectRef.current?.cancel();
+		setReconnecting(false);
+	}, []);
+	// Plans the next attempt, or shows the message once there have been enough.
+	const reconnectLater = useCallback(
+		(serverAnswered: boolean, message: string) => {
+			const planned =
+				reconnectRef.current?.schedule(serverAnswered) === true;
+			setReconnecting(planned);
+			setLoading(false);
+			if (!planned) setErrorMessage(message);
+		},
+		[],
+	);
 	const partialPlayback = usePartialPlayback(whileDownloading);
 	const createSession = partialPlayback.createSession;
 	const openSession = useCallback(
@@ -720,35 +757,77 @@ export default function VideoPlayer({
 				...(startPosition !== undefined ? { startPosition } : {}),
 				...nextRequest,
 			};
+			// Later restarts keep the version without storing the choice again.
+			const { rememberVersion: _remembered, ...kept } = nextRequest;
+			const choice = subtitleChoiceRef.current;
+			const expectedFileId =
+				sessionRequest.fileId ?? sessionRef.current?.fileId;
+			const discard = (unused: PlaybackSession) => {
+				stopPlaybackSession(
+					unused.playSessionId,
+					unused.startPosition,
+				).catch(() => {});
+			};
+			const openWith = (
+				capabilities: DeviceCapabilities,
+				subtitleStreamIndex?: number | null,
+			) =>
+				createSession({
+					...sessionRequest,
+					...(subtitleStreamIndex !== undefined
+						? { subtitleStreamIndex }
+						: {}),
+					capabilities,
+				});
+			const show = (opened: OpenedSession) => {
+				if (seq !== requestSeqRef.current) {
+					discard(opened.session);
+					return;
+				}
+				if (subtitleChoiceRef.current === choice)
+					subtitleChoiceRef.current = opened.choice;
+				reconnectRef.current?.opened();
+				setReconnecting(false);
+				setRequest(kept);
+				setEnded(false);
+				setSession(opened.session);
+				setTextSubtitleIndex(opened.drawnIndex);
+				if (opened.drawnIndex !== null)
+					setLastTextSubtitle(opened.drawnIndex);
+			};
+			const fail = (error: unknown) => {
+				if (seq !== requestSeqRef.current) return;
+				if (sessionRef.current && isServerUnreachable(error)) {
+					setRequest(kept);
+					reconnectLater(false, UNREACHABLE_MESSAGE);
+					return;
+				}
+				if (reconnectRef.current?.failing && isServerFailure(error)) {
+					setRequest(kept);
+					reconnectLater(true, describePlaybackError(error));
+					return;
+				}
+				setReconnecting(false);
+				setErrorMessage(describePlaybackError(error));
+				setLoading(false);
+			};
 			try {
 				if (capabilitiesRef.current === null)
 					capabilitiesRef.current = await detectCapabilities();
-				const created = await createSession({
-					...sessionRequest,
-					capabilities: capabilitiesRef.current,
-				});
-				if (seq !== requestSeqRef.current) {
-					stopPlaybackSession(
-						created.playSessionId,
-						created.startPosition,
-					).catch(() => {});
-					return;
-				}
-				// Later restarts keep the version without storing the choice again.
-				const { rememberVersion: _remembered, ...kept } = nextRequest;
-				setRequest(kept);
-				setEnded(false);
-				setSession(created);
-				const drawnIndex = drawnSubtitleIndex(created);
-				setTextSubtitleIndex(drawnIndex);
-				if (drawnIndex !== null) setLastTextSubtitle(drawnIndex);
+				const capabilities = capabilitiesRef.current;
+				const opened = await openWithSubtitle(
+					(subtitleStreamIndex) =>
+						openWith(capabilities, subtitleStreamIndex),
+					discard,
+					choice,
+					expectedFileId,
+				);
+				show(opened);
 			} catch (error) {
-				if (seq !== requestSeqRef.current) return;
-				setErrorMessage(describePlaybackError(error));
-				setLoading(false);
+				fail(error);
 			}
 		},
-		[mediaType, mediaId, fileId, createSession],
+		[mediaType, mediaId, fileId, createSession, reconnectLater],
 	);
 	usePartialSwitch(
 		partialPlayback,
@@ -765,15 +844,22 @@ export default function VideoPlayer({
 
 	// A stream that stops loading because its session expired, such as after the tab slept
 	// past the session's lifetime, continues in a new session at the same position. A session
-	// that a watch limit or an administrator ended shows the reason, and any other failure
-	// shows the stream's own message.
-	const sessionRef = useRef<PlaybackSession | null>(null);
+	// that a watch limit or an administrator ended shows the reason. A lost connection or a
+	// server that restarts is tried again with growing waits, and so is a stream that stops
+	// while the server still answers.
 	const renewedAtRef = useRef(0);
 	const decodeRestartAtRef = useRef(0);
 	// Opens a new session at the given position with the request of the latest render.
+	const keepPausedRef = useRef(false);
+	const wantsPlayRef = useRef(true);
 	const restartStreamRef = useRef<(position?: number) => void>(() => {});
 	const recoverStreamRef = useRef<
-		(failed: PlaybackSession, message: string) => void
+		(
+			failed: PlaybackSession,
+			message: string,
+			// Whether to try again although the server answers that the session is open.
+			retryAnswered: boolean,
+		) => void
 	>(() => {});
 	// Plays the next part of an episode split over several files from its start.
 	const playNextPartRef = useRef<(partFileId: number) => void>(() => {});
@@ -790,12 +876,20 @@ export default function VideoPlayer({
 			setErrorMessage(null);
 			void openSession(request, position);
 		};
-		recoverStreamRef.current = (failed, message) => {
+		const positionIn = (failed: PlaybackSession) => {
 			const video = videoRef.current;
-			const position =
-				video && Number.isFinite(video.currentTime)
-					? video.currentTime
-					: 0;
+			// A stream that never loaded has not reached its start position yet.
+			return video && (video.currentTime > 0 || video.readyState > 0)
+				? video.currentTime
+				: failed.startPosition;
+		};
+		reconnectNowRef.current = () => {
+			if (!session) return;
+			keepPausedRef.current = !wantsPlayRef.current;
+			void openSession(request, positionIn(session));
+		};
+		recoverStreamRef.current = (failed, message, retryAnswered) => {
+			const position = positionIn(failed);
 			void checkPlaybackSession(failed.playSessionId, position).then(
 				(check) => {
 					if (sessionRef.current !== failed) return;
@@ -808,6 +902,14 @@ export default function VideoPlayer({
 						setLoading(true);
 						setErrorMessage(null);
 						void openSession(request, position);
+						return;
+					}
+					if (check.kind === "unreachable") {
+						reconnectLater(false, UNREACHABLE_MESSAGE);
+						return;
+					}
+					if (check.kind === "unknown" && retryAnswered) {
+						reconnectLater(true, message);
 						return;
 					}
 					setErrorMessage(
@@ -913,26 +1015,27 @@ export default function VideoPlayer({
 		reporterRef.current = reporter;
 		statsSourceRef.current = null;
 		audioGraph.prepareSource(video, session.streamUrl);
+		// A stream that reconnects while paused stays paused. A party decides for itself.
+		if (!partyRef.current) video.autoplay = !keepPausedRef.current;
+		keepPausedRef.current = false;
 		attachStream(video, session, {
 			startPosition: session.startPosition,
-			onFatalError: (message, status, decode) => {
+			onFatalError: (message, status, kind) => {
 				if (cancelled) return;
-				if (status === 410) {
-					recoverStreamRef.current(session, message);
+				if (status === 410 || kind === "network") {
+					recoverStreamRef.current(session, message, true);
 					return;
 				}
 				// Quick seeks can leave the decoder in a state it does not recover from. A new
 				// session at the same position starts it clean, once per gap.
 				const now = Date.now();
 				if (
-					decode &&
+					kind === "decode" &&
 					now - decodeRestartAtRef.current >= DECODE_RESTART_GAP_MS
 				) {
 					decodeRestartAtRef.current = now;
 					restartStreamRef.current(
-						Number.isFinite(video.currentTime)
-							? video.currentTime
-							: undefined,
+						mediaPosition(video, session.startPosition),
 					);
 					return;
 				}
@@ -983,11 +1086,15 @@ export default function VideoPlayer({
 		const video = videoRef.current;
 		if (!video) return;
 		const onPlay = () => {
+			wantsPlayRef.current = true;
 			setPlaying(true);
 			setEnded(false);
 			setSleepNotice(false);
 		};
-		const onPause = () => setPlaying(false);
+		const onPause = () => {
+			wantsPlayRef.current = false;
+			setPlaying(false);
+		};
 		const onEnterPictureInPicture = () => setInPictureInPicture(true);
 		const onLeavePictureInPicture = () => setInPictureInPicture(false);
 		// The buffered end is kept in whole seconds, so download progress, which fires several
@@ -1058,7 +1165,14 @@ export default function VideoPlayer({
 					current?.streamType === "file" &&
 					video.error.code !== video.error.MEDIA_ERR_DECODE
 				) {
-					recoverStreamRef.current(current, message);
+					// A source the browser refuses outright is tried again only while the
+					// connection was already failing.
+					recoverStreamRef.current(
+						current,
+						message,
+						video.error.code === video.error.MEDIA_ERR_NETWORK ||
+							reconnectRef.current?.failing === true,
+					);
 					return;
 				}
 				setErrorMessage(message);
@@ -1560,6 +1674,7 @@ export default function VideoPlayer({
 	// server at the current position.
 	const changeStream = useCallback(
 		(changes: StreamRequest) => {
+			stopReconnecting();
 			setLoading(true);
 			setErrorMessage(null);
 			void openSession(
@@ -1567,7 +1682,7 @@ export default function VideoPlayer({
 				videoRef.current?.currentTime ?? 0,
 			);
 		},
-		[openSession, request],
+		[openSession, request, stopReconnecting],
 	);
 	useEffect(() => {
 		changeHeightRef.current = (height) =>
@@ -1588,13 +1703,14 @@ export default function VideoPlayer({
 					: subtitleTracks.find((track) => track.index === index);
 			if (index === null) rememberSubtitle(null);
 			else if (chosen) rememberSubtitle(chosen);
-			if (chosen && !isClientRendered(chosen)) {
-				changeStream({ subtitleStreamIndex: chosen.index });
-				return;
-			}
-			if (burnedIn) {
-				// The picture carries the current subtitle, so a clean stream is needed.
-				changeStream({ subtitleStreamIndex: chosen?.index ?? null });
+			subtitleChoiceRef.current = subtitleChoiceOf(
+				session,
+				chosen ?? null,
+			);
+			// The server draws the chosen subtitle into the picture, or the picture carries the
+			// current one and has to come without it. Either way the stream starts again.
+			if ((chosen && !isClientRendered(chosen)) || burnedIn) {
+				changeStream({});
 				return;
 			}
 			setTextSubtitleIndex(chosen?.index ?? null);
@@ -1606,6 +1722,7 @@ export default function VideoPlayer({
 	const toggleSubtitles = useCallback(() => {
 		if (!session) return;
 		if (textSubtitleIndex !== null) {
+			subtitleChoiceRef.current = subtitleChoiceOf(session, null);
 			setTextSubtitleIndex(null);
 			rememberSubtitle(null);
 			return;
@@ -1616,6 +1733,7 @@ export default function VideoPlayer({
 			textTracks.find((track) => track.default) ??
 			textTracks[0];
 		if (target) {
+			subtitleChoiceRef.current = subtitleChoiceOf(session, target);
 			setTextSubtitleIndex(target.index);
 			setLastTextSubtitle(target.index);
 			rememberSubtitle(target);
@@ -1709,9 +1827,19 @@ export default function VideoPlayer({
 				}
 			: null,
 		controls: {
-			play: playVideo,
-			pause: pauseVideo,
-			seek: remoteSeek,
+			// A command from another device is the viewer's own, which a party needs to know.
+			play: () => {
+				party?.noteUserInput();
+				playVideo();
+			},
+			pause: () => {
+				party?.noteUserInput();
+				pauseVideo();
+			},
+			seek: (seconds) => {
+				party?.noteUserInput();
+				remoteSeek(seconds);
+			},
 			stop: onExit,
 			next: onNext,
 			selectAudio: (index) => {
@@ -1752,10 +1880,14 @@ export default function VideoPlayer({
 	const playNextFromLockScreen = useCallback(() => {
 		if (nextItem) onNext(nextItem);
 	}, [nextItem, onNext]);
+	// In a party the media keys go through the same controls, so a pause from a headset or the
+	// keyboard counts as the viewer's and holds.
+	const noteViewerAction = useCallback(() => party?.noteUserInput(), [party]);
 	useVideoMediaSession({
 		videoRef,
 		session,
-		enabled: listening,
+		enabled: listening || party !== null,
+		onViewerAction: noteViewerAction,
 		playing,
 		currentTime,
 		duration,
@@ -1789,9 +1921,15 @@ export default function VideoPlayer({
 	};
 
 	const retry = () => {
+		stopReconnecting();
 		setLoading(true);
 		setErrorMessage(null);
-		void openSession(request, videoRef.current?.currentTime || undefined);
+		const video = videoRef.current;
+		void openSession(
+			request,
+			(video && mediaPosition(video, session?.startPosition)) ||
+				undefined,
+		);
 	};
 
 	// The subtitle showing, including one the server draws into the picture.
@@ -2302,6 +2440,18 @@ export default function VideoPlayer({
 					<span className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-black/70 text-white text-sm font-medium">
 						<FastForward className="w-4 h-4" />
 						{speedLabel(HOLD_SPEED_RATE)}
+					</span>
+				</div>
+			)}
+			{reconnecting && !errorMessage && (
+				<div
+					className="absolute left-0 right-0 flex justify-center pointer-events-none"
+					style={{ top: 96 }}
+					role="status"
+				>
+					<span className="flex items-center gap-2 px-3 py-1.5 rounded-lg bg-black/60 text-white text-sm font-medium">
+						<Loader2 className="w-4 h-4 animate-spin" />
+						{RECONNECTING_MESSAGE}
 					</span>
 				</div>
 			)}

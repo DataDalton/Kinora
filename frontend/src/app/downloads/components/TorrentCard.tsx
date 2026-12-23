@@ -19,6 +19,7 @@ import {
 	CheckCircle2,
 	XCircle,
 	Loader2,
+	SkipForward,
 } from "lucide-react";
 import type { Torrent, ValidationStep } from "../../../types/downloads";
 import {
@@ -31,6 +32,7 @@ import {
 	setSequentialDownload,
 	queueAction,
 	getTorrentDetail,
+	tryNextRelease,
 } from "../../../lib/api/downloads";
 import {
 	formatBytes,
@@ -39,6 +41,7 @@ import {
 	formatRatio,
 	describeShareLimit,
 } from "@/lib/format";
+import ConfirmModal from "@/components/ConfirmModal";
 import PieceMap from "./PieceMap";
 
 // A control action the page runs and tracks. reached describes the torrent state that
@@ -255,6 +258,7 @@ export default function TorrentCard({
 	onEditSpeedLimits,
 }: TorrentCardProps) {
 	const [expanded, setExpanded] = useState(false);
+	const [confirmNext, setConfirmNext] = useState(false);
 	const busy = pendingAction !== undefined;
 
 	const { data: detail } = useQuery({
@@ -331,6 +335,12 @@ export default function TorrentCard({
 			label: "Queue down",
 			request: () => queueAction(hash, "down"),
 			successMessage: "Moved down",
+		},
+		tryNext: {
+			id: "tryNext",
+			label: "Try next release",
+			request: () => tryNextRelease(hash),
+			successMessage: "Looking for another release",
 		},
 	} satisfies Record<string, TorrentAction>;
 
@@ -457,6 +467,40 @@ export default function TorrentCard({
 					<span>▲ {formatBytes(torrent.uploaded)}</span>
 				</div>
 			</div>
+
+			{torrent.stalled && (
+				<div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3">
+					<p className="flex-1 min-w-48 text-sm">
+						This download has stalled.
+					</p>
+					{canControl && (
+						<button
+							type="button"
+							onClick={() => setConfirmNext(true)}
+							disabled={busy}
+							className="flex items-center gap-2 px-3 py-2 rounded-lg bg-primary text-primary-foreground hover:opacity-90 transition text-sm cursor-pointer disabled:opacity-50"
+						>
+							{pendingAction === actions.tryNext.id ? (
+								<Loader2 className="w-4 h-4 animate-spin" />
+							) : (
+								<SkipForward className="w-4 h-4" />
+							)}
+							Try next release
+						</button>
+					)}
+				</div>
+			)}
+			<ConfirmModal
+				isOpen={confirmNext}
+				title="Try the next release"
+				message="Kinora removes this unfinished download, won't pick this release for this title again, and searches for another one. Files already in your library stay."
+				confirmText="Try next release"
+				onConfirm={() => {
+					setConfirmNext(false);
+					onAction(actions.tryNext);
+				}}
+				onCancel={() => setConfirmNext(false)}
+			/>
 
 			{torrent.validation_step && <ValidationPanel torrent={torrent} />}
 

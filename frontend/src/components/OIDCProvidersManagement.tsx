@@ -6,6 +6,7 @@ import { Loader2, Plus, Edit, Trash2, Globe } from "lucide-react";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { useModalDismiss } from "@/hooks/useModalDismiss";
+import ConfirmModal from "@/components/ConfirmModal";
 
 // A provider as the admin list returns it. The client secret is never sent back, only
 // whether one is stored.
@@ -27,6 +28,7 @@ type OIDCProviderForm = Omit<OIDCProvider, "id" | "has_client_secret"> & {
 };
 
 export default function OIDCProvidersManagement() {
+	const [deleting, setDeleting] = useState<OIDCProvider | null>(null);
 	const queryClient = useQueryClient();
 	const [showModal, setShowModal] = useState(false);
 	const [editingProvider, setEditingProvider] = useState<OIDCProvider | null>(
@@ -52,6 +54,10 @@ export default function OIDCProvidersManagement() {
 	});
 
 	const createMutation = useMutation({
+		meta: {
+			successMessage: "Provider added",
+			errorTitle: "Couldn't add the provider",
+		},
 		mutationFn: async (data: Partial<OIDCProviderForm>) => {
 			const response = await api.post("/auth/oidc/providers", data);
 			return response.data;
@@ -66,6 +72,10 @@ export default function OIDCProvidersManagement() {
 	});
 
 	const updateMutation = useMutation({
+		meta: {
+			successMessage: "Provider saved",
+			errorTitle: "Couldn't save the provider",
+		},
 		mutationFn: async ({
 			id,
 			data,
@@ -87,6 +97,10 @@ export default function OIDCProvidersManagement() {
 	});
 
 	const deleteMutation = useMutation({
+		meta: {
+			successMessage: "Provider deleted",
+			errorTitle: "Couldn't delete the provider",
+		},
 		mutationFn: async (id: number) => {
 			await api.delete(`/auth/oidc/providers/${id}`);
 		},
@@ -115,12 +129,6 @@ export default function OIDCProvidersManagement() {
 		const { id: _id, has_client_secret: _hasSecret, ...fields } = provider;
 		setFormData({ ...fields, client_secret: "" });
 		setShowModal(true);
-	};
-
-	const handleDelete = (id: number) => {
-		if (confirm("Are you sure you want to delete this OIDC provider?")) {
-			deleteMutation.mutate(id);
-		}
 	};
 
 	const handleSubmit = (e: React.FormEvent) => {
@@ -255,9 +263,7 @@ export default function OIDCProvidersManagement() {
 										<Edit className="w-4 h-4" />
 									</button>
 									<button
-										onClick={() =>
-											handleDelete(provider.id)
-										}
+										onClick={() => setDeleting(provider)}
 										className="p-2 bg-destructive/10 hover:bg-destructive/20 text-destructive rounded-lg transition cursor-pointer"
 									>
 										<Trash2 className="w-4 h-4" />
@@ -489,6 +495,20 @@ export default function OIDCProvidersManagement() {
 						</form>
 					</div>
 				</div>
+			)}
+			{deleting && (
+				<ConfirmModal
+					isOpen
+					title="Delete Provider"
+					message={`Delete "${deleting.name}"? People who sign in with it need another way to sign in.`}
+					confirmText="Delete"
+					variant="danger"
+					onConfirm={() => {
+						deleteMutation.mutate(deleting.id);
+						setDeleting(null);
+					}}
+					onCancel={() => setDeleting(null)}
+				/>
 			)}
 		</div>
 	);

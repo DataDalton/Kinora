@@ -466,6 +466,9 @@ export default function SeasonEpisodeList({
 	const seasons = seasonsResponse?.seasons ?? initialSeasons ?? [];
 
 	const toggleSeasonMutation = useMutation({
+		meta: {
+			errorTitle: "Couldn't change the season",
+		},
 		mutationFn: async ({
 			seasonNumber,
 			monitored,
@@ -480,6 +483,9 @@ export default function SeasonEpisodeList({
 	});
 
 	const toggleEpisodeMutation = useMutation({
+		meta: {
+			errorTitle: "Couldn't change the episode",
+		},
 		mutationFn: async ({ episodeId, monitored }: EpisodeMonitorChange) => {
 			await api.put(`/shows/${showId}/episodes/${episodeId}`, {
 				monitored,

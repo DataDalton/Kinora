@@ -99,6 +99,22 @@ async def touchRecord(client, record: Dict[str, Any]) -> bool:
     )
 
 
+async def continuesInAnother(client, record: Dict[str, Any]) -> bool:
+    """Whether the same device plays the same item in another session, as after a change of quality."""
+    if not record.get("userSessionId"):
+        return False
+    others = [
+        sessionId
+        for sessionId in await client.smembers(bySessionKey(record["userSessionId"]))
+        if sessionId != record["playSessionId"]
+    ]
+    for sessionId in others:
+        other = await loadRecord(client, sessionId)
+        if other and all(other.get(key) == record.get(key) for key in ("mediaType", "mediaId", "profileId")):
+            return True
+    return False
+
+
 async def endRecord(client, record: Dict[str, Any]) -> None:
     """Delete a record with its index entry, conversion slot and file registration."""
     playSessionId = record["playSessionId"]

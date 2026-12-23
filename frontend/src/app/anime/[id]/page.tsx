@@ -10,6 +10,7 @@ import { apiErrorMessage } from "@/lib/apiError";
 import { api } from "@/lib/api";
 import { invalidateMediaItem } from "@/lib/mediaQueries";
 import PageHeader from "@/components/PageHeader";
+import { isMissing, LoadError } from "@/components/ListState";
 import {
 	DETAIL_LAYOUT_CLASS,
 	DETAIL_PANELS_CLASS,
@@ -173,7 +174,13 @@ export default function AnimeDetailPage() {
 	const canPlayAnime = hasPermission("anime.play");
 	const [expandedEpisodes, setExpandedEpisodes] = useState(true);
 
-	const { data: anime, isLoading: animeLoading } = useQuery({
+	const {
+		data: anime,
+		isLoading: animeLoading,
+		error: animeError,
+		refetch: refetchAnime,
+		isFetching: animeFetching,
+	} = useQuery({
 		queryKey: ["anime", animeId],
 		queryFn: async () => {
 			const response = await api.get(`/anime/${animeId}`);
@@ -262,6 +269,10 @@ export default function AnimeDetailPage() {
 	});
 
 	const refreshMetadataMutation = useMutation({
+		meta: {
+			successMessage: "Metadata refreshed",
+			errorTitle: "Couldn't refresh the metadata",
+		},
 		mutationFn: async () => {
 			const response = await api.post(
 				`/anime/${animeId}/refresh-metadata`,
@@ -277,6 +288,10 @@ export default function AnimeDetailPage() {
 	});
 
 	const rescanFilesMutation = useMutation({
+		meta: {
+			successMessage: "Files scanned again",
+			errorTitle: "Couldn't scan the files",
+		},
 		mutationFn: async () => {
 			const response = await api.post(`/anime/${animeId}/rescan`);
 			return response.data;
@@ -290,6 +305,10 @@ export default function AnimeDetailPage() {
 	});
 
 	const deleteAnimeMutation = useMutation({
+		meta: {
+			successMessage: "Removed from your library",
+			errorTitle: "Couldn't remove the anime",
+		},
 		mutationFn: async (deleteFiles: boolean) => {
 			const response = await api.delete(
 				`/anime/${animeId}/delete?delete_files=${deleteFiles}`,
@@ -304,6 +323,9 @@ export default function AnimeDetailPage() {
 	});
 
 	const toggleEpisodeMonitorMutation = useMutation({
+		meta: {
+			errorTitle: "Couldn't change the episode",
+		},
 		mutationFn: async ({
 			episodeNumber,
 			monitored,
@@ -448,29 +470,43 @@ export default function AnimeDetailPage() {
 	}
 
 	if (!anime) {
+		const loadFailed = animeError !== null && !isMissing(animeError);
 		return (
 			<div className="min-h-screen">
 				<PageHeader
-					title="Not Found"
-					description="Anime not found"
+					title={loadFailed ? "Anime" : "Not Found"}
+					description={
+						loadFailed
+							? "The anime could not be loaded"
+							: "Anime not found"
+					}
 					gradientFrom="pink-600/10"
 					gradientVia="purple-600/10"
 					gradientTo="red-600/10"
 					width="wide"
 				/>
 				<div className={`${pageWidthClass("wide")} py-8`}>
-					<div className="text-center py-12">
-						<p className="text-muted-foreground mb-4">
-							Anime not found
-						</p>
-						<Link
-							href="/anime"
-							className="inline-flex items-center gap-2 px-6 py-3 bg-primary text-primary-foreground rounded-lg hover:opacity-90 transition font-medium"
-						>
-							<ArrowLeft className="w-5 h-5" />
-							Back to Anime
-						</Link>
-					</div>
+					{loadFailed ? (
+						<LoadError
+							what="this anime"
+							error={animeError}
+							onRetry={() => refetchAnime()}
+							isRetrying={animeFetching}
+						/>
+					) : (
+						<div className="text-center py-12">
+							<p className="text-muted-foreground mb-4">
+								Anime not found
+							</p>
+							<Link
+								href="/anime"
+								className="inline-flex items-center gap-2 px-6 py-3 bg-primary text-primary-foreground rounded-lg hover:opacity-90 transition font-medium"
+							>
+								<ArrowLeft className="w-5 h-5" />
+								Back to Anime
+							</Link>
+						</div>
+					)}
 				</div>
 			</div>
 		);

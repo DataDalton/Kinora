@@ -309,3 +309,13 @@ data class SimilarTitles(val items: List<WatchCard> = emptyList())
 /** POST /playback/watched. */
 @Serializable
 data class WatchedMark(val mediaType: String, val mediaId: Long, val watched: Boolean)
+
+/** POST /playback/watched/series. The whole series without a season or an episode, else that season or everything up to that episode. */
+@Serializable
+data class SeriesMark(
+    val showType: String,
+    val showId: Long,
+    val watched: Boolean,
+    val seasonNumber: Int? = null,
+    val upToEpisodeId: Long? = null,
+)

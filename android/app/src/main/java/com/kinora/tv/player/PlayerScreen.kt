@@ -253,7 +253,7 @@ fun PlayerScreen(request: PlayerRequest, playQueue: PlayQueue, onExit: () -> Uni
                 controlsVisible = true
             }
 
-            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_SPACE -> {
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK, KeyEvent.KEYCODE_SPACE -> {
                 viewModel.togglePlay()
                 controlsVisible = true
             }
@@ -337,12 +337,12 @@ fun PlayerScreen(request: PlayerRequest, playQueue: PlayQueue, onExit: () -> Uni
         val subtitleStyle = remember(state.subtitleStyle, state.session?.subtitleStyle) { state.effectiveSubtitleStyle }
         val aspectChoice = state.playerSettings.picture.aspect
         val videoAspect = state.videoAspect
+        val keepScreenOn = state.keepsScreenOn
         AndroidView(
             factory = { viewContext ->
                 PlayerView(viewContext).apply {
                     useController = false
                     isFocusable = false
-                    keepScreenOn = true
                     setShutterBackgroundColor(android.graphics.Color.BLACK)
                     setKeepContentOnPlayerReset(true)
                     resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
@@ -352,7 +352,8 @@ fun PlayerScreen(request: PlayerRequest, playQueue: PlayQueue, onExit: () -> Uni
                     aspectApplier = AspectApplier(this)
                 }
             },
-            update = { _ ->
+            update = { view ->
+                view.keepScreenOn = keepScreenOn
                 overlay?.let {
                     applySubtitleStyle(it.subtitleView, subtitleStyle)
                     applySubtitleStyle(it.topView, subtitleStyle)
@@ -392,6 +393,7 @@ fun PlayerScreen(request: PlayerRequest, playQueue: PlayQueue, onExit: () -> Uni
 
         if (state.error == null && (state.loading || state.buffering) && state.feedback == null && state.seekPreview == null) {
             LoadingIndicator(Modifier.align(Alignment.Center), size = 64.dp)
+            if (state.reconnecting) ReconnectingNotice(Modifier.align(Alignment.Center).padding(top = 140.dp))
         }
 
         val bottomPadding = if (showControls) 150.dp else Overscan.vertical

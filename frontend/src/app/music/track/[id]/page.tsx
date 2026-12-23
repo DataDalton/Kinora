@@ -6,6 +6,7 @@ import { useParams, useRouter } from "next/navigation";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import PageHeader from "@/components/PageHeader";
+import { isMissing, LoadError } from "@/components/ListState";
 import {
 	DETAIL_LAYOUT_CLASS,
 	DETAIL_PANELS_CLASS,
@@ -105,7 +106,13 @@ export default function TrackDetailPage() {
 	const isPlaying = preview.playingId !== null;
 	const { volume, currentTime, duration } = preview;
 
-	const { data: track, isLoading: trackLoading } = useQuery({
+	const {
+		data: track,
+		isLoading: trackLoading,
+		error: trackError,
+		refetch: refetchTrack,
+		isFetching: trackFetching,
+	} = useQuery({
 		queryKey: ["track", trackId],
 		queryFn: async () => {
 			const response = await api.get(`/music/tracks/${trackId}`);
@@ -132,6 +139,10 @@ export default function TrackDetailPage() {
 	});
 
 	const refreshMetadataMutation = useMutation({
+		meta: {
+			successMessage: "Metadata refreshed",
+			errorTitle: "Couldn't refresh the metadata",
+		},
 		mutationFn: async () => {
 			const response = await api.post(
 				`/music/tracks/${trackId}/refresh-metadata`,
@@ -144,6 +155,10 @@ export default function TrackDetailPage() {
 	});
 
 	const deleteTrackMutation = useMutation({
+		meta: {
+			successMessage: "Removed from your library",
+			errorTitle: "Couldn't remove the track",
+		},
 		mutationFn: async (deleteFiles: boolean) => {
 			const response = await api.delete(
 				`/music/tracks/${trackId}/delete?delete_files=${deleteFiles}`,
@@ -162,6 +177,11 @@ export default function TrackDetailPage() {
 	});
 
 	const searchDownloadMutation = useMutation({
+		meta: {
+			successMessage:
+				"Search started. A download begins when a release is found.",
+			errorTitle: "Couldn't start the search",
+		},
 		mutationFn: async () => {
 			const response = await api.post(
 				`/music/tracks/${trackId}/search-download`,
@@ -299,29 +319,43 @@ export default function TrackDetailPage() {
 	}
 
 	if (!track) {
+		const loadFailed = trackError !== null && !isMissing(trackError);
 		return (
 			<div className="min-h-screen">
 				<PageHeader
-					title="Not Found"
-					description="Track not found"
+					title={loadFailed ? "Track" : "Not Found"}
+					description={
+						loadFailed
+							? "The track could not be loaded"
+							: "Track not found"
+					}
 					gradientFrom="purple-600/10"
 					gradientVia="pink-600/10"
 					gradientTo="rose-600/10"
 					width="wide"
 				/>
 				<div className={`${pageWidthClass("wide")} py-8`}>
-					<div className="text-center py-12">
-						<p className="text-muted-foreground mb-4">
-							Track not found
-						</p>
-						<Link
-							href="/music"
-							className="inline-flex items-center gap-2 px-6 py-3 bg-primary text-primary-foreground rounded-lg hover:opacity-90 transition font-medium"
-						>
-							<ArrowLeft className="w-5 h-5" />
-							Back to Music
-						</Link>
-					</div>
+					{loadFailed ? (
+						<LoadError
+							what="this track"
+							error={trackError}
+							onRetry={() => refetchTrack()}
+							isRetrying={trackFetching}
+						/>
+					) : (
+						<div className="text-center py-12">
+							<p className="text-muted-foreground mb-4">
+								Track not found
+							</p>
+							<Link
+								href="/music"
+								className="inline-flex items-center gap-2 px-6 py-3 bg-primary text-primary-foreground rounded-lg hover:opacity-90 transition font-medium"
+							>
+								<ArrowLeft className="w-5 h-5" />
+								Back to Music
+							</Link>
+						</div>
+					)}
 				</div>
 			</div>
 		);

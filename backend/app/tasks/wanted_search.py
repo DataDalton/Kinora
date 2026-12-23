@@ -7,7 +7,7 @@ from app.services.automation.search_engine import search_engine
 from app.services import media_types, series_search
 from app.services.media_profile import MediaProfile
 from app.services.media_status import ACTIVE_DOWNLOAD_SQL
-from app.services.search_backoff import eligibilityClause, recordSearchAttempt
+from app.services.search_backoff import eligibilityClause, recordSearchAttempt, searchInconclusive
 from app.core.clock import utcNowIso
 
 # Series searched per run and indexer searches per series in one run, so one long series
@@ -33,7 +33,7 @@ async def searchWantedEpisodes(conn, mediaType: str) -> tuple:
                    MIN(e.last_search_at) AS oldest_search
             FROM {series.episodeTable} e
             WHERE e.{series.episodeParentColumn} = s.id AND e.monitored = TRUE AND e.has_file = FALSE
-              AND {series_search.AIRED_SQL}
+              AND {series_search.airedSql(mediaType)}
               AND {eligibilityClause("e", "air_date")}
         ) due ON due.due_count > 0
         WHERE s.monitored = TRUE
@@ -129,7 +129,7 @@ async def async_search_wanted_media():
                     "movies",
                     movie["id"],
                     found=bool(torrent_hash),
-                    indexer_outage=searchStats.get("all_indexers_failed", False),
+                    indexer_outage=searchInconclusive(searchStats),
                 )
 
                 if torrent_hash:

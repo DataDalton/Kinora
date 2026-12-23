@@ -1,9 +1,8 @@
 "use client";
 
-import Image from "next/image";
 import Link from "next/link";
 import { useRouter, usePathname } from "next/navigation";
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect } from "react";
 import { useIsHydrated } from "@/lib/useIsHydrated";
 import { useShellCovered } from "@/lib/shellCover";
 import {
@@ -11,7 +10,6 @@ import {
 	ChevronLeft,
 	ChevronRight,
 	Search,
-	Plus,
 	LayoutDashboard,
 	Activity,
 	CalendarDays,
@@ -30,12 +28,11 @@ import { useSidebar } from "@/contexts/SidebarContext";
 import { usePermissions } from "@/contexts/PermissionContext";
 import { getRequestCounts } from "@/lib/api/requests";
 import { logoutSession } from "@/lib/api/sessions";
-import { api } from "@/lib/api";
 import { SCOPE_ICONS, useMediaTypes } from "@/lib/mediaTypes";
 import { matchesPath, openPaths, signInPaths } from "@/lib/openPaths";
 import NotificationBell from "./NotificationBell";
+import QuickSearch, { QuickSearchDialog } from "./QuickSearch";
 import KidsProfileLock from "./watch/KidsProfileLock";
-import { withCleanup } from "@/lib/withCleanup";
 
 interface NavLink {
 	href: string;
@@ -63,11 +60,8 @@ export default function Navigation() {
 	} = usePermissions();
 	const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 	const mounted = useIsHydrated();
-	const [searchQuery, setSearchQuery] = useState("");
-	const [searchResults, setSearchResults] = useState<any[]>([]);
-	const [showDropdown, setShowDropdown] = useState(false);
-	const [isSearching, setIsSearching] = useState(false);
-	const searchRef = useRef<HTMLDivElement>(null);
+	// The search opens in a dialog where the bar has no room for its box.
+	const [searchOpen, setSearchOpen] = useState(false);
 	// The player and Watch mode cover this bar, so its polling pauses until they close.
 	const covered = useShellCovered();
 
@@ -133,74 +127,6 @@ export default function Navigation() {
 		enabled: !permissionsLoading && hasAnyApprovePermission && !covered,
 	});
 
-	useEffect(() => {
-		const handleClickOutside = (event: MouseEvent) => {
-			if (
-				searchRef.current &&
-				!searchRef.current.contains(event.target as Node)
-			) {
-				setShowDropdown(false);
-			}
-		};
-
-		document.addEventListener("mousedown", handleClickOutside);
-		return () =>
-			document.removeEventListener("mousedown", handleClickOutside);
-	}, []);
-
-	useEffect(() => {
-		// Aborted when the query changes, so a slow response for an older query never
-		// replaces the results for the current one.
-		const controller = new AbortController();
-		const searchLibrary = async () => {
-			if (searchQuery.trim().length < 2) {
-				setSearchResults([]);
-				setShowDropdown(false);
-				setIsSearching(false);
-				return;
-			}
-
-			setIsSearching(true);
-			await withCleanup(
-				async () => {
-					try {
-						const response = await api.get("/library-search", {
-							params: { query: searchQuery, limit: 5 },
-							signal: controller.signal,
-						});
-						if (controller.signal.aborted) return;
-
-						// Transform results to match existing format
-						const results = response.data.map((item: any) => ({
-							...item,
-							title: item.title,
-							name:
-								item.media_type === "artist"
-									? item.title
-									: undefined,
-						}));
-
-						setSearchResults(results);
-						setShowDropdown(true);
-					} catch (error) {
-						if (controller.signal.aborted) return;
-						console.error("Search error:", error);
-						setSearchResults([]);
-					}
-				},
-				() => {
-					if (!controller.signal.aborted) setIsSearching(false);
-				},
-			);
-		};
-
-		const debounce = setTimeout(searchLibrary, 300);
-		return () => {
-			clearTimeout(debounce);
-			controller.abort();
-		};
-	}, [searchQuery]);
-
 	// Ends this device's session on the server first. A failed request still signs out
 	// locally, because the cookies are cleared either way.
 	const handleLogout = async () => {
@@ -218,8 +144,6 @@ export default function Navigation() {
 		document.cookie = "refresh_token=; path=/; max-age=0";
 		router.push("/login");
 	};
-
-	const isActive = (path: string) => pathname === path;
 
 	// Build navigation sections with permission-based visibility
 	// While loading, show all items; after loaded, filter by permissions
@@ -334,8 +258,8 @@ export default function Navigation() {
 		.map((href) => visibleLinks.find((link) => link.href === href))
 		.filter((link): link is NavLink => link !== undefined)
 		.slice(0, TAB_BAR_LINKS);
-	// A tab stays lit on the pages under it, such as a movie's own page under Movies.
-	const isTabActive = (path: string) =>
+	// A link stays lit on the pages under it, such as a movie's own page under Movies.
+	const isActive = (path: string) =>
 		path === "/"
 			? pathname === "/"
 			: pathname === path || pathname.startsWith(`${path}/`);
@@ -353,6 +277,9 @@ export default function Navigation() {
 		<>
 			{/* Sends a kids profile back to Watch mode from manage pages. */}
 			<KidsProfileLock pathname={pathname} />
+			{searchOpen && (
+				<QuickSearchDialog onClose={() => setSearchOpen(false)} />
+			)}
 			{/* Desktop Sidebar */}
 			<aside
 				className={`hidden md:flex flex-col fixed left-0 top-0 z-40 h-screen bg-background border-r-2 border-border transition-all duration-300 ${collapsed ? "w-20" : "w-64"}`}
@@ -380,6 +307,17 @@ export default function Navigation() {
 						>
 							<MonitorPlay className="w-5 h-5" />
 						</Link>
+						{collapsed && (
+							<button
+								type="button"
+								onClick={() => setSearchOpen(true)}
+								className="p-2 rounded-lg hover:bg-accent transition cursor-pointer"
+								aria-label="Search your library"
+								title="Search your library"
+							>
+								<Search className="w-5 h-5" />
+							</button>
+						)}
 						{hasPermission("system.downloads") && (
 							<NotificationBell />
 						)}
@@ -399,168 +337,8 @@ export default function Navigation() {
 
 				{/* Global Search */}
 				{!collapsed && (
-					<div className="px-3 py-2 relative" ref={searchRef}>
-						<div className="relative">
-							<Search className="w-5 h-5 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-							<input
-								type="text"
-								value={searchQuery}
-								onChange={(e) => setSearchQuery(e.target.value)}
-								onFocus={() =>
-									searchQuery.length >= 2 &&
-									setShowDropdown(true)
-								}
-								placeholder="Quick Search..."
-								className="w-full pl-10 pr-4 py-3 rounded-lg bg-accent/50 border border-border hover:bg-accent hover:border-primary/30 focus:bg-accent focus:border-primary/30 focus:outline-none transition-all text-sm placeholder:text-muted-foreground"
-							/>
-						</div>
-
-						{showDropdown && (
-							<div className="absolute top-full left-3 right-3 mt-2 bg-background border border-border rounded-lg shadow-2xl z-50 max-h-96 overflow-y-auto">
-								{isSearching ? (
-									<div className="p-4 text-center text-sm text-muted-foreground">
-										Searching...
-									</div>
-								) : searchResults.length > 0 ? (
-									<>
-										<div className="p-2">
-											{searchResults.map((item) => {
-												const getImageUrl = () => {
-													if (
-														item.media_type ===
-														"artist"
-													) {
-														return (
-															item.picture_medium ||
-															item.picture ||
-															"/placeholder-poster.svg"
-														);
-													}
-													if (
-														item.media_type ===
-														"album"
-													) {
-														return (
-															item.cover_medium ||
-															item.cover ||
-															"/placeholder-poster.svg"
-														);
-													}
-													if (item.poster_path) {
-														return `https://image.tmdb.org/t/p/w92${item.poster_path}`;
-													}
-													return null;
-												};
-
-												const getHref = () => {
-													if (
-														item.media_type ===
-															"artist" ||
-														item.media_type ===
-															"album"
-													) {
-														return "/music";
-													}
-													if (
-														item.media_type ===
-														"movie"
-													)
-														return `/movies/${item.id}`;
-													if (
-														item.media_type ===
-														"show"
-													)
-														return `/shows/${item.id}`;
-													if (
-														item.media_type ===
-														"anime"
-													)
-														return `/anime/${item.id}`;
-													return "/";
-												};
-
-												const imageUrl = getImageUrl();
-
-												return (
-													<Link
-														key={`${item.media_type}-${item.id}`}
-														href={getHref()}
-														onClick={() => {
-															setShowDropdown(
-																false,
-															);
-															setSearchQuery("");
-														}}
-														className="flex items-center gap-3 p-2 rounded-lg hover:bg-accent transition"
-													>
-														{imageUrl && (
-															<Image
-																src={imageUrl}
-																alt={
-																	item.title ||
-																	item.name
-																}
-																className={`object-cover rounded ${item.media_type === "artist" ? "w-10 h-10" : "w-10 h-14"}`}
-																width={40}
-																height={56}
-															/>
-														)}
-														<div className="flex-1 min-w-0">
-															<p className="font-medium text-sm truncate">
-																{item.title ||
-																	item.name}
-															</p>
-															<p className="text-xs text-muted-foreground capitalize">
-																{
-																	item.media_type
-																}
-															</p>
-														</div>
-													</Link>
-												);
-											})}
-										</div>
-										<div className="border-t border-border p-2">
-											<button
-												onClick={() => {
-													router.push(
-														`/search?q=${encodeURIComponent(searchQuery)}`,
-													);
-													setShowDropdown(false);
-													setSearchQuery("");
-												}}
-												className="w-full flex items-center justify-center gap-2 p-2 rounded-lg hover:bg-accent transition text-sm text-primary cursor-pointer"
-											>
-												<Plus className="w-4 h-4" />
-												<span>Add new media</span>
-											</button>
-										</div>
-									</>
-								) : searchQuery.length >= 2 ? (
-									<div className="p-4">
-										<p className="text-sm text-muted-foreground text-center mb-3">
-											No items found in library
-										</p>
-										<button
-											onClick={() => {
-												router.push(
-													`/search?q=${encodeURIComponent(searchQuery)}`,
-												);
-												setShowDropdown(false);
-												setSearchQuery("");
-											}}
-											className="w-full flex items-center justify-center gap-2 p-2 rounded-lg hover:bg-accent transition text-sm text-primary cursor-pointer"
-										>
-											<Plus className="w-4 h-4" />
-											<span>
-												Search for "{searchQuery}" to
-												add
-											</span>
-										</button>
-									</div>
-								) : null}
-							</div>
-						)}
+					<div className="px-3 py-2">
+						<QuickSearch />
 					</div>
 				)}
 
@@ -579,6 +357,11 @@ export default function Navigation() {
 										<Link
 											key={link.href}
 											href={link.href}
+											aria-current={
+												isActive(link.href)
+													? "page"
+													: undefined
+											}
 											className={`relative flex items-center gap-3 px-4 py-3 rounded-lg transition-all ${
 												isActive(link.href)
 													? "bg-primary text-primary-foreground shadow-lg shadow-primary/50"
@@ -699,6 +482,15 @@ export default function Navigation() {
 						>
 							<MonitorPlay className="w-6 h-6" />
 						</Link>
+						<button
+							type="button"
+							onClick={() => setSearchOpen(true)}
+							className="p-2 rounded-md hover:bg-accent cursor-pointer"
+							aria-label="Search your library"
+							title="Search your library"
+						>
+							<Search className="w-6 h-6" />
+						</button>
 						{hasPermission("system.downloads") && (
 							<NotificationBell />
 						)}
@@ -862,8 +654,7 @@ export default function Navigation() {
 			>
 				<div className="flex" style={{ height: "3.5rem" }}>
 					{tabLinks.map((link) => {
-						const active =
-							!mobileMenuOpen && isTabActive(link.href);
+						const active = !mobileMenuOpen && isActive(link.href);
 						return (
 							<Link
 								key={link.href}

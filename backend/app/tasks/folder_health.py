@@ -8,6 +8,8 @@ import time
 from app.tasks.celery_app import celery_app, runAsync
 from app.tasks.jobs import recordTaskRun
 from app.core.config import settings
+from app.db import get_pool
+from app.services import storage_notices
 from app.services.folder_health import folderHealthMonitor
 from app.services.folder_selector import folderSelector
 
@@ -30,6 +32,10 @@ def checkFolderHealth():
             healthyCnt = sum(1 for f in results if f.get("health_status") == "healthy")
             warningCnt = sum(1 for f in results if f.get("health_status") == "warning")
             errorCnt = sum(1 for f in results if f.get("health_status") == "error")
+            try:
+                await storage_notices.checkFolders(await get_pool(), results)
+            except Exception as e:
+                print(f"Could not announce root folder problems: {e}")
 
             return {"checked": len(results), "healthy": healthyCnt, "warning": warningCnt, "error": errorCnt}
         except Exception as e:

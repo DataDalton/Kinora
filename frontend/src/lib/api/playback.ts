@@ -1,6 +1,10 @@
 import axios from "axios";
 import api from "../api";
 import type { DeviceCapabilities } from "../playback/capabilities";
+import {
+	isServerUnreachable,
+	UNREACHABLE_MESSAGE,
+} from "../playback/reconnect";
 import type {
 	AudioSettings,
 	EqPreset,
@@ -461,11 +465,12 @@ export async function reportProgress(
 
 // What the server says about a session whose stream stopped loading. "expired" means its
 // record timed out or is gone, so a new session can continue at the same position.
-// "stopped" carries the reason when a watch limit or an administrator ended it. "unknown"
-// covers an open session and a check that failed.
+// "stopped" carries the reason when a watch limit or an administrator ended it.
+// "unreachable" means the server did not answer, and "unknown" that the session is open.
 export type SessionCheck =
 	| { kind: "expired" }
 	| { kind: "stopped"; reason: string }
+	| { kind: "unreachable" }
 	| { kind: "unknown" };
 
 export async function checkPlaybackSession(
@@ -486,7 +491,7 @@ export async function checkPlaybackSession(
 	} catch (error) {
 		if (axios.isAxiosError(error) && error.response?.status === 410)
 			return { kind: "expired" };
-		return { kind: "unknown" };
+		return { kind: isServerUnreachable(error) ? "unreachable" : "unknown" };
 	}
 }
 
@@ -601,6 +606,22 @@ export async function setWatched(
 	await api.post("/playback/watched", { mediaType, mediaId, watched });
 }
 
+// The episodes a bulk mark covers. The whole show without a season or an episode, else that season
+// or everything up to that episode.
+export interface SeriesMark {
+	showType: ShowType;
+	showId: number;
+	watched: boolean;
+	seasonNumber?: number;
+	upToEpisodeId?: number;
+}
+
+// Marks many episodes of a show watched or unwatched in one request. Episodes that have not
+// aired stay as they are.
+export async function setSeriesWatched(mark: SeriesMark): Promise<void> {
+	await api.post("/playback/watched/series", mark);
+}
+
 // Takes an item off Continue Watching without marking it watched. Playing it brings it back.
 export async function removeFromContinue(
 	mediaType: PlaybackMediaType,
@@ -646,8 +667,7 @@ export function describePlaybackError(error: unknown): string {
 		if (status === 410)
 			return "This playback session has ended. Start it again to keep watching.";
 		if (serverText) return serverText;
-		if (!error.response)
-			return "The server could not be reached. Check the connection and try again.";
+		if (isServerUnreachable(error)) return UNREACHABLE_MESSAGE;
 	}
 	return "Playback could not start.";
 }

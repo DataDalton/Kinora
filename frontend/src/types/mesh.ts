@@ -631,13 +631,10 @@ export interface MeshBackupState {
 	left_out: string[];
 }
 
-// A new backup, with the file to keep and the size of the copy members hold.
+// A new settings copy for members to hold.
 export interface MeshBackupMade {
-	filename: string;
-	backup: string;
 	serial: number;
 	size: number;
-	file_size: number;
 	rows: number;
 	includes_key: boolean;
 }
@@ -658,7 +655,7 @@ export interface MeshBackupImport {
 	rows: number;
 }
 
-export type MeshRestoreSource = "own" | "members" | "file";
+export type MeshRestoreSource = "members" | "file";
 
 // One row a restore adds or changes, named by the columns that name it on any instance.
 export interface MeshRestoreRow {

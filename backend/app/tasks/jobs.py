@@ -154,7 +154,7 @@ JOBS = (
         key="music_new_releases",
         task="app.tasks.music_monitor.check_new_releases",
         displayName="Music New Releases",
-        description="Adds the newest albums of every artist in the library that the library lacks. An added album has no file, and it downloads only when its artist is monitored.",
+        description="Adds the newest albums of every artist in the library that the library lacks. An added album has no file, and it downloads only when its artist is monitored. Lists the tracks of albums that have none yet.",
         defaultMinutes=360,
     ),
     Job(

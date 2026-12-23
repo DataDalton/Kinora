@@ -1,11 +1,13 @@
 """Covers the download client endpoints against a fake qBittorrent, with the listing, stats, snapshots, controls and manual add."""
 
 import pytest
+from fastapi import HTTPException
 
 from app.core.cache import cacheDelete
 from app.api.v1.endpoints import downloads
 from app.services import hash_blocklist
 from app.services.download_clients.base import TorrentState
+from tests.integration.api.librarySupport import insertRow, rootFolders  # noqa: F401
 from tests.integration.apiSupport import fakeClient, insertMovie, makeTorrent, systemAdminClient  # noqa: F401
 
 HASH_A = "a" * 40
@@ -153,7 +155,9 @@ async def test_manual_add_starts_paused_validates_and_resumes(systemAdminClient,
     assert fakeClient.called("resume_torrent")
 
 
-async def test_manual_add_mapped_to_a_movie_records_download_history(systemAdminClient, fakeClient, pool):
+async def test_manual_add_mapped_to_a_movie_records_download_history(
+    systemAdminClient, fakeClient, pool, rootFolders  # noqa: F811
+):
     movieId = await insertMovie(pool, "Example Movie", 555001)
     try:
         response = await systemAdminClient.post(
@@ -167,6 +171,13 @@ async def test_manual_add_mapped_to_a_movie_records_download_history(systemAdmin
             "manual",
             MAGNET,
         )
+        # The import reads the folder from the history row, and the client saves beside it.
+        folder = rootFolders["movies"]
+        assert row["root_folder_id"] == folder["id"]
+        added = fakeClient.called("add_torrent")[0][2]
+        assert added["save_path"] == folder["downloads"]
+        assert f"folder:{folder['id']}" in added["tags"]
+        assert await pool.fetchval("SELECT status FROM movies WHERE id = $1", movieId) == "downloading"
     finally:
         await pool.execute("DELETE FROM download_history WHERE media_id = $1", movieId)
         await pool.execute("DELETE FROM movies WHERE id = $1", movieId)
@@ -192,3 +203,98 @@ async def test_manual_add_of_a_mesh_malware_report_needs_confirmation(systemAdmi
     confirmed = await systemAdminClient.post("/downloads/add", json={"url": MAGNET, "confirmed_mesh_warning": True})
     assert confirmed.status_code == 200
     assert len(fakeClient.called("add_torrent")) == 1
+
+
+async def test_manual_add_to_a_title_needs_a_usable_folder(
+    systemAdminClient, fakeClient, pool, rootFolders  # noqa: F811
+):
+    """Nothing is sent to the client when the finished files would have nowhere to go."""
+    movieId = await insertMovie(pool, "Example Movie", 555002)
+    body = {"url": MAGNET, "media_type": "movie", "media_id": movieId}
+    try:
+        await pool.execute(
+            "UPDATE root_folders SET health_status = 'error', health_message = 'Missing' WHERE id = $1",
+            rootFolders["movies"]["id"],
+        )
+        assert (await systemAdminClient.post("/downloads/add", json=body)).status_code == 503
+        await pool.execute("UPDATE root_folders SET is_active = FALSE WHERE id = $1", rootFolders["movies"]["id"])
+        assert (await systemAdminClient.post("/downloads/add", json=body)).status_code == 400
+        assert (await systemAdminClient.post("/downloads/add", json={**body, "media_id": 987654})).status_code == 404
+        assert fakeClient.called("add_torrent") == []
+    finally:
+        await pool.execute("DELETE FROM movies WHERE id = $1", movieId)
+
+
+async def insertDownload(pool, movieId, torrentHash=HASH_A, status="downloading"):
+    return await insertRow(
+        pool,
+        "download_history",
+        torrent_hash=torrentHash,
+        media_type="movie",
+        media_id=movieId,
+        torrent_title="Stuck.Movie.2021.1080p.WEB-DL.x264-GRP",
+        indexer="YTS",
+        status=status,
+    )
+
+
+async def test_the_listing_marks_a_download_stalled_past_the_timeout(systemAdminClient, fakeClient, pool):
+    fakeClient.torrents = {
+        HASH_A: makeTorrent(HASH_A, "Stuck", progress=0.4),
+        HASH_B: makeTorrent(HASH_B, "Just stopped", progress=0.4),
+    }
+    await insertDownload(pool, 7)
+    await insertDownload(pool, 8, HASH_B)
+    await pool.execute(
+        "INSERT INTO torrent_rule_state (torrent_hash, stalled_since) "
+        "VALUES ($1, NOW() - INTERVAL '30 days'), ($2, NOW())",
+        HASH_A,
+        HASH_B,
+    )
+    try:
+        listed = (await systemAdminClient.get("/downloads/torrents")).json()["torrents"]
+        assert {entry["hash"]: entry["stalled"] for entry in listed} == {HASH_A: True, HASH_B: False}
+        assert (await systemAdminClient.get(f"/downloads/torrents/{HASH_A}")).json()["stalled"] is True
+    finally:
+        await pool.execute("DELETE FROM torrent_rule_state")
+
+
+async def test_trying_the_next_release_blocklists_this_one_and_searches_again(
+    systemAdminClient, fakeClient, pool, monkeypatch
+):
+    from app.tasks import manual_search
+
+    queued = []
+    monkeypatch.setattr(manual_search.search_replacement, "delay", lambda *args: queued.append(args))
+    movieId = await insertMovie(pool, "Stuck Movie", 555003, status="downloading", last_search_at=None)
+    fakeClient.torrents = {HASH_A: makeTorrent(HASH_A, "Stuck", progress=0.4)}
+    await insertDownload(pool, movieId)
+    try:
+        response = await systemAdminClient.post(f"/downloads/torrents/{HASH_A}/try-next")
+        assert response.status_code == 200, response.text
+        assert response.json() == {"success": True, "searching": True}
+        assert queued == [("movie", movieId, [], False)]
+        assert fakeClient.called("delete_torrent") == [("delete_torrent", (HASH_A,), {"delete_files": True})]
+        blocked = await pool.fetchrow("SELECT * FROM blocklist WHERE media_type = 'movie' AND media_id = $1", movieId)
+        assert (blocked["release_title"], blocked["info_hash"]) == ("Stuck.Movie.2021.1080p.WEB-DL.x264-GRP", HASH_A)
+        assert await pool.fetchval("SELECT status FROM download_history WHERE torrent_hash = $1", HASH_A) == "failed"
+        assert await pool.fetchval("SELECT status FROM movies WHERE id = $1", movieId) == "wanted"
+        with pytest.raises(HTTPException) as refused:
+            await hash_blocklist.requireUnblocked(pool, HASH_A, "movie", movieId)
+        assert (refused.value.status_code, refused.value.detail) == (
+            409,
+            "This torrent is on the blocklist. Download stalled",
+        )
+    finally:
+        await pool.execute("DELETE FROM movies WHERE id = $1", movieId)
+
+
+async def test_only_an_unfinished_tracked_download_can_be_replaced(systemAdminClient, fakeClient, pool):
+    fakeClient.torrents = {
+        HASH_A: makeTorrent(HASH_A, "Finished", progress=1.0),
+        HASH_B: makeTorrent(HASH_B, "Untracked", progress=0.4),
+    }
+    await insertDownload(pool, 7)
+    assert (await systemAdminClient.post(f"/downloads/torrents/{HASH_A}/try-next")).status_code == 409
+    assert (await systemAdminClient.post(f"/downloads/torrents/{HASH_B}/try-next")).status_code == 404
+    assert fakeClient.called("delete_torrent") == []

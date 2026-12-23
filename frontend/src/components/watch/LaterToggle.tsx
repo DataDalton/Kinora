@@ -40,6 +40,7 @@ export default function LaterToggle({
 	});
 	const listed = state.data === true;
 	const toggle = useMutation({
+		meta: { inlineError: true },
 		mutationFn: async () => {
 			if (listed) await removeLater(item);
 			else await addLater(item);

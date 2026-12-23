@@ -24,6 +24,7 @@ import { cn } from "@/lib/utils";
 import { useModalDismiss } from "@/hooks/useModalDismiss";
 import { attestationToJson, toCreationOptions } from "@/lib/webauthn";
 import { apiErrorMessage } from "@/lib/apiError";
+import ConfirmModal from "@/components/ConfirmModal";
 
 interface TOTPStatus {
 	enabled: boolean;
@@ -185,6 +186,10 @@ export default function TwoFactorSettings() {
 		},
 	});
 
+	const [removingKey, setRemovingKey] = useState<{
+		id: number;
+		name: string;
+	} | null>(null);
 	const deleteWebAuthnMutation = useMutation({
 		mutationFn: async (id: number) => {
 			await api.delete(`/2fa/webauthn/credentials/${id}`);
@@ -486,17 +491,15 @@ export default function TwoFactorSettings() {
 												</p>
 											</div>
 											<button
-												onClick={() => {
-													if (
-														confirm(
-															"Remove this security key?",
-														)
-													) {
-														deleteWebAuthnMutation.mutate(
-															cred.id,
-														);
-													}
-												}}
+												onClick={() =>
+													setRemovingKey({
+														id: cred.id,
+														name:
+															cred.name ||
+															"Security Key",
+													})
+												}
+												aria-label={`Remove ${cred.name || "Security Key"}`}
 												className="p-2 hover:bg-destructive/10 text-destructive rounded transition cursor-pointer"
 											>
 												<Trash2 className="w-4 h-4" />
@@ -608,6 +611,20 @@ export default function TwoFactorSettings() {
 						</div>
 					</div>
 				</div>
+			)}
+			{removingKey && (
+				<ConfirmModal
+					isOpen
+					title="Remove Security Key"
+					message={`Remove "${removingKey.name}"? It can no longer be used to sign in to your account.`}
+					confirmText="Remove"
+					variant="danger"
+					onConfirm={() => {
+						deleteWebAuthnMutation.mutate(removingKey.id);
+						setRemovingKey(null);
+					}}
+					onCancel={() => setRemovingKey(null)}
+				/>
 			)}
 		</div>
 	);

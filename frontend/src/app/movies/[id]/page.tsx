@@ -10,6 +10,7 @@ import { apiErrorMessage } from "@/lib/apiError";
 import { api } from "@/lib/api";
 import { invalidateMediaItem } from "@/lib/mediaQueries";
 import PageHeader from "@/components/PageHeader";
+import { isMissing, LoadError } from "@/components/ListState";
 import DeleteConfirmModal from "@/components/DeleteConfirmModal";
 import InteractiveSearchModal from "@/components/InteractiveSearchModal";
 import FixMatchModal from "@/components/FixMatchModal";
@@ -132,7 +133,13 @@ export default function MovieDetailPage() {
 	const [showFixMatch, setShowFixMatch] = useState(false);
 	const { canManage: canManageMedia } = usePermissions();
 
-	const { data: movie, isLoading: movieLoading } = useQuery({
+	const {
+		data: movie,
+		isLoading: movieLoading,
+		error: movieError,
+		refetch: refetchMovie,
+		isFetching: movieFetching,
+	} = useQuery({
 		queryKey: ["movie", movieId],
 		queryFn: async () => {
 			const response = await api.get(`/movies/${movieId}`);
@@ -187,6 +194,10 @@ export default function MovieDetailPage() {
 	});
 
 	const refreshMetadataMutation = useMutation({
+		meta: {
+			successMessage: "Metadata refreshed",
+			errorTitle: "Couldn't refresh the metadata",
+		},
 		mutationFn: async () => {
 			const response = await api.post(
 				`/movies/${movieId}/refresh-metadata`,
@@ -202,6 +213,10 @@ export default function MovieDetailPage() {
 	});
 
 	const rescanFilesMutation = useMutation({
+		meta: {
+			successMessage: "Files scanned again",
+			errorTitle: "Couldn't scan the files",
+		},
 		mutationFn: async () => {
 			const response = await api.post(`/movies/${movieId}/rescan`);
 			return response.data;
@@ -215,6 +230,10 @@ export default function MovieDetailPage() {
 	});
 
 	const deleteMovieMutation = useMutation({
+		meta: {
+			successMessage: "Removed from your library",
+			errorTitle: "Couldn't remove the movie",
+		},
 		mutationFn: async (deleteFiles: boolean) => {
 			const response = await api.delete(
 				`/movies/${movieId}/delete?delete_files=${deleteFiles}`,
@@ -283,29 +302,43 @@ export default function MovieDetailPage() {
 	}
 
 	if (!movie) {
+		const loadFailed = movieError !== null && !isMissing(movieError);
 		return (
 			<div className="min-h-screen">
 				<PageHeader
-					title="Not Found"
-					description="Movie not found"
+					title={loadFailed ? "Movie" : "Not Found"}
+					description={
+						loadFailed
+							? "The movie could not be loaded"
+							: "Movie not found"
+					}
 					gradientFrom="blue-600/10"
 					gradientVia="purple-600/10"
 					gradientTo="pink-600/10"
 					width="wide"
 				/>
 				<div className={`${pageWidthClass("wide")} py-8`}>
-					<div className="text-center py-12">
-						<p className="text-muted-foreground mb-4">
-							Movie not found
-						</p>
-						<Link
-							href="/movies"
-							className="inline-flex items-center gap-2 px-6 py-3 bg-primary text-primary-foreground rounded-lg hover:opacity-90 transition font-medium"
-						>
-							<ArrowLeft className="w-5 h-5" />
-							Back to Movies
-						</Link>
-					</div>
+					{loadFailed ? (
+						<LoadError
+							what="this movie"
+							error={movieError}
+							onRetry={() => refetchMovie()}
+							isRetrying={movieFetching}
+						/>
+					) : (
+						<div className="text-center py-12">
+							<p className="text-muted-foreground mb-4">
+								Movie not found
+							</p>
+							<Link
+								href="/movies"
+								className="inline-flex items-center gap-2 px-6 py-3 bg-primary text-primary-foreground rounded-lg hover:opacity-90 transition font-medium"
+							>
+								<ArrowLeft className="w-5 h-5" />
+								Back to Movies
+							</Link>
+						</div>
+					)}
 				</div>
 			</div>
 		);

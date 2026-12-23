@@ -4,18 +4,23 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { format, parseISO } from "date-fns";
 import {
-	AlertTriangle,
 	Archive,
 	Download,
 	Loader2,
 	Plus,
 	RotateCcw,
 	Trash2,
+	Upload,
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { apiErrorMessage } from "@/lib/apiError";
 import { formatBytes } from "@/lib/format";
+import ConfirmModal from "@/components/ConfirmModal";
 import SelectDropdown from "@/components/SelectDropdown";
+import {
+	BackupDownloadDialog,
+	BackupRestoreDialog,
+} from "@/components/settings/BackupDialogs";
 import { useToast } from "@/components/toast/ToastProvider";
 
 interface StoredBackup {
@@ -34,24 +39,21 @@ interface BackupOverview {
 
 const QUERY_KEY = ["admin-backups"];
 
-function saveBlob(data: Blob, filename: string) {
-	const url = URL.createObjectURL(data);
-	const link = document.createElement("a");
-	link.href = url;
-	link.download = filename;
-	document.body.appendChild(link);
-	link.click();
-	link.remove();
-	URL.revokeObjectURL(url);
-}
+const backupDate = (backup: StoredBackup) =>
+	format(parseISO(backup.created_at), "PPP p");
 
-// The daily backup switch, how many backups are kept, and the stored backups with
-// download, restore and remove.
-export default function ScheduledBackupsCard() {
+// Backups in one place. One download, one restore, the daily switch and the stored backups.
+export default function BackupsCard() {
 	const queryClient = useQueryClient();
 	const toast = useToast();
-	const [restoreName, setRestoreName] = useState<string | null>(null);
-	const [downloadingName, setDownloadingName] = useState<string | null>(null);
+	// The backup a dialog is open for. A null backup means a new download or an uploaded file.
+	const [downloading, setDownloading] = useState<{
+		backup: StoredBackup | null;
+	} | null>(null);
+	const [restoring, setRestoring] = useState<{
+		backup: StoredBackup | null;
+	} | null>(null);
+	const [removing, setRemoving] = useState<StoredBackup | null>(null);
 
 	const { data, isPending } = useQuery({
 		queryKey: QUERY_KEY,
@@ -79,23 +81,6 @@ export default function ScheduledBackupsCard() {
 			toast.error(apiErrorMessage(error, "The backup failed")),
 	});
 
-	const restore = useMutation({
-		mutationFn: async (name: string) => {
-			const form = new FormData();
-			form.append("confirm", "true");
-			await api.post(
-				`/admin/backups/${encodeURIComponent(name)}/restore`,
-				form,
-			);
-		},
-		onSuccess: () => {
-			setRestoreName(null);
-			toast.success("Database restored. Reload the page to see it.");
-		},
-		onError: (error) =>
-			toast.error(apiErrorMessage(error, "The restore failed")),
-	});
-
 	const remove = useMutation({
 		mutationFn: async (name: string) =>
 			api.delete(`/admin/backups/${encodeURIComponent(name)}`),
@@ -103,21 +88,6 @@ export default function ScheduledBackupsCard() {
 		onError: (error) =>
 			toast.error(apiErrorMessage(error, "Could not remove the backup")),
 	});
-
-	const download = async (name: string) => {
-		setDownloadingName(name);
-		try {
-			const response = await api.get(
-				`/admin/backups/${encodeURIComponent(name)}`,
-				{ responseType: "blob" },
-			);
-			saveBlob(response.data, name);
-		} catch (error) {
-			toast.error(apiErrorMessage(error, "The download failed"));
-		} finally {
-			setDownloadingName(null);
-		}
-	};
 
 	if (isPending || !data) {
 		return (
@@ -129,6 +99,29 @@ export default function ScheduledBackupsCard() {
 
 	return (
 		<div className="space-y-4">
+			<p className="text-sm text-muted-foreground">
+				A backup holds everything in Kinora except your media files. The
+				downloaded file also restores on a new machine.
+			</p>
+			<div className="flex flex-wrap gap-2 pb-2">
+				<button
+					type="button"
+					onClick={() => setDownloading({ backup: null })}
+					className="flex items-center gap-2 px-4 py-2 bg-primary text-primary-foreground rounded-lg hover:opacity-90 transition text-sm cursor-pointer"
+				>
+					<Download className="w-4 h-4" />
+					Download backup
+				</button>
+				<button
+					type="button"
+					onClick={() => setRestoring({ backup: null })}
+					className="flex items-center gap-2 px-4 py-2 bg-muted text-foreground rounded-lg hover:opacity-90 transition text-sm cursor-pointer"
+				>
+					<Upload className="w-4 h-4" />
+					Restore
+				</button>
+			</div>
+
 			<button
 				type="button"
 				role="switch"
@@ -140,7 +133,7 @@ export default function ScheduledBackupsCard() {
 				<div className="min-w-0">
 					<div className="text-sm font-medium">Daily backup</div>
 					<p className="text-xs text-muted-foreground mt-0.5">
-						Saves the database and settings every night into{" "}
+						Saves a backup on this server every night, in{" "}
 						<span className="font-mono break-all">
 							{data.folder}
 						</span>
@@ -188,7 +181,7 @@ export default function ScheduledBackupsCard() {
 					type="button"
 					onClick={() => backUpNow.mutate()}
 					disabled={backUpNow.isPending}
-					className="flex items-center gap-2 px-3 py-2 bg-primary text-primary-foreground rounded-lg hover:opacity-90 transition text-sm cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+					className="flex items-center gap-2 px-3 py-2 bg-muted text-foreground rounded-lg hover:opacity-90 transition text-sm cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
 				>
 					{backUpNow.isPending ? (
 						<Loader2 className="w-4 h-4 animate-spin" />
@@ -211,10 +204,7 @@ export default function ScheduledBackupsCard() {
 								<Archive className="w-4 h-4 text-muted-foreground shrink-0" />
 								<div className="min-w-0 flex-1">
 									<div className="text-sm">
-										{format(
-											parseISO(backup.created_at),
-											"PPP p",
-										)}
+										{backupDate(backup)}
 									</div>
 									<div className="text-xs text-muted-foreground">
 										{formatBytes(backup.size)}
@@ -223,88 +213,74 @@ export default function ScheduledBackupsCard() {
 								<div className="flex items-center gap-1">
 									<button
 										type="button"
-										onClick={() => download(backup.name)}
-										disabled={
-											downloadingName === backup.name
+										onClick={() =>
+											setDownloading({ backup })
 										}
 										title="Download"
-										aria-label={`Download the backup from ${backup.created_at}`}
+										aria-label={`Download the backup from ${backupDate(backup)}`}
 										className="p-2 rounded-lg hover:bg-muted transition cursor-pointer disabled:opacity-50"
 									>
-										{downloadingName === backup.name ? (
-											<Loader2 className="w-4 h-4 animate-spin" />
-										) : (
-											<Download className="w-4 h-4" />
-										)}
+										<Download className="w-4 h-4" />
 									</button>
 									<button
 										type="button"
-										onClick={() =>
-											setRestoreName(
-												restoreName === backup.name
-													? null
-													: backup.name,
-											)
-										}
+										onClick={() => setRestoring({ backup })}
 										title="Restore"
-										aria-label={`Restore the backup from ${backup.created_at}`}
+										aria-label={`Restore the backup from ${backupDate(backup)}`}
 										className="p-2 rounded-lg hover:bg-muted transition cursor-pointer"
 									>
 										<RotateCcw className="w-4 h-4" />
 									</button>
 									<button
 										type="button"
-										onClick={() =>
-											remove.mutate(backup.name)
-										}
+										onClick={() => setRemoving(backup)}
 										disabled={remove.isPending}
 										title="Remove"
-										aria-label={`Remove the backup from ${backup.created_at}`}
+										aria-label={`Remove the backup from ${backupDate(backup)}`}
 										className="p-2 rounded-lg hover:bg-muted text-destructive transition cursor-pointer disabled:opacity-50"
 									>
 										<Trash2 className="w-4 h-4" />
 									</button>
 								</div>
 							</div>
-							{restoreName === backup.name && (
-								<div className="mt-3 p-3 rounded-lg border border-destructive/40 bg-destructive/10">
-									<p className="flex items-start gap-2 text-sm">
-										<AlertTriangle className="w-4 h-4 text-destructive shrink-0 mt-0.5" />
-										Restoring replaces everything in the
-										database with this backup. Changes made
-										since it was saved are lost.
-									</p>
-									<div className="flex flex-wrap gap-2 mt-3">
-										<button
-											type="button"
-											onClick={() =>
-												restore.mutate(backup.name)
-											}
-											disabled={restore.isPending}
-											className="flex items-center gap-2 px-4 py-2 bg-destructive text-destructive-foreground rounded-lg hover:opacity-90 transition text-sm cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-										>
-											{restore.isPending ? (
-												<Loader2 className="w-4 h-4 animate-spin" />
-											) : (
-												<RotateCcw className="w-4 h-4" />
-											)}
-											Restore this backup
-										</button>
-										<button
-											type="button"
-											onClick={() => setRestoreName(null)}
-											disabled={restore.isPending}
-											className="px-3 py-2 text-sm text-muted-foreground hover:bg-muted rounded-lg transition cursor-pointer disabled:opacity-50"
-										>
-											Cancel
-										</button>
-									</div>
-								</div>
-							)}
 						</li>
 					))}
 				</ul>
 			)}
+
+			{downloading && (
+				<BackupDownloadDialog
+					name={downloading.backup?.name ?? null}
+					onClose={() => setDownloading(null)}
+				/>
+			)}
+			{restoring && (
+				<BackupRestoreDialog
+					stored={
+						restoring.backup && {
+							name: restoring.backup.name,
+							label: backupDate(restoring.backup),
+						}
+					}
+					onClose={() => setRestoring(null)}
+				/>
+			)}
+			<ConfirmModal
+				isOpen={removing !== null}
+				title="Remove this backup"
+				message={
+					removing
+						? `The backup from ${backupDate(removing)} is deleted from the server.`
+						: ""
+				}
+				confirmText="Remove"
+				variant="danger"
+				onConfirm={() => {
+					if (removing) remove.mutate(removing.name);
+					setRemoving(null);
+				}}
+				onCancel={() => setRemoving(null)}
+			/>
 		</div>
 	);
 }

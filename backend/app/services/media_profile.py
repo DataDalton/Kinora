@@ -5,7 +5,7 @@ import re
 import math
 from functools import lru_cache
 
-from app.services import file_types, media_types, release_trust, release_vocab, repacks
+from app.services import file_types, media_types, music_quality, release_trust, release_vocab, repacks
 from app.services.indexers.base import TorrentRelease
 from app.services.release_language import MULTI_LANGUAGE, detectLanguage, languageAllowed
 from app.core.clock import utcNow
@@ -347,6 +347,14 @@ class MediaProfile:
         )
 
 
+async def musicProfile(conn, profileId: Optional[int]) -> MediaProfile:
+    """The profile an album is searched with, or the default music tiers for an album without one."""
+    row = await conn.fetchrow("SELECT * FROM media_profiles WHERE id = $1", profileId) if profileId else None
+    if row:
+        return MediaProfile.from_row(dict(row))
+    return MediaProfile(id=0, name="Default Music", music_quality_tiers=music_quality.DEFAULT_TIERS)
+
+
 class MediaProfileService:
     """
     Service for media profile management and release scoring
@@ -505,10 +513,12 @@ class MediaProfileService:
             score += 20
 
         # Season pack bonus/penalty based on preference
-        is_season_pack = self._is_season_pack(release.title)
+        # Movies, albums and other single items come in no packs, so the preference leaves them alone.
+        inSeasons = media_type in ("show", "anime")
+        is_season_pack = inSeasons and self._is_season_pack(release.title)
         if profile.season_pack_preference == "prefer" and is_season_pack:
             score += 100  # Strong preference for season packs
-        elif profile.season_pack_preference == "only" and not is_season_pack:
+        elif profile.season_pack_preference == "only" and inSeasons and not is_season_pack:
             return -1.0  # Reject individual episodes
         elif profile.season_pack_preference == "avoid" and is_season_pack:
             return -1.0  # Reject season packs

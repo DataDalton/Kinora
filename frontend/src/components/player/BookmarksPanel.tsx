@@ -52,6 +52,7 @@ export default function BookmarksPanel({
 		void queryClient.invalidateQueries({ queryKey: BOOKMARKS_QUERY_KEY });
 	};
 	const add = useMutation({
+		meta: { inlineError: true },
 		mutationFn: () =>
 			addBookmark(mediaType, mediaId, position, note.trim() || null),
 		onSuccess: () => {

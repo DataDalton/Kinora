@@ -73,6 +73,8 @@ TMDB_POSTER_BASE = "https://image.tmdb.org/t/p/w500"
 TMDB_BACKDROP_BASE = "https://image.tmdb.org/t/p/w1280"
 SCOPE_NAMES = {"movies": "movies", "shows": "TV shows", "anime": "anime", "music": "music"}
 TRANSCODE_PERMISSION = "playback.transcode"
+# Seconds before the end at which the players offer the next item without a credits marker.
+UP_NEXT_LEAD_SECONDS = 30.0
 SERVER_BUSY = "Server busy. The server is converting as many videos as it is allowed to. Try again in a moment."
 
 
@@ -262,11 +264,11 @@ async def mediaInfo(conn: asyncpg.Connection, mediaType: str, mediaId: int) -> D
     return info
 
 
-async def nextItem(conn: asyncpg.Connection, profileId: int, mediaType: str, mediaId: int) -> Optional[Dict[str, Any]]:
+async def nextItem(conn: asyncpg.Connection, mediaType: str, mediaId: int) -> Optional[Dict[str, Any]]:
     """
-    What plays after this item. For an episode it is the episode watch progress picks next
-    when that is another one, otherwise the following episode with a file in play order. For
-    a track it is the following track of its album with a file. For an extra it is the next
+    What plays after this item. For an episode it is the following episode with a file in play
+    order, whatever the profile watched before. Its show page and Next Up suggest from watch
+    progress instead. For a track it is the following track of its album with a file. For an extra it is the next
     extra of the same title. The parts of an episode in parts play within its own session.
     """
     if mediaType == media_extras.MEDIA_TYPE:
@@ -279,17 +281,7 @@ async def nextItem(conn: asyncpg.Connection, profileId: int, mediaType: str, med
         if showId is None:
             return None
         episodes = await watch_progress._seriesEpisodes(conn, showType, showId)
-        suggested = await watch_progress.nextEpisode(conn, profileId, showType, showId, episodes)
-        if suggested and suggested["mediaId"] != mediaId:
-            return {
-                "mediaType": suggested["mediaType"],
-                "mediaId": suggested["mediaId"],
-                "title": " ".join(part for part in (suggested["title"], suggested.get("episodeTitle")) if part),
-            }
-        position = next((index for index, episode in enumerate(episodes) if episode["id"] == mediaId), None)
-        if position is None:
-            return None
-        following = next((episode for episode in episodes[position + 1 :] if episode["has_file"]), None)
+        following = watch_progress.followingEpisode(episodes, mediaId)
         if following is None:
             return None
         code = watch_progress.episodeCode(following)
@@ -733,6 +725,7 @@ async def createSession(
             "path": subtitle.get("path") if subtitle.get("external") else None,
             "codec": subtitle.get("codec"),
         }
+    analysis = await sessionAnalysis(conn, row, playSessionId, token)
     record = {
         "playSessionId": playSessionId,
         "userId": currentUser.id,
@@ -748,6 +741,8 @@ async def createSession(
         "playPath": playPath,
         "fileSize": row.get("file_size"),
         "duration": duration,
+        # Stopping from here on finishes the item, see finishPoint.
+        "finishPoint": finishPoint(analysis["markers"], duration) if not isTrack else None,
         "startPosition": startPosition,
         "method": chosen.method,
         "streamType": chosen.streamType,
@@ -865,7 +860,7 @@ async def createSession(
         ],
         "selectedAudioIndex": audio.get("index") if audio else None,
         "selectedSubtitleIndex": selectedSubtitle,
-        "next": await withImage(conn, await nextItem(conn, profile["id"], body.mediaType, body.mediaId)),
+        "next": await withImage(conn, await nextItem(conn, body.mediaType, body.mediaId)),
         "quality": qualityInfo,
         "autoplayNext": showPreferences["effectiveAutoplayNext"] if showPreferences else profileAutoplay,
         "showPreferences": showPreferences,
@@ -873,8 +868,27 @@ async def createSession(
         # The profile's ambient light, and whether seek previews of this unwatched episode stay hidden.
         "ambientMode": bool(profile.get("ambient_mode")),
         "spoilerFree": spoilerFree,
-        **await sessionAnalysis(conn, row, playSessionId, token),
+        **analysis,
     }
+
+
+def finishPoint(markers: List[Dict[str, Any]], duration: float) -> Optional[float]:
+    """
+    The position where the players offer what comes next. The credits when their marker lies in the
+    second half, otherwise UP_NEXT_LEAD_SECONDS before the end. Moving on or leaving from there on
+    counts as having watched the item. None while the duration is unknown.
+    """
+    if duration <= 0:
+        return None
+    credits = next(
+        (
+            marker["start"]
+            for marker in markers
+            if marker["kind"] == "credits" and duration / 2 < marker["start"] < duration
+        ),
+        None,
+    )
+    return credits if credits is not None else max(duration / 2, duration - UP_NEXT_LEAD_SECONDS)
 
 
 async def readJsonBody(request: Request, model):
@@ -1009,7 +1023,12 @@ async def stopSession(
     request: Request,
     currentUser: Optional[UserWithPermissions] = Depends(optionalCurrentUser),
 ) -> Response:
-    """End a session, saving its last position. The stream service stops its ffmpeg when the record is gone."""
+    """
+    End a session, saving its last position. A session that ends at the credits or later finished
+    its item, so moving on to the next episode there marks this one watched. One whose item goes
+    on in a new session of the same device finished nothing yet. The stream service stops its
+    ffmpeg when the record is gone.
+    """
     body = await readJsonBody(request, StopBody)
     record = await authorizedRecord(request, playSessionId, currentUser)
     if record is None:
@@ -1020,11 +1039,21 @@ async def stopSession(
     profileId = await recordProfileId(record)
     await profiles.countWatchTime(profileId, playSessionId, paused=True)
     if body.position is not None:
-        position, duration, _ended = episode_parts.combinedReport(
-            record, body.position, record.get("duration") or None, False
+        point = record.get("finishPoint")
+        finished = (
+            point is not None and body.position >= point and not await records.continuesInAnother(client, record)
+        )
+        position, duration, ended = episode_parts.combinedReport(
+            record, body.position, record.get("duration") or None, finished
         )
         await watch_progress.recordProgress(
-            profileId, record["mediaType"], record["mediaId"], position, duration, fileId=record.get("fileId")
+            profileId,
+            record["mediaType"],
+            record["mediaId"],
+            position,
+            duration,
+            fileId=record.get("fileId"),
+            ended=ended,
         )
     return Response(status_code=204)
 

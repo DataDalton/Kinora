@@ -115,13 +115,15 @@ async def createSession(
 ) -> str:
     """
     A new session for a sign-in, returning its id. Sessions of the user that were revoked or
-    unused for longer than a refresh token lives are deleted at the same time.
+    unused for longer than a refresh token lives are deleted at the same time. One that still has
+    downloads stays, since a device kept offline returns with them and with what it played.
     """
     await conn.execute(
         """
         DELETE FROM user_sessions
         WHERE user_id = $1
           AND (revoked_at < NOW() - make_interval(days => $2) OR last_seen_at < NOW() - make_interval(days => $2))
+          AND NOT EXISTS (SELECT 1 FROM device_downloads d WHERE d.user_session_id = user_sessions.id)
         """,
         userId,
         settings.REFRESH_TOKEN_EXPIRE_DAYS,
@@ -153,7 +155,8 @@ async def listSessions(conn: asyncpg.Connection, userId: int) -> List[Dict[str, 
         SELECT id, device_name, user_agent, ip_address, kind, created_at, last_seen_at
         FROM user_sessions
         WHERE user_id = $1 AND revoked_at IS NULL
-          AND last_seen_at > NOW() - make_interval(days => $2)
+          AND (last_seen_at > NOW() - make_interval(days => $2)
+               OR EXISTS (SELECT 1 FROM device_downloads d WHERE d.user_session_id = user_sessions.id))
         ORDER BY last_seen_at DESC
         """,
         userId,

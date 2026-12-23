@@ -20,9 +20,10 @@ from app.core.permissions import (
     getUserPermissions,
     mediaPermission,
 )
+from app.services.media_status import itemHasFile
 from app.services.metadata.tmdb import tmdb_service
 from app.services.metadata.anilist import anilist_service
-from app.services import library_paths, music_library, notifications
+from app.services import album_tracks, library_paths, media_types, music_library, notifications
 
 router = APIRouter()
 
@@ -190,6 +191,7 @@ async def create_request(
         row["id"],
     )
 
+    await notifyApprovers(conn, dict(result))
     return formatRequestResponse(dict(result))
 
 
@@ -342,6 +344,26 @@ async def approve_request(
     return formatRequestResponse(dict(result))
 
 
+async def notifyApprovers(conn, request: dict) -> None:
+    """
+    Tell everyone who can approve a new request that it is waiting. The person who made it is
+    left out, since they know about it.
+    """
+    users = await conn.fetch("SELECT id FROM users WHERE is_active = TRUE AND id <> $1", request["user_id"])
+    for user in users:
+        if not await canApproveMediaType(conn, user["id"], request["media_type"]):
+            continue
+        await notifications.notifyUser(
+            user["id"],
+            request["id"],
+            notifications.REQUEST_NEW,
+            f"New request, {request['title']}",
+            message=f"{request['username']} is waiting for a decision",
+            data={"poster": request["poster_path"], "request_id": request["id"]},
+            conn=conn,
+        )
+
+
 async def notifyRequester(request, reviewerId: int, approved: bool, mediaId=None, notes=None, conn=None) -> None:
     """
     Tell the person who made a request that it was approved or denied. Skipped when they
@@ -492,6 +514,44 @@ async def cancel_request(
 # Media creation helper functions
 
 
+async def applyRequestTo(
+    conn: asyncpg.Connection, mediaType: str, itemId: int, mediaProfileId: int = None, rootFolderId: int = None
+) -> int:
+    """
+    Make a title that was in the library before its request was approved a wanted one. An
+    unmonitored title becomes monitored, a series with all of its episodes, and a series that
+    was already monitored keeps its choice of episodes unless that was none. A profile or
+    folder chosen in the request replaces the title's own, except that a title with files keeps
+    the folder they are in. Returns the title's id.
+    """
+    table = media_types.itemTable(mediaType)
+    monitoringColumn = {"show": "season_monitoring", "anime": "episode_monitoring"}.get(mediaType)
+    before = await conn.fetchrow(f"SELECT * FROM {table} WHERE id = $1", itemId)
+    hasFile = await itemHasFile(conn, mediaType, itemId)
+    await conn.execute(
+        f"""
+        UPDATE {table}
+        SET monitored = TRUE,
+            media_profile_id = COALESCE($2, media_profile_id),
+            root_folder_id = CASE WHEN $4 THEN COALESCE(root_folder_id, $3) ELSE COALESCE($3, root_folder_id) END,
+            status = CASE WHEN status IN ('completed', 'downloading') THEN status ELSE 'wanted' END,
+            updated_at = NOW()
+        WHERE id = $1
+        """,
+        itemId,
+        mediaProfileId,
+        rootFolderId,
+        hasFile,
+    )
+    if monitoringColumn and (not before["monitored"] or before[monitoringColumn] == "none"):
+        await conn.execute(f"UPDATE {table} SET {monitoringColumn} = 'all' WHERE id = $1", itemId)
+        if mediaType == "show":
+            await show_sync.applySeasonMonitoring(conn, itemId)
+        else:
+            await anime_sync.applyEpisodeMonitoring(conn, itemId)
+    return itemId
+
+
 async def createMovie(
     conn: asyncpg.Connection, tmdbId: int, mediaProfileId: int = None, rootFolderId: int = None
 ) -> int:
@@ -501,7 +561,7 @@ async def createMovie(
     # Check if already exists
     if await repo.existsByTmdbId(tmdbId):
         existing = await conn.fetchrow("SELECT id FROM movies WHERE tmdb_id = $1", tmdbId)
-        return existing["id"]
+        return await applyRequestTo(conn, "movie", existing["id"], mediaProfileId, rootFolderId)
 
     # Fetch metadata from TMDB
     metadata = await tmdb_service.get_movie(tmdbId)
@@ -529,7 +589,7 @@ async def createShow(
     # Check if already exists
     if await repo.existsByTmdbId(tmdbId):
         existing = await conn.fetchrow("SELECT id FROM shows WHERE tmdb_id = $1", tmdbId)
-        return existing["id"]
+        return await applyRequestTo(conn, "show", existing["id"], mediaProfileId, rootFolderId)
 
     # Fetch metadata from TMDB
     metadata = await tmdb_service.get_tv(tmdbId)
@@ -558,7 +618,7 @@ async def createAnime(
     # Check if already exists
     if await repo.existsByAnilistId(anilistId):
         existing = await conn.fetchrow("SELECT id FROM anime WHERE anilist_id = $1", anilistId)
-        return existing["id"]
+        return await applyRequestTo(conn, "anime", existing["id"], mediaProfileId, rootFolderId)
 
     # Fetch metadata from AniList
     metadata = await anilist_service.get_anime(anilistId)
@@ -584,7 +644,11 @@ async def createAlbum(
     conn: asyncpg.Connection, deezerId: int, mediaProfileId: int = None, rootFolderId: int = None
 ) -> int:
     """Create an album from Deezer ID, with its artist when the artist is not in the library yet"""
+    existing = await conn.fetchval("SELECT id FROM albums WHERE deezer_id = $1", deezerId)
+    if existing:
+        return await applyRequestTo(conn, "album", existing, mediaProfileId, rootFolderId)
     album = await music_library.ensureAlbum(conn, deezerId, mediaProfileId=mediaProfileId, rootFolderId=rootFolderId)
     if album is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Album not found on Deezer")
+    await album_tracks.fill(conn, album)
     return album["id"]

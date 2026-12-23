@@ -144,6 +144,7 @@ export default function FixMatchModal({
 	});
 
 	const change = useMutation({
+		meta: { inlineError: true },
 		mutationFn: (externalId: number) =>
 			changeMatch(mediaType, mediaId, externalId),
 		onSuccess: (matched) => {

@@ -195,6 +195,27 @@ describe("licences on the device", () => {
 			message: "This device was signed out.",
 		});
 	});
+
+	test("signing in again brings a refused download back, a removed one stays refused", async () => {
+		records.set(
+			1,
+			stored({ refusal: "Signed out", refusalReason: "signedOut" }),
+		);
+		records.set(
+			2,
+			stored({ id: 2, refusal: "Removed", refusalReason: "removed" }),
+		);
+		post.mockResolvedValue({
+			data: { results: [{ downloadId: 1, licence: "fresh.licence" }] },
+		});
+		await renewLicences(true);
+		expect(post).toHaveBeenCalledWith("/offline/licences", {
+			licences: [stored().licence],
+		});
+		expect(records.get(1)?.refusal).toBeNull();
+		expect(records.get(1)?.licence).toBe("fresh.licence");
+		expect(records.get(2)?.refusal).toBe("Removed");
+	});
 });
 
 describe("progress made offline", () => {
@@ -227,6 +248,29 @@ describe("progress made offline", () => {
 			],
 		});
 		expect(progress.size).toBe(0);
+	});
+
+	test("waits for the next sign-in when the device was signed out", async () => {
+		const entry = (downloadId: number): QueuedProgress => ({
+			downloadId,
+			licence: `l${downloadId}`,
+			position: 500,
+			duration: 1000,
+			ended: false,
+			recordedAt: 10,
+		});
+		progress.set(1, entry(1));
+		progress.set(2, entry(2));
+		post.mockResolvedValue({
+			data: {
+				results: [
+					{ downloadId: 1, applied: false, reason: "signedOut" },
+					{ downloadId: 2, applied: false, reason: "older" },
+				],
+			},
+		});
+		await flushOfflineProgress();
+		expect([...progress.keys()]).toEqual([1]);
 	});
 
 	test("stays queued when the server can't be reached", async () => {

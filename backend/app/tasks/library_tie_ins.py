@@ -14,6 +14,7 @@ import time
 
 from app.core.cache import getCacheClient
 from app.db import get_pool
+from app.services import download_episodes
 from app.services.automation.search_engine import search_engine
 from app.services.library_tie_ins import release_backfill
 from app.services.media_profile import MediaProfile
@@ -83,7 +84,7 @@ async def async_search_replacement(fileId: int) -> dict:
         target = {**dict(episode), "title": item["title"], "series_id": mediaId}
         if mediaType == "anime" and target["absolute_episode"] is None:
             return {"status": "skipped", "reason": "The episode has no number"}
-        query = _episodeQuery(mediaType, target)
+        query = _episodeQuery(mediaType, target, await download_episodes.seriesEpisodes(conn, mediaType, mediaId))
         tags = _episodeTags(mediaType, target)
         episodeTarget = {
             "season": target["season"],

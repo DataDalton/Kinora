@@ -8,7 +8,7 @@ import shutil
 
 from app.services.jellyfin import queueLibraryUpdate, UPDATE_DELETED
 from app.db import get_db, get_statement_db
-from app.db.listing import MAX_OFFSET, MAX_PAGE
+from app.db.listing import MAX_OFFSET, MAX_PAGE, matchingItems
 from app.services import extras_detection, file_types, media_extras
 from app.db.repositories import MovieRepository
 from app.schemas.movie import Movie, MovieCreate, MovieUpdate
@@ -74,6 +74,20 @@ async def get_movies(
         genres=genre,
         groupCollections=group_collections,
     )
+
+
+@router.get("/ids")
+async def get_movie_ids(
+    status: Optional[str] = None,
+    search: Optional[str] = Query(None, description="Case-insensitive title match"),
+    monitored_only: bool = False,
+    genre: Optional[List[str]] = Query(None, description="Genre to require. Repeat to require several."),
+    current_user: UserWithPermissions = Depends(require_permission("movies.view")),
+    conn: asyncpg.Connection = Depends(get_db),
+):
+    """Ids of all movies matching the list's filters with their tags, for selecting across every page."""
+    ids = await MovieRepository(conn).listIds(monitoredOnly=monitored_only, status=status, search=search, genres=genre)
+    return await matchingItems(conn, "movie", ids)
 
 
 @router.get("/genres")

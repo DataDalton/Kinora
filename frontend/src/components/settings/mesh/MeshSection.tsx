@@ -88,7 +88,7 @@ const TABS = [
 		id: "key",
 		label: "Key and backup",
 		icon: KeyRound,
-		intro: "The key members know this instance by, its backup, and the backups kept for friends.",
+		intro: "The key members know this instance by, the copy of your settings friends keep, and the copies kept for them.",
 	},
 	{
 		id: "activity",
